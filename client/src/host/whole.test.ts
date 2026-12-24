@@ -1,14 +1,13 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { groupId, homeId } from "../../test/rows.ts";
-import { alice, bob, idAt, type ModelServer, modelServer } from "../../test/server.ts";
+import { bobsHome, connect, online } from "../../test/online.ts";
+import { alice, bob, idAt } from "../../test/server.ts";
 import {
   account,
   air,
   disk,
   openTab,
-  origin,
   pass,
-  refusal,
   reset,
   rowsOf,
   type Setup,
@@ -25,46 +24,11 @@ import type { Message } from "./owner.ts";
 
 vi.mock("./disk.ts", async () => (await import("../../test/tabs.ts")).disk.module);
 
-const bobsHome = "0d4b6f0a-2c1e-4a39-b7f5-1e3c5a7d9b99" as LibraryId;
-const accounts = new Map([
-  [`Bearer ${tokens(1).accessToken}`, alice],
-  [`Bearer ${tokens(2).accessToken}`, bob],
-]);
-
-let server: ModelServer;
-let isDown: (path: string) => boolean;
 let tabs: Tab[] = [];
 
 beforeEach(() => {
   reset();
-  server = modelServer(Date.now());
-  server.open(groupId, "group");
-  server.open(homeId, "personal");
-  server.open(bobsHome, "personal");
-  server.admit(homeId, alice, true);
-  server.admit(bobsHome, bob, true);
-  server.admit(groupId, alice, true);
-  server.admit(groupId, bob, true);
-  isDown = () => false;
-  vi.stubGlobal("fetch", async (address: string, { headers, body }: RequestInit) => {
-    const { pathname, searchParams } = new URL(address, origin);
-    const account = accounts.get(new Headers(headers).get("Authorization") ?? "");
-    if (account === undefined || isDown(pathname)) {
-      return refusal(503);
-    }
-    const [, , , library, route = "libraries", note] = pathname.split("/");
-    server.clock = Date.now();
-    const request = {
-      params: { library, note },
-      query: { epoch: searchParams.get("epoch"), after: Number(searchParams.get("after")) },
-      body: typeof body === "string" ? JSON.parse(body) : null,
-    };
-    const asked = (note === undefined ? route : "noteText") as "commands";
-    const reply = server.answer(account, asked, request as never);
-    return reply.kind === "answer"
-      ? Response.json(reply.answer, { headers: { Date: String(reply.date) } })
-      : refusal(reply.kind === "refused" ? reply.status : 503);
-  });
+  connect();
 });
 
 afterEach(async () => {
@@ -114,11 +78,11 @@ async function titled(one: Tab, title: string) {
 }
 
 function writeAsBob(item: RecordId, value: string): void {
-  const base = server.held(groupId, item, "title")?.version ?? null;
+  const base = online.server.held(groupId, item, "title")?.version ?? null;
   const command = { id: idAt<CommandId>(Date.now()), type: "item.set", item, field: "title" };
-  server.answer(bob, "commands", {
+  online.server.answer(bob, "commands", {
     params: { library: groupId },
-    body: { epoch: server.epoch, commands: [{ ...command, value, base }] },
+    body: { epoch: online.server.epoch, commands: [{ ...command, value, base }] },
   } as never);
 }
 
@@ -156,7 +120,7 @@ test("two accounts on one device", async () => {
   const { item } = await titled(one, "Of Alice");
   const seen = watching(two, { ask: "record", library: groupId, record: item });
   await until(() => seen() !== null && seen() !== undefined, 90_000);
-  expect(server.held(groupId, item, "title")?.account).toBe(alice);
+  expect(online.server.held(groupId, item, "title")?.account).toBe(alice);
   const [ofAlice, ofBob] = [homeId, bobsHome].map((home) =>
     rowsOf("select 1 from edit", home as string as Parameters<typeof rowsOf>[1]),
   );
@@ -187,7 +151,7 @@ test("a list has each new item after several changes in a row", async () => {
     to: 9,
   });
   await until(() => list() !== undefined);
-  isDown = () => true;
+  online.isDown = () => true;
   for (const [round, total] of [4, 8].entries()) {
     for (const n of [1, 2, 3, 4]) {
       await one.client.edit(homeId, create(one.client.newRecord(homeId), `${round} ${n}`));
@@ -206,7 +170,7 @@ test("a tab at rest shows what someone else changed", async () => {
 }, 60_000);
 
 test("a save waits for the time of its own library only", async () => {
-  isDown = (path) => path.includes(groupId);
+  online.isDown = (path) => path.includes(groupId);
   const one = await tab();
   const libraries = watching(one, { ask: "libraries" });
   await until(() => libraries()?.some((row) => row.library === homeId && row.shown) === true);
@@ -219,7 +183,7 @@ test("a save waits for the time of its own library only", async () => {
   const saves = [save(groupId, "group 1"), save(homeId, "home"), save(groupId, "group 2")];
   await pass(15_000);
   expect(settled).toEqual(["home"]);
-  isDown = () => false;
+  online.isDown = () => false;
   await until(() => settled.length === 3, 65_000);
   expect(settled).toEqual(["home", "group 1", "group 2"]);
   expect(await Promise.all(saves)).toMatchObject(saves.map(() => ({ saved: true })));
@@ -230,7 +194,7 @@ test("a screen that stays open warns before an edit expires", async () => {
   const state = watching(one, { ask: "state" });
   const libraries = watching(one, { ask: "libraries" });
   await until(() => libraries()?.some((row) => row.library === homeId && row.shown) === true);
-  isDown = () => true;
+  online.isDown = () => true;
   await one.client.edit(homeId, create(one.client.newRecord(homeId), "One"));
   await until(() => state()?.waiting === 1);
   vi.setSystemTime(Date.now() + 75 * DAY - 30_000);
@@ -270,7 +234,7 @@ describe("an update to another schema", () => {
     writeAsBob(item, "From Bob");
     await older.client.edit(groupId, retitle(item, "Refused", base));
     await until(() => states().at(-1) === "refused", 90_000);
-    isDown = () => true;
+    online.isDown = () => true;
     const date = { type: "item.set", item, field: "date", value: "2026", base: { version: null } };
     await older.client.edit(groupId, [date] as unknown as Many<Draft>);
     expect(schema()).toBe(1);
@@ -285,9 +249,9 @@ describe("an update to another schema", () => {
     const kept = watching(newer, { ask: "kept" });
     await until(() => kept()?.edits.length === 1);
     expect(kept()?.edits).toMatchObject([{ command: { value: "Refused" }, why: "conflict" }]);
-    isDown = () => false;
+    online.isDown = () => false;
     await until(() => states().at(-1) === "applied", 90_000);
-    expect(server.held(groupId, item, "date")?.value).toBe('"2026"');
+    expect(online.server.held(groupId, item, "date")?.value).toBe('"2026"');
     const record = watching(newer, { ask: "record", library: groupId, record: item });
     await until(() => Object(record()).cells?.title.value === "From Bob", 90_000);
   }, 60_000);

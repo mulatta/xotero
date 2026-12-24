@@ -8,13 +8,29 @@ import {
   type RecordId,
   type RefreshToken,
   type Rule,
+  type Sha256,
+  type StoredFile,
   type Tokens,
 } from "../api/generated.ts";
 import type { Base, Drafted, Many } from "../core/command.ts";
 import { sweep } from "../core/copy.ts";
 import { type Committed, type Life, type Look, type Notice, openDb } from "../core/db.ts";
-import { bytes, type LocalLibrary, localLibrary } from "../core/ids.ts";
-import { later } from "../core/later.ts";
+import {
+  forget,
+  isHere,
+  oldestOpened,
+  type StoredBytes,
+  takeUnneeded,
+  unpin,
+  use,
+} from "../core/file.ts";
+import {
+  bytes,
+  type LocalLibrary,
+  type LocalUpload,
+  localLibrary,
+  localRecord,
+} from "../core/ids.ts";
 import { add, BrokenDraft, dismiss, type Fate, retryAside } from "../core/log.ts";
 import { type Answer, answer, concerns, type Orders, type Question } from "../core/read.ts";
 import { NewerSchema, VERSION } from "../core/schema.ts";
@@ -40,9 +56,18 @@ import {
   type Step,
 } from "../core/sync.ts";
 import type { DeviceMs, Moment, SteadyMs } from "../core/time.ts";
-import { choose } from "../core/upload.ts";
+import { choose, chosenFile, dismissFiles, isChosen } from "../core/upload.ts";
 import { project } from "../core/view.ts";
-import { type AccountDir, type Bytes, erase, isFull, type Place, take } from "./disk.ts";
+import {
+  type AccountDir,
+  type Bytes,
+  erase,
+  isFull,
+  OtherBytes,
+  type Place,
+  take,
+} from "./disk.ts";
+import { textOf } from "./text.ts";
 
 export interface Page {
   readonly name: string;
@@ -75,10 +100,30 @@ export type Attached =
   | Exclude<Unsaved, { why: "broken" }>
   | { readonly saved: false; readonly why: "empty" | "too large" };
 
+export type Which =
+  | { readonly library: LibraryId; readonly attachment: RecordId }
+  | { readonly upload: LocalUpload };
+
+export type Opened =
+  | { readonly file: File }
+  | {
+      readonly file: null;
+      readonly why:
+        | "no file"
+        | "missing"
+        | "denied"
+        | "not reached"
+        | "damaged"
+        | "disk full"
+        | Refused;
+    };
+
 export interface Asks {
   ask: { question: Question; after: number | null };
   edit: { library: LibraryId; drafts: Many<Drafted>; settles: readonly CommandId[] };
   attach: { library: LibraryId; attachment: RecordId; base: Base; file: File };
+  file: { which: Which; pin: boolean };
+  unpin: { library: LibraryId; attachment: RecordId };
   dismiss: { kept: Losses };
   losses: Record<never, never>;
   leave: { accepted: Losses };
@@ -89,6 +134,8 @@ export interface Replies {
   ask: { readonly answer: Answer<Question> } | "same";
   edit: Saved;
   attach: Attached;
+  file: Opened;
+  unpin: null;
   dismiss: null;
   losses: Losses;
   leave: Losses;
@@ -168,14 +215,13 @@ const PARTING = 5_000;
 const LONGEST = 2_147_483_647;
 const none: Session = { state: "none" };
 
-const dismissFiles = later("upload.dismiss");
-
 const text = (failure: unknown) => (failure instanceof Error ? failure.message : String(failure));
 
 const moment = (): Moment => ({
   device: Date.now() as DeviceMs,
   steady: performance.now() as SteadyMs,
   chance: Math.random(),
+  random: crypto.getRandomValues(new Uint8Array(10)),
 });
 
 const soon = (stop: AbortSignal) => AbortSignal.any([stop, AbortSignal.timeout(SOON)]);
@@ -200,31 +246,71 @@ export function saved(outcome: Committed<readonly Fate[]> | Unsaved): Saved {
   return "saved" in outcome ? outcome : { saved: true, fates: outcome.value };
 }
 
+type Reply<To extends Exchange["to"]> = Extract<Exchange, { to: To }>["reply"];
+
+function untilStill(signal: AbortSignal) {
+  const still = new AbortController();
+  let timer: ReturnType<typeof setTimeout>;
+  const moved = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => still.abort(), ANSWER);
+  };
+  moved();
+  return {
+    signal: AbortSignal.any([signal, still.signal]),
+    moved,
+    end: () => clearTimeout(timer),
+  };
+}
+
 async function post(
   { form, sha256 }: Extract<Call, { route: "bucket" }>,
   bytes: Bytes,
-  signal: AbortSignal,
-): Promise<Extract<Exchange, { to: "upload" }>["reply"]> {
+  stop: AbortSignal,
+): Promise<Reply<"bucket">> {
   const file = await bytes.get(sha256);
   if (file === null) {
-    throw new Error(`the bytes of ${sha256} are not on this device`);
+    return { kind: "no bytes" };
   }
   const body = new FormData();
   for (const [name, value] of Object.entries(form.fields)) {
     body.append(name, value);
   }
   body.append("file", file);
-  try {
-    const { ok, status } = await fetch(form.url, {
-      method: "POST",
-      body,
-      signal,
-      credentials: "omit",
-      redirect: "error",
+  const { signal, moved, end } = untilStill(stop);
+  const request = new XMLHttpRequest();
+  const status = await new Promise<number>((resolve) => {
+    request.upload.onprogress = moved;
+    request.onloadend = () => resolve(request.status);
+    signal.addEventListener("abort", () => {
+      request.abort();
+      resolve(0);
     });
-    return ok ? { kind: "posted" } : { kind: "refused", status, problem: null, retryAfter: null };
-  } catch {
+    request.open("POST", form.url);
+    request.send(body);
+  });
+  end();
+  if (status === 0) {
     return { kind: "unanswered" };
+  }
+  return status < 300
+    ? { kind: "posted" }
+    : { kind: "refused", status, problem: null, retryAfter: null };
+}
+
+async function read(
+  { sha256 }: Extract<Call, { route: "readText" }>,
+  bytes: Bytes,
+  signal: AbortSignal,
+): Promise<Reply<"readText">> {
+  const file = await bytes.get(sha256);
+  try {
+    return { kind: "read", text: file && (await textOf(file, signal)) };
+  } catch (failure) {
+    if (!signal.aborted) {
+      console.warn(failure);
+    }
+    return { kind: "not started" };
   }
 }
 
@@ -255,16 +341,18 @@ export function send(
   }
   const { call: asked } = step.value;
   let from = performance.now();
-  const exchange = (to: string, reply: unknown) => {
+  const exchange = (reply: unknown) => {
     const received = Date.now();
     const sent = received - (performance.now() - from);
-    return { to, call: asked, reply, sent, received } as Exchange;
+    return { to: asked.route, call: asked, reply, sent, received } as Exchange;
   };
   if (asked.route === "bucket") {
-    return post(asked, line.bytes, line.signal).then((reply) => exchange("upload", reply));
+    return post(asked, line.bytes, line.signal).then(exchange);
+  }
+  if (asked.route === "readText") {
+    return read(asked, line.bytes, line.signal).then(exchange);
   }
   const signal = AbortSignal.any([line.signal, AbortSignal.timeout(ANSWER)]);
-  const to = "upload" in asked ? "upload" : asked.route;
   const ask = async (): Promise<Exchange> => {
     const token = line.token();
     from = performance.now();
@@ -275,7 +363,7 @@ export function send(
     if (reply.kind === "refused" && reply.status === 401 && reply.problem === null && newer) {
       return ask();
     }
-    return exchange(to, reply);
+    return exchange(reply);
   };
   return ask();
 }
@@ -393,6 +481,7 @@ function own(place: Place, { origin, build, account, isStored, post, around }: S
   const tellState = () => tell({ commit: db.commits, changes: new Map(), state: true });
   const beat = async () => {
     announce();
+    void clean();
     const now = (await navigator.storage?.persisted?.()) ?? false;
     if (isDone()) {
       return;
@@ -437,6 +526,65 @@ function own(place: Place, { origin, build, account, isStored, post, around }: S
   const complain = (failure: unknown) => {
     if (!noteFull(failure)) {
       console.error(failure);
+    }
+  };
+
+  let writers = 0;
+  let cleaning: Promise<void> | null = null;
+  let hasStrays = true;
+  const clean = async () => {
+    if (writers > 0 || cleaning !== null || isDone()) {
+      return;
+    }
+    cleaning = dropUnneeded().catch(complain);
+    await cleaning;
+    cleaning = null;
+  };
+  const dropUnneeded = async () => {
+    const names = hasStrays ? await place.bytes.names() : [];
+    if (isDone()) {
+      return;
+    }
+    const taken = db.change((tx) => takeUnneeded(tx)).value;
+    const strays = db.look((look) => names.filter((name) => !isHere(look, name)));
+    for (const sha256 of new Set([...taken, ...strays])) {
+      if (isDone()) {
+        return;
+      }
+      await place.bytes.drop(sha256);
+    }
+    hasStrays = false;
+  };
+  const writing = async <T>(work: () => Promise<T>): Promise<T> => {
+    while (cleaning !== null) {
+      await cleaning;
+    }
+    writers += 1;
+    try {
+      return await work();
+    } catch (failure) {
+      hasStrays = true;
+      throw failure;
+    } finally {
+      writers -= 1;
+    }
+  };
+  const withRoom = async <T>(size: number, work: () => Promise<T>): Promise<T> => {
+    try {
+      return await work();
+    } catch (failure) {
+      const opened =
+        writers === 1 && isFull(failure) && !isDone()
+          ? db.look((look) => oldestOpened(look, size))
+          : [];
+      if (opened.length === 0) {
+        throw failure;
+      }
+      for (const sha256 of opened) {
+        await place.bytes.drop(sha256);
+      }
+      tell(db.change((tx) => forget(tx, opened)).notice);
+      return work();
     }
   };
 
@@ -632,11 +780,11 @@ function own(place: Place, { origin, build, account, isStored, post, around }: S
         ended.resolve("released");
       }
     };
-    if (refreshed === null) {
+    if (refreshed === null && cleaning === null) {
       part();
     } else {
       const late = new Promise((resolve) => setTimeout(resolve, PARTING));
-      void Promise.race([refreshed, late]).then(part);
+      void Promise.race([Promise.all([refreshed, cleaning]), late]).then(part);
     }
   };
   const end = () => {
@@ -677,7 +825,7 @@ function own(place: Place, { origin, build, account, isStored, post, around }: S
     void depart(false);
   };
 
-  const answered = async (ask: Ask): Promise<Replies[Ask["do"]] | undefined> => {
+  const answered = async (id: string, ask: Ask): Promise<Replies[Ask["do"]] | undefined> => {
     switch (ask.do) {
       case "ask": {
         if (last !== null && ask.after === count && !concerns(ask.question, last)) {
@@ -692,14 +840,22 @@ function own(place: Place, { origin, build, account, isStored, post, around }: S
       case "edit":
         return saved(edited(ask));
       case "attach":
-        return attached(ask);
+        return attached(id, ask);
+      case "file":
+        return opened(ask);
+      case "unpin":
+        kept(
+          db.change((tx) => {
+            const library = localOf(tx, ask.library);
+            unpin(tx, library, localRecord(tx, library, ask.attachment));
+          }),
+        );
+        return null;
       case "dismiss":
         kept(
           db.change((tx) => {
             dismiss(tx, ask.kept.edits);
-            if (ask.kept.files.length > 0) {
-              dismissFiles(tx, ask.kept.files);
-            }
+            dismissFiles(tx, ask.kept.files);
           }),
         );
         return null;
@@ -761,8 +917,14 @@ function own(place: Place, { origin, build, account, isStored, post, around }: S
       throw failure;
     }
   };
-  const attached = async (ask: Extract<Ask, { do: "attach" }>): Promise<Attached | undefined> => {
+  const attached = async (
+    id: string,
+    ask: Extract<Ask, { do: "attach" }>,
+  ): Promise<Attached | undefined> => {
     const { library, attachment, base, file } = ask;
+    if (isKnown(id, ask)) {
+      return { saved: true };
+    }
     if (file.size === 0) {
       return { saved: false, why: "empty" };
     }
@@ -770,28 +932,34 @@ function own(place: Place, { origin, build, account, isStored, post, around }: S
       return { saved: false, why: "too large" };
     }
     try {
-      const stored = await place.bytes.put(file);
-      if (leaving) {
-        return { saved: false, why: "signing out" };
-      }
+      return await writing(async () => {
+        const stored = await withRoom(file.size, () => place.bytes.put(file));
+        if (leaving) {
+          return { saved: false, why: "signing out" };
+        }
+        if (released) {
+          return undefined;
+        }
+        const { name: filename, type: contentType } = file;
+        kept(
+          db.change((tx) =>
+            choose(tx, {
+              id,
+              library: localOf(tx, library),
+              attachment,
+              base,
+              file: stored,
+              filename,
+              contentType,
+            }),
+          ),
+        );
+        return { saved: true };
+      });
+    } catch (failure) {
       if (released) {
         return undefined;
       }
-      const { name: filename, type: contentType } = file;
-      kept(
-        db.change((tx) =>
-          choose(tx, {
-            library: localOf(tx, library),
-            attachment,
-            base,
-            file: stored,
-            filename,
-            contentType,
-          }),
-        ),
-      );
-      return { saved: true };
-    } catch (failure) {
       if (noteFull(failure)) {
         return { saved: false, why: "disk full" };
       }
@@ -799,19 +967,136 @@ function own(place: Place, { origin, build, account, isStored, post, around }: S
     }
   };
 
+  const fileOf = (which: Which): StoredFile | null => {
+    if ("upload" in which) {
+      return db.look((look) => ({ is: chosenFile(look, which.upload) })).is;
+    }
+    const { library, attachment } = which;
+    const answer = answerTo({ ask: "record", library, record: attachment });
+    const attached = answer?.file.text === "here" ? answer.file.value : null;
+    return answer?.device.waiting ?? attached;
+  };
+  const opened = async ({
+    which,
+    pin,
+  }: Extract<Ask, { do: "file" }>): Promise<Opened | undefined> => {
+    const wanted = fileOf(which);
+    if (wanted === null) {
+      return { file: null, why: "no file" };
+    }
+    const { sha256, size, filename } = wanted;
+    const stored = async () =>
+      db.look((look) => isHere(look, sha256)) ? place.bytes.get(sha256) : null;
+    try {
+      return await writing(async () => {
+        let file = await stored();
+        if ("upload" in which) {
+          return file === null ? { file, why: "no file" } : { file: new File([file], filename) };
+        }
+        if (file === null) {
+          const why = await withRoom(size, () => download(which, sha256));
+          if (why !== null) {
+            return released ? undefined : { file, why };
+          }
+          file = await place.bytes.get(sha256);
+        }
+        if (released) {
+          return undefined;
+        }
+        if (file === null) {
+          return { file, why: "not reached" };
+        }
+        if (fileOf(which) === null) {
+          hasStrays = true;
+          return { file: null, why: "no file" };
+        }
+        const at = Date.now() as DeviceMs;
+        kept(
+          db.change((tx) => {
+            const library = localOf(tx, which.library);
+            const attachment = localRecord(tx, library, which.attachment);
+            const file = { sha256, size } as StoredBytes;
+            use(tx, { library, attachment, file, pinned: pin, at });
+          }),
+        );
+        return { file: new File([file], filename) };
+      });
+    } catch (failure) {
+      if (released) {
+        return undefined;
+      }
+      if (noteFull(failure)) {
+        return { file: null, why: "disk full" };
+      }
+      throw failure;
+    }
+  };
+  const download = async (
+    params: { library: LibraryId; attachment: RecordId },
+    sha256: Sha256,
+  ): Promise<Extract<Opened, { file: null }>["why"] | null> => {
+    const ask = () =>
+      call({ origin, token: line.token() }, "download", { params }, soon(stop.signal));
+    let result = await ask();
+    if (!result.ok && result.failure.kind === "refused" && result.failure.status === 401) {
+      refresh();
+      await Promise.race([refreshed, new Promise((resolve) => setTimeout(resolve, SOON))]);
+      result = await ask();
+    }
+    if (!result.ok) {
+      const { status = 0, problem = null } =
+        result.failure.kind === "refused" ? result.failure : {};
+      return problem?.code === "denied"
+        ? "denied"
+        : problem?.code === "file_missing"
+          ? "missing"
+          : status === 404
+            ? "no file"
+            : "not reached";
+    }
+    const { signal, moved, end } = untilStill(stop.signal);
+    try {
+      const { ok, body } = await fetch(result.answer.url, {
+        signal,
+        cache: "no-store",
+        credentials: "omit",
+        redirect: "error",
+      });
+      if (!ok || body === null) {
+        return "not reached";
+      }
+      const watched = new TransformStream<Uint8Array<ArrayBuffer>, Uint8Array<ArrayBuffer>>({
+        transform: (piece, out) => {
+          moved();
+          out.enqueue(piece);
+        },
+      });
+      await place.bytes.save(sha256, body.pipeThrough(watched));
+      return null;
+    } catch (failure) {
+      if (isFull(failure)) {
+        throw failure;
+      }
+      return failure instanceof OtherBytes ? "damaged" : "not reached";
+    } finally {
+      end();
+    }
+  };
+
   const busy = new Set<string>();
-  const isKnown = (ask: Ask) =>
-    ask.do === "edit" &&
+  const isKnown = (id: string, ask: Ask) =>
     db.look((look) =>
-      ask.drafts.every(
-        (draft) => look.one("select 1 from edit where id = ?", bytes(draft.id)) !== undefined,
-      ),
+      ask.do === "edit"
+        ? ask.drafts.every(
+            (draft) => look.one("select 1 from edit where id = ?", bytes(draft.id)) !== undefined,
+          )
+        : ask.do === "attach" && isChosen(look, id),
     );
   const hear = async ({ id, life, ask, build: from }: Extract<Message, { is: "asked" }>) => {
     if (released && !leaving) {
       return;
     }
-    if (from.name !== build.name && (leaving || !isKnown(ask))) {
+    if (from.name !== build.name && (leaving || !isKnown(id, ask))) {
       post({ is: "refused", id, why: "another build" });
       return;
     }
@@ -830,7 +1115,7 @@ function own(place: Place, { origin, build, account, isStored, post, around }: S
     }
     busy.add(id);
     try {
-      const reply = await answered(ask);
+      const reply = await answered(id, ask);
       if (reply !== undefined) {
         post({ is: "answered", id, life: db.life, reply });
       }
@@ -891,6 +1176,8 @@ function standIn(post: Post, build: Build): Owner {
       }
       if (life !== null && (ask.do === "edit" || ask.do === "attach")) {
         post({ is: "answered", id, life, reply: { saved: false, why: "disk full" } });
+      } else if (life !== null && ask.do === "file") {
+        post({ is: "answered", id, life, reply: { file: null, why: "disk full" } });
       } else {
         post({ is: "failed", id, why: "disk full" });
       }

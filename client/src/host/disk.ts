@@ -3,16 +3,28 @@ import init, { type Sqlite3Static } from "@sqlite.org/sqlite-wasm";
 import type { Brand } from "../api/brand.ts";
 import type { Sha256 } from "../api/generated.ts";
 import type { Driver } from "../core/db.ts";
+import type { StoredBytes } from "../core/file.ts";
 import { hex } from "../core/ids.ts";
-import type { StoredBytes } from "../core/upload.ts";
 import { driverOf } from "./sqlite.ts";
 
 export type AccountDir = Brand<string, "AccountDir">;
 
+export type Body = ReadableStream<Uint8Array<ArrayBuffer>>;
+
 export interface Bytes {
   put(file: Blob): Promise<StoredBytes>;
+  save(sha256: Sha256, body: Body): Promise<StoredBytes>;
   get(sha256: Sha256): Promise<Blob | null>;
   drop(sha256: Sha256): Promise<void>;
+  names(): Promise<Sha256[]>;
+}
+
+export class OtherBytes extends Error {
+  override name = "OtherBytes";
+
+  constructor(sha256: Sha256) {
+    super(`the bytes are not those of ${sha256}`);
+  }
 }
 
 export interface Place {
@@ -74,84 +86,127 @@ async function onceFree<T>(work: () => Promise<T>): Promise<T> {
   }
 }
 
-async function digestOf(file: Blob, each: (piece: Uint8Array) => void = () => {}): Promise<Sha256> {
-  const hash = sha256.create();
-  const reader = file.stream().getReader();
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) {
-      return hex(hash.digest()) as Sha256;
+type Piece = Uint8Array<ArrayBuffer>;
+
+async function pour(body: Body, into: (piece: Piece) => void): Promise<void> {
+  const reader = body.getReader();
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) {
+        return;
+      }
+      into(value);
     }
-    hash.update(value);
-    each(value);
+  } finally {
+    await reader.cancel().catch(() => {});
   }
+}
+
+async function digestOf(body: Body, each: (piece: Piece) => void = () => {}): Promise<StoredBytes> {
+  const hash = sha256.create();
+  let size = 0;
+  await pour(body, (piece) => {
+    each(piece);
+    hash.update(piece);
+    size += piece.length;
+  });
+  return { sha256: hex(hash.digest()), size } as StoredBytes;
 }
 
 function memoryBytes(): Bytes {
   const files = new Map<Sha256, Blob>();
+  const keep = async (body: Body, expected?: Sha256) => {
+    const pieces: Piece[] = [];
+    const stored = await digestOf(body, (piece) => pieces.push(piece.slice()));
+    if (expected !== undefined && stored.sha256 !== expected) {
+      throw new OtherBytes(expected);
+    }
+    files.set(stored.sha256, new Blob(pieces));
+    return stored;
+  };
   return {
-    put: async (file) => {
-      const pieces: BlobPart[] = [];
-      const digest = await digestOf(file, (piece) => pieces.push(piece.slice()));
-      const kept = new Blob(pieces);
-      files.set(digest, kept);
-      return { sha256: digest, size: kept.size } as StoredBytes;
-    },
+    put: (file) => keep(file.stream()),
+    save: (digest, body) => keep(body, digest),
     get: async (digest) => files.get(digest) ?? null,
     drop: async (digest) => {
       files.delete(digest);
     },
+    names: async () => [...files.keys()],
   };
 }
 
-function storedBytes(home: FileSystemDirectoryHandle): Bytes {
+export function storedBytes(home: FileSystemDirectoryHandle, isReleased: () => boolean): Bytes {
   const files = () => home.getDirectoryHandle(FILES, { create: true });
+  const goOn = () => {
+    if (isReleased()) {
+      throw new Error("another worker has the files");
+    }
+  };
   const drop = async (digest: Sha256) => {
     await unlessMissing((await files()).removeEntry(digest));
   };
-  const put = async (file: Blob): Promise<StoredBytes> => {
-    const digest = await digestOf(file);
-    const handle = (await (
-      await files()
-    ).getFileHandle(digest, {
-      create: true,
-    })) as FileHandle;
-    const holds = async () => (await digestOf(await handle.getFile())) === digest;
-    if (!(await holds())) {
-      try {
-        const out = await handle.createSyncAccessHandle();
-        try {
-          let at = 0;
-          out.truncate(0);
-          await digestOf(file, (piece) => {
-            at += out.write(piece, { at });
-          });
-          out.flush();
-        } finally {
-          out.close();
-        }
-        if (!(await holds())) {
-          throw new Error("the disk does not hold the bytes of the file");
-        }
-      } catch (failure) {
-        await drop(digest);
-        throw failure;
-      }
+  const write = async (digest: Sha256, body: Body): Promise<StoredBytes> => {
+    const folder = await files();
+    const handle = (await folder.getFileHandle(digest, { create: true })) as FileHandle;
+    const held = async () => digestOf((await handle.getFile()).stream(), goOn);
+    const before = await held();
+    if (before.sha256 === digest) {
+      await body.cancel();
+      return before;
     }
-    return { sha256: digest, size: file.size } as StoredBytes;
+    try {
+      const out = await onceFree(() => handle.createSyncAccessHandle());
+      try {
+        let at = 0;
+        out.truncate(0);
+        await pour(body, (piece) => {
+          goOn();
+          at += out.write(piece, { at });
+        });
+        out.flush();
+      } finally {
+        out.close();
+      }
+      const after = await held();
+      if (after.sha256 !== digest) {
+        throw new OtherBytes(digest);
+      }
+      return after;
+    } catch (failure) {
+      if (!isReleased()) {
+        await drop(digest);
+      }
+      throw failure;
+    }
   };
-  let last: Promise<unknown> = Promise.resolve();
+  const turns = new Map<Sha256, Promise<unknown>>();
+  const inTurn = <T>(digest: Sha256, work: () => Promise<T>): Promise<T> => {
+    const turn = (turns.get(digest) ?? Promise.resolve()).then(work);
+    turns.set(
+      digest,
+      turn.catch(() => {}),
+    );
+    return turn;
+  };
   return {
-    put: (file) => {
-      const stored = last.then(() => put(file));
-      last = stored.catch(() => {});
-      return stored;
+    put: async (file) => {
+      const { sha256: digest } = await digestOf(file.stream(), goOn);
+      return inTurn(digest, () => write(digest, file.stream()));
     },
+    save: (digest, body) => inTurn(digest, () => write(digest, body)),
     get: async (digest) => {
       const handle = await unlessMissing((await files()).getFileHandle(digest));
       return handle === null ? null : handle.getFile();
     },
-    drop,
+    drop: (digest) => inTurn(digest, () => drop(digest)),
+    names: async () => {
+      const found: Sha256[] = [];
+      for await (const name of (await files()).keys()) {
+        found.push(name as Sha256);
+      }
+      return found;
+    },
   };
 }
 
@@ -184,10 +239,12 @@ export async function take(account: AccountDir | null, make = false): Promise<Pl
   });
   await pool.reserveMinimumCapacity(SLOTS);
   const driver = driverOf(engine, new pool.OpfsSAHPoolDb("/client"));
+  let isReleased = false;
   return {
     driver,
-    bytes: storedBytes(home),
+    bytes: storedBytes(home, () => isReleased),
     release: () => {
+      isReleased = true;
       driver.close();
       pool.pauseVfs();
     },

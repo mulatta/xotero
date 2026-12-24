@@ -72,7 +72,7 @@ describe.each(versions)("the stored database of schema $version", ({ version, sq
     const found = (table: string) =>
       all(driver, `select distinct state from ${table}`).map(({ state }) => state);
     expect(found("edit")).toEqual(expect.arrayContaining([...states]));
-    expect(found("upload")).toHaveLength(5);
+    expect(found("upload")).toHaveLength(6);
   });
 
   test("becomes the present schema and keeps the edits, their texts, the files and the ids", () => {

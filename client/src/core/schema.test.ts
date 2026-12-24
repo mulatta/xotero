@@ -238,15 +238,23 @@ const accepted: [string, Work][] = [
     "an upload through all its states",
     (tx, home) => {
       choose(tx, home);
-      const edited = edit(tx, home, 1, { cell: "file" });
-      tx.run("update upload set state = 'posting', ticket = 't'");
-      tx.run("update upload set state = 'commanded', ticket = null, edit = ?, first = 1", id(1));
+      edit(tx, home, 1, { cell: "file" });
+      const command = "state = 'commanded', ticket = null, cause = null, edit = ?, first = 1";
+      tx.run("update upload set state = 'posting', ticket = zeroblob(16)");
+      tx.run(`update upload set ${command}`, id(1));
+      tx.run("update upload set state = 'waiting', edit = null, cause = '403', tries = 3, due = 9");
+      tx.run(`update upload set ${command}`, id(1));
       tx.run("update upload set state = 'text'");
-      tx.run("update upload set state = 'waiting', edit = null");
-      tx.run("update upload set state = 'stopped', cause = 'denied'");
-      tx.run("delete from upload");
+      over(tx);
       tx.run("delete from file");
-      return edited;
+    },
+  ],
+  [
+    "an upload that stopped and was dismissed",
+    (tx, home) => {
+      choose(tx, home);
+      tx.run("update upload set state = 'stopped', cause = 'denied'");
+      over(tx);
     },
   ],
   [
@@ -655,6 +663,78 @@ const refused: [string, RegExp, Work][] = [
     },
   ],
   [
+    "an upload that is over and names its file",
+    /CHECK/,
+    (tx, home) => {
+      choose(tx, home);
+      tx.run("update upload set state = 'over'");
+    },
+  ],
+  [
+    "an upload that waits and names no file",
+    /CHECK/,
+    (tx, home) => {
+      choose(tx, home);
+      tx.run("update upload set sha256 = null");
+    },
+  ],
+  [
+    "a cause of an upload whose command has one",
+    /CHECK/,
+    (tx, home) => {
+      choose(tx, home);
+      edit(tx, home, 1, { cell: "file" });
+      tx.run("update upload set state = 'commanded', edit = ?, first = 1, cause = '403'", id(1));
+    },
+  ],
+  [
+    "one call that chooses two files",
+    /UNIQUE/,
+    (tx, home) => {
+      choose(tx, home);
+      over(tx);
+      choose(tx, home, 2, 1);
+    },
+  ],
+  ...["base = zeroblob(16)", "attachment = 9", "sha256 = (select max(sha256) from file)"].map(
+    (assignment): [string, RegExp, Work] => [
+      `another choice in the same upload: ${assignment}`,
+      /does not change/,
+      (tx, home) => {
+        choose(tx, home);
+        tx.run("insert into file values(?, 1)", new Uint8Array(32).fill(9));
+        tx.run(`update upload set ${assignment}`);
+      },
+    ],
+  ),
+  [
+    "an upload that is over and goes on",
+    /no such step/,
+    (tx, home) => {
+      choose(tx, home);
+      over(tx);
+      tx.run("update upload set state = 'stopped', cause = 'denied'");
+    },
+  ],
+  [
+    "an upload that stopped and goes on by itself",
+    /no such step/,
+    (tx, home) => {
+      choose(tx, home);
+      tx.run("update upload set state = 'stopped', cause = 'denied'");
+      tx.run("update upload set state = 'waiting', cause = null");
+    },
+  ],
+  [
+    "the deletion of an upload",
+    /stays known/,
+    (tx, home) => {
+      choose(tx, home);
+      over(tx);
+      tx.run("delete from upload");
+    },
+  ],
+  [
     "an upload that stopped without a cause",
     /CHECK/,
     (tx, home) => {
@@ -813,11 +893,16 @@ function show(tx: Tx, home: LocalLibrary, shown: CopyId) {
   tx.run("update library set shown = ? where id = ?", shown, home);
 }
 
-function choose(tx: Tx, home: LocalLibrary, n = 1) {
+function over(tx: Tx) {
+  tx.run("update upload set state = 'over', sha256 = null, edit = null, cause = null");
+}
+
+function choose(tx: Tx, home: LocalLibrary, n = 1, uid = n) {
   const sha256 = new Uint8Array(32).fill(n);
   tx.run("insert into file values(?, 1)", sha256);
   tx.run(
-    "insert into upload(library, attachment, sha256, filename, content_type, state) values(?, ?, ?, 'a.pdf', 'application/pdf', 'waiting')",
+    "insert into upload(uid, library, attachment, sha256, filename, content_type, state) values(?, ?, ?, ?, 'a.pdf', 'application/pdf', 'waiting')",
+    id(uid),
     home,
     record(tx, home),
     sha256,

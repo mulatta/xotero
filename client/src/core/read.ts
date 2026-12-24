@@ -15,6 +15,7 @@ import {
 } from "../api/generated.ts";
 import type { Base, Seen } from "./command.ts";
 import type { Bind, Look, Notice } from "./db.ts";
+import { isHere } from "./file.ts";
 import {
   bytes,
   type CopyId,
@@ -28,6 +29,7 @@ import {
 import type { Cause } from "./log.ts";
 import type { Session } from "./session.ts";
 import { type DeviceMs, daysLeft, type ServerMs, type Skew, serverTime } from "./time.ts";
+import { keptUpload } from "./upload.ts";
 import { type CellRow, fold, shown, type WriteRow } from "./view.ts";
 
 export type Scope =
@@ -84,6 +86,12 @@ export interface ChildRow {
   readonly trashed: boolean;
 }
 
+export interface OnDevice {
+  readonly here: boolean;
+  readonly pinned: boolean;
+  readonly waiting: StoredFile | null;
+}
+
 type RecordOf<K extends Kind> = {
   readonly kind: K;
   readonly record: RecordId;
@@ -91,6 +99,7 @@ type RecordOf<K extends Kind> = {
   readonly trashed: Cell<boolean>;
   readonly parent: Cell<RecordId>;
   readonly file: Cell<StoredFile>;
+  readonly device: OnDevice;
   readonly tags: ReadonlyMap<string, Cell<boolean>>;
   readonly collections: ReadonlyMap<RecordId, Cell<boolean>>;
   readonly links: ReadonlyMap<RecordId, Cell<boolean>>;
@@ -377,6 +386,35 @@ function cellsOf(look: Look, at: ShownCopy, record: LocalRecord): CellsOf {
   };
 }
 
+const everyUpload = `upload u cross join library l on l.id = u.library left join edit d on d.id = u.edit`;
+
+function onDevice(
+  look: Look,
+  { library }: ShownCopy,
+  attachment: LocalRecord,
+  file: Cell<StoredFile>,
+): OnDevice {
+  const waiting = look.one<StoredFile>(
+    `select u.content_type, u.filename, lower(hex(u.sha256)) as sha256, f.size
+     from ${everyUpload} cross join file f on f.sha256 = u.sha256
+     where u.attachment = ? and u.state <> 'over'
+       and (u.state in ('waiting', 'posting') or (u.state = 'commanded' and d.state = 'waiting'))
+     order by u.id desc limit 1`,
+    attachment,
+  );
+  const used = look.one<{ pinned: number }>(
+    "select pinned from file_use where library = ? and attachment = ?",
+    library,
+    attachment,
+  );
+  const value = waiting ?? (file.text === "here" ? file.value : null);
+  return {
+    here: value !== null && isHere(look, value.sha256),
+    pinned: used?.pinned === 1,
+    waiting: waiting ?? null,
+  };
+}
+
 function record(look: Look, at: ShownCopy, id: RecordId): RecordAnswer | null {
   const row = look.one<{
     local: LocalRecord;
@@ -438,6 +476,7 @@ function record(look: Look, at: ShownCopy, id: RecordId): RecordAnswer | null {
     trashed: cell("trashed"),
     parent: cell("parent"),
     file: cell("file"),
+    device: onDevice(look, at, row.local, cell("file")),
     tags: new Map(named("tag:").map((tag) => [tag, cell(`tag:${tag}`)])),
     collections: new Map(members("collection:")),
     links: new Map([...members("link:"), ...linked]),
@@ -501,7 +540,7 @@ function tags(look: Look, at: ShownCopy, scope: Scope): TagRow[] {
 const undecided = "(d.state <> 'waiting' or l.state = 'lost')";
 const open = `library l cross join edit d indexed by edit_state
   on d.library = l.id and d.state in ('waiting', 'aside', 'expired', 'refused')`;
-const keptUpload = "(u.state = 'stopped' or (l.state = 'lost' and u.state <> 'text'))";
+const ofFile = "exists(select 1 from upload u where u.edit = d.id)";
 
 function kept(look: Look): Answers["kept"] {
   const edits = look.all<{
@@ -520,15 +559,17 @@ function kept(look: Look): Answers["kept"] {
          else coalesce(d.cause, d.state) end as why,
        r.uid = l.uid or exists(select 1 from entry e where e.copy = l.shown and e.record = r.id) as here
      from ${open} cross join record r on r.id = d.record
-     where ${undecided} order by d.seq`,
+     where ${undecided} and not ${ofFile} order by d.seq`,
   );
   const files = look.all<
     Omit<KeptFile, "library" | "attachment"> & { library: Id; attachment: Id }
   >(
     `select u.id as upload, l.uid as library, r.uid as attachment, u.filename,
-       coalesce(u.cause, 'lost') as why
-     from upload u cross join library l on l.id = u.library cross join record r on r.id = u.attachment
-     where ${keptUpload} order by u.id`,
+       case when l.state = 'lost' and coalesce(d.state, 'waiting') in ('waiting', 'aside')
+           and u.state <> 'stopped' then 'lost'
+         else coalesce(u.cause, d.cause, d.state) end as why
+     from ${everyUpload} cross join record r on r.id = u.attachment
+     where u.state <> 'over' and ${keptUpload} order by u.id`,
   );
   return {
     edits: edits.map(({ local, cell, here, ...edit }) => {
@@ -554,15 +595,15 @@ function kept(look: Look): Answers["kept"] {
 
 function state(look: Look, { now, ...around }: Around): StateAnswer {
   const counted = look.one<{ waiting: number; undecided: number; early: number }>(
-    `select count(*) filter (where not ${undecided}) as waiting,
-       count(*) filter (where ${undecided}) as undecided,
+    `select count(*) filter (where not ${undecided} and not ${ofFile}) as waiting,
+       count(*) filter (where ${undecided} and not ${ofFile}) as undecided,
        count(*) filter (where not ${undecided} and d.due is not null) as early
      from ${open}`,
   ) ?? { waiting: 0, undecided: 0, early: 0 };
   const uploads = look.one<{ files: number; stopped: number }>(
     `select count(*) filter (where not ${keptUpload} and u.state <> 'text') as files,
        count(*) filter (where ${keptUpload}) as stopped
-     from upload u cross join library l on l.id = u.library`,
+     from ${everyUpload} where u.state <> 'over'`,
   ) ?? { files: 0, stopped: 0 };
   const oldest = look
     .all<{ id: Id; skew: Skew }>(

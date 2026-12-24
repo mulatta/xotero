@@ -20,11 +20,10 @@ import type {
   Page,
   Problem,
   RefreshToken,
-  Sha256,
   UserId,
 } from "../api/generated.ts";
 import { type Db, openDb } from "./db.ts";
-import { bytes, type LocalLibrary, type LocalUpload, type Seq } from "./ids.ts";
+import { bytes, type LocalLibrary, type Seq } from "./ids.ts";
 import { keepSession, type Session } from "./session.ts";
 import {
   type Call,
@@ -54,6 +53,7 @@ const at = (steady: number, chance = 0, device = T + steady): Moment => ({
   device: device as DeviceMs,
   steady: steady as SteadyMs,
   chance,
+  random: new Uint8Array(10),
 });
 
 function open(session: Session = live) {
@@ -381,7 +381,7 @@ describe("a lost right", () => {
       const sha256 = bytes("ab".repeat(32));
       tx.run("insert into file(sha256, size) values(?, 1)", sha256);
       tx.run(
-        "insert into upload(library, attachment, sha256, filename, content_type, state) values(?, ?, ?, 'a', 'b', 'waiting')",
+        "insert into upload(uid, library, attachment, sha256, filename, content_type, state) values(randomblob(16), ?, ?, ?, 'a', 'b', 'waiting')",
         home,
         record(tx, home, 2, "attachment"),
         sha256,
@@ -423,7 +423,7 @@ describe("a lost right", () => {
       expect(homeOf(db).state).toBe("hidden");
       expect(stateOf(db, 1).state).toBe("waiting");
       expect(filesOf(db)).toEqual([{ state: "waiting" }]);
-      expect(lanes(db)).toEqual([{ of: "libraries" }, { of: "upload" }]);
+      expect(lanes(db)).toEqual([{ of: "libraries" }, { of: "upload" }, { of: "fileText" }]);
       for (const of of ["commands", "aside", "changes", "text"] as const) {
         expect(asked(db, lane(of, home))).toEqual({ wait: null });
       }
@@ -446,7 +446,7 @@ describe("a lost right", () => {
       step(tx, seq, "aside");
       return tx.run("update library set state = ?", state);
     });
-    expect(lanes(db)).toEqual([{ of: "libraries" }, { of: "upload" }]);
+    expect(lanes(db)).toEqual([{ of: "libraries" }, { of: "upload" }, { of: "fileText" }]);
     for (const of of ["commands", "aside", "changes", "text"] as const) {
       expect(asked(db, lane(of, home))).toEqual({ wait: null });
     }
@@ -882,40 +882,12 @@ describe("the lane of the large notes", () => {
   });
 });
 
-describe("the lane of the uploads", () => {
-  const upload = (reply: ReplyTo<"askUpload">): Exchange => ({
-    ...times,
-    to: "upload",
-    call: {
-      route: "askUpload",
-      lane: { of: "upload" },
-      upload: 1 as LocalUpload,
-      request: { params, body: { sha256: "ab".repeat(32) as Sha256, size: 1 } },
-    },
-    reply,
-  });
-
-  test("a server that is ill or away is asked again", () => {
-    const { db } = open();
-    for (const reply of [refused(500), refused(503), unanswered] as const) {
-      const { memory, signal } = heard(db, upload(reply));
-      expect(signal).toBeNull();
-      expect(waitOf(asked(db, { of: "upload" }, memory))).toBeGreaterThan(0);
-    }
-  });
-
-  test("a session that ended is told apart from an upload that failed", () => {
-    const { db } = open();
-    expect(heard(db, upload(refused(401))).signal).toBe("refresh");
-    expect(heard(db, upload(refused(426))).signal).toBe("too old");
-  });
-});
-
 test("each open library has four lanes", () => {
   const { db, home } = open();
   expect(lanes(db)).toEqual([
     { of: "libraries" },
     { of: "upload" },
+    { of: "fileText" },
     lane("commands", home),
     lane("aside", home),
     lane("changes", home),

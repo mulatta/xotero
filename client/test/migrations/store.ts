@@ -241,22 +241,25 @@ function filled(): TestDriver {
     }
     tx.run("insert into file_use values(?, ?, ?, 1, ?)", home, at, digest(5), now - DAY);
     const uploads = [
-      ["waiting", null, null, null, null],
-      ["commanded", null, bytes(commandId(1)), now, null],
-      ["text", null, bytes(commandId(1)), now, null],
-      ["stopped", null, null, null, "denied"],
+      ["waiting", null, null, null],
+      ["commanded", bytes(commandId(1)), now, null],
+      ["text", bytes(commandId(2)), now, null],
+      ["stopped", null, null, "denied"],
+      ["over", null, null, null],
     ] as const;
-    for (const [n, [state, ticket, edit, first, cause]] of uploads.entries()) {
+    for (const [n, [state, edit, first, cause]] of uploads.entries()) {
       tx.run(
-        `insert into upload(library, attachment, base, sha256, filename, content_type, state, ticket, edit, first, cause)
-         values(?, ?, null, ?, ?, 'application/pdf', ?, ?, ?, ?, ?)`,
-        ...[home, at, digest(n + 1), `${state}.pdf`, state, ticket, edit, first, cause],
+        `insert into upload(uid, library, attachment, base, sha256, filename, content_type, state, edit, first, cause)
+         values(?, ?, ?, null, ?, ?, 'application/pdf', ?, ?, ?, ?)`,
+        ...[bytes(commandId(40 + n)), home, at, state === "over" ? null : digest(n + 1)],
+        ...[`${state}.pdf`, state, edit, first, cause],
       );
     }
     tx.run(
-      `insert into upload(library, attachment, sha256, filename, content_type, state, ticket)
-       values(?, ?, ?, 'posting.pdf', 'application/pdf', 'posting', '{}')`,
-      ...[group, localRecord(tx, group, pdf, "attachment"), digest(1)],
+      `insert into upload(uid, library, attachment, sha256, filename, content_type, state, ticket)
+       values(?, ?, ?, ?, 'posting.pdf', 'application/pdf', 'posting', ?)`,
+      ...[bytes(commandId(45)), group, localRecord(tx, group, pdf, "attachment"), digest(1)],
+      new Uint8Array(16).fill(7),
     );
   });
   return driver;

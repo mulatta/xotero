@@ -22,14 +22,22 @@ import {
   serverTime,
   skewFrom,
 } from "./time.ts";
-import { endedFile, learnUpload, nextUpload, type UploadCall, type UploadReply } from "./upload.ts";
+import {
+  type Held,
+  learnUpload,
+  nextText,
+  nextUpload,
+  settle,
+  type UploadCall,
+  type UploadExchange,
+} from "./upload.ts";
 
 type LibraryLane = {
   readonly of: "commands" | "aside" | "changes" | "text";
   readonly library: LocalLibrary;
 };
 
-export type Lane = LibraryLane | { readonly of: "libraries" | "upload" };
+export type Lane = LibraryLane | { readonly of: "libraries" | "upload" | "fileText" };
 
 type Asked = "commands" | "changes" | "noteText" | "libraries";
 
@@ -53,16 +61,13 @@ export type ReplyTo<R extends keyof Calls> =
 
 export type Exchange = { readonly sent: DeviceMs; readonly received: DeviceMs } & (
   | { [R in Asked]: { readonly to: R; readonly call: Ask<R>; readonly reply: ReplyTo<R> } }[Asked]
-  | {
-      readonly to: "upload";
-      readonly call: UploadCall & { readonly lane: Lane };
-      readonly reply: UploadReply;
-    }
+  | (UploadExchange & { readonly call: { readonly lane: Lane } })
 );
 
 export interface Memory {
   readonly sending: Sending;
   readonly pages: readonly Page[];
+  readonly held: Held | null;
   readonly misses: number;
   readonly until: SteadyMs;
 }
@@ -70,6 +75,7 @@ export interface Memory {
 export const fresh: Memory = {
   sending: { mode: "together", fails: 0 },
   pages: [],
+  held: null,
   misses: 0,
   until: 0 as SteadyMs,
 };
@@ -105,6 +111,7 @@ export function lanes(db: Db): Lane[] {
   return [
     { of: "libraries" },
     { of: "upload" },
+    { of: "fileText" },
     ...open.flatMap(({ library }) => kinds.map((of) => ({ of, library }))),
   ];
 }
@@ -133,8 +140,11 @@ export function next(db: Db, lane: Lane, memory: Memory, now: Moment): Committed
       listUnderWay.set(db, call);
       return { call };
     }
-    const upload = nextUpload(tx, serverNow(tx, null, now));
-    return upload === null ? { wait: null } : { call: { ...upload, lane } };
+    const asked =
+      lane.of === "upload"
+        ? nextUpload(tx, memory.held, serverNow(tx, null, now))
+        : nextText(tx, memory.held, serverNow(tx, null, now));
+    return "wait" in asked ? asked : { call: { ...asked, lane } };
   });
 }
 
@@ -211,6 +221,9 @@ export function learn(db: Db, exchange: Exchange, before: Memory, now: Moment): 
       }
       listUnderWay.delete(db);
     }
+    if (isUpload(exchange)) {
+      return uploaded(tx, exchange, memory, now);
+    }
     if (exchange.reply.kind === "unanswered") {
       return missed(memory, now);
     }
@@ -221,26 +234,53 @@ export function learn(db: Db, exchange: Exchange, before: Memory, now: Moment): 
       learnLibraries(tx, exchange.reply.answer);
       return done({ until: (now.steady + LISTS_EVERY) as SteadyMs });
     }
-    if (exchange.to === "upload") {
-      learnUpload(tx, exchange.call, exchange.reply, serverNow(tx, null, now));
-      return done();
-    }
     const library = localLibrary(tx, exchange.call.request.params.library);
     if (library === undefined) {
       return { memory, signal: null };
     }
     keepTime(tx, library, exchange, exchange.reply.date);
     switch (exchange.to) {
-      case "commands":
-        return decided(tx, library, exchange.call, exchange.reply.answer, memory, now);
-      case "changes":
-        return read(tx, library, exchange.reply.answer, memory);
+      case "commands": {
+        const learnt = decided(tx, library, exchange.call, exchange.reply.answer, memory);
+        settle(tx, serverNow(tx, library, now));
+        return learnt;
+      }
+      case "changes": {
+        const learnt = read(tx, library, exchange.reply.answer, memory);
+        settle(tx, serverNow(tx, library, now));
+        return learnt;
+      }
       case "noteText":
         return takeText(tx, library, exchange.call.request.params.note, exchange.reply.answer)
           ? done()
           : missed(memory, now, { signal: "ask libraries" });
     }
   });
+}
+
+function isUpload<E extends Exchange>(exchange: E): exchange is E & UploadExchange {
+  return "upload" in exchange.call;
+}
+
+function uploaded(
+  tx: Tx,
+  exchange: Extract<Exchange, UploadExchange>,
+  memory: Memory,
+  now: Moment,
+): Learnt {
+  const { to, call, reply } = exchange;
+  const status = reply.kind === "refused" ? reply.status : null;
+  if (to !== "bucket" && status !== null && [401, 426].includes(status)) {
+    return refused(tx, exchange, reply as Refused, memory, now);
+  }
+  const at = serverNow(tx, call.library, now);
+  const { then, held } = learnUpload(tx, exchange, at, now.random);
+  if (then === "go on") {
+    return done({ held, misses: held === null ? 0 : memory.misses });
+  }
+  const atLeast = ((reply as Partial<Refused>).retryAfter ?? 0) * 1000;
+  const signal = then === "wait" ? null : then;
+  return missed({ ...memory, held }, now, { atLeast, signal });
 }
 
 function inARow(reply: Exchange["reply"]): boolean {
@@ -278,10 +318,6 @@ function refused(
   }
   if (status === 426) {
     return { memory, signal: "too old" };
-  }
-  if (exchange.to === "upload" && status < 500) {
-    learnUpload(tx, exchange.call, exchange.reply, serverNow(tx, null, now));
-    return done();
   }
   const cause = asides[status];
   if (exchange.to === "commands" && cause !== undefined) {
@@ -372,7 +408,6 @@ function decided(
   { request }: Ask<"commands">,
   { epoch, outcomes }: Outcomes,
   memory: Memory,
-  now: Moment,
 ): Learnt {
   const copy = syncing(tx, library);
   if (copy?.epoch !== epoch) {
@@ -380,7 +415,7 @@ function decided(
   }
   const numbers = outcomes.map((one) => (one.result === "applied" ? one.number : 0));
   raiseHead(tx, library, Math.max(0, ...numbers));
-  endedFile(tx, hear(tx, library, copy.rank, outcomes), serverNow(tx, library, now));
+  hear(tx, library, copy.rank, outcomes);
   keepTexts(tx, library, outcomes);
   prune(tx, library);
   return done({ sending: past(memory.sending, lastOf(tx, request.body.commands)) });

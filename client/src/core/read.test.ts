@@ -7,6 +7,7 @@ import {
   library,
   record,
   recordId,
+  type State,
   step,
 } from "../../test/rows.ts";
 import { type TestDriver, testDriver } from "../../test/driver.ts";
@@ -706,23 +707,29 @@ describe("what is kept for the user", () => {
 
 type UploadState = "waiting" | "posting" | "commanded" | "text" | "stopped";
 
-function upload(tx: Tx, at: LocalLibrary, n: number, state: UploadState): void {
+function upload(
+  tx: Tx,
+  at: LocalLibrary,
+  n: number,
+  state: UploadState,
+  became: State = state === "text" ? "applied" : "waiting",
+): void {
   const sha256 = new Uint8Array(32);
   tx.run("insert into file values(?, 1) on conflict do nothing", sha256);
   const attached = state === "commanded" || state === "text";
   const file = record(tx, at, n, "attachment");
   const by = attached ? own(tx, file, "file", {}, { library: at }) : null;
-  if (by !== null) {
-    step(tx, by.seq, "applied");
+  if (by !== null && became !== "waiting") {
+    step(tx, by.seq, became);
   }
   tx.run(
-    `insert into upload(library, attachment, sha256, filename, content_type, state, ticket, edit, first,
-      cause) values(?, ?, ?, 'a.pdf', 'application/pdf', ?, ?, ?, ?, ?)`,
+    `insert into upload(uid, library, attachment, sha256, filename, content_type, state, ticket, edit,
+      first, cause) values(randomblob(16), ?, ?, ?, 'a.pdf', 'application/pdf', ?, ?, ?, ?, ?)`,
     at,
     file,
     sha256,
     state,
-    state === "posting" ? "{}" : null,
+    state === "posting" ? new Uint8Array(16) : null,
     by === null ? null : bytes(by.id),
     by === null ? null : today,
     state === "stopped" ? "denied" : null,
@@ -1079,6 +1086,7 @@ describe("the plan of each statement", () => {
   const collections = "SEARCH e USING INDEX entry_title (copy=? AND kind=? AND trashed=?)";
   const everyItem = "SEARCH e USING PRIMARY KEY (copy=?)";
   const texts = "SEARCH s USING PRIMARY KEY (copy=?)";
+  const openUploads = "SCAN u USING INDEX upload_open";
   const shelf = { collection: recordId(9) };
   const file = { records: [recordId(1)] };
 
@@ -1097,7 +1105,7 @@ describe("the plan of each statement", () => {
     ["the collections", { ask: "collections", library: homeId }, [collections, sorted]],
     ["the tags", { ask: "tags", library: homeId, scope: "all" }, [byTitle]],
     ["what is kept", { ask: "kept" }, ["SCAN l", sorted, "SCAN u"]],
-    ["the state", { ask: "state" }, ["SCAN l", "SCAN u", "SCAN l", sorted, "SCAN library"]],
+    ["the state", { ask: "state" }, ["SCAN l", openUploads, "SCAN l", sorted, "SCAN library"]],
     ["the libraries", { ask: "libraries" }, ["SCAN l"]],
   ])("%s reads no more than it needs", (_, question, expected) => {
     expect(wide(question)).toEqual(expected);

@@ -971,7 +971,6 @@ test("no statement reads more of a table than its work needs", () => {
   expect(wide.toSorted()).toEqual([
     "delete from member where: SEARCH member USING PRIMARY KEY (copy=?)",
     "insert into edit(id, library,: SCAN edit",
-    "insert into edit(id, library,: SCAN upload",
     "insert into member select: SEARCH cell USING PRIMARY KEY (copy=?)",
     "insert into record(library, uid,: SCAN edit",
     "insert into record(library, uid,: SCAN file_use USING INDEX file_use_of",

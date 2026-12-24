@@ -95,21 +95,27 @@ CREATE TABLE file_use(
 ) strict, without rowid;
 CREATE TABLE upload(
   id integer primary key,
+  uid blob not null unique check(length(uid) = 16),
   library int not null references library(id),
   attachment int not null references record(id),
   base blob check(length(base) = 16),
-  sha256 blob not null references file(sha256),
+  sha256 blob references file(sha256),
   filename text not null,
   content_type text not null,
-  state text not null check(state in ('waiting', 'posting', 'commanded', 'text', 'stopped')),
-  ticket text,
-  edit blob references edit(id),
+  state text not null
+    check(state in ('waiting', 'posting', 'commanded', 'text', 'stopped', 'over')),
+  ticket blob check(length(ticket) = 16),
+  edit blob unique references edit(id),
   first int,
+  due int,
+  tries int not null default 0,
   cause text,
+  check((state = 'over') = (sha256 is null)),
   check((state = 'posting') = (ticket is not null)),
   check((state in ('commanded', 'text')) = (edit is not null)),
   check(edit is null or first is not null),
-  check((state = 'stopped') = (cause is not null))
+  check(state <> 'stopped' or cause is not null),
+  check(cause is null or state in ('waiting', 'posting', 'stopped'))
 ) strict;
 CREATE TABLE copy(
   id integer primary key autoincrement,
@@ -251,11 +257,12 @@ insert into file values(X'030303030303030303030303030303030303030303030303030303
 insert into file values(X'0404040404040404040404040404040404040404040404040404040404040404', 4000);
 insert into file values(X'0505050505050505050505050505050505050505050505050505050505050505', 5000);
 insert into file_use values(1, 22, X'0505050505050505050505050505050505050505050505050505050505050505', 1, 1797588060072);
-insert into upload values(1, 1, 22, NULL, X'0101010101010101010101010101010101010101010101010101010101010101', 'waiting.pdf', 'application/pdf', 'waiting', NULL, NULL, NULL, NULL);
-insert into upload values(2, 1, 22, NULL, X'0202020202020202020202020202020202020202020202020202020202020202', 'commanded.pdf', 'application/pdf', 'commanded', NULL, X'01A28DBF63A874D98F1B000000000001', 1797674460072, NULL);
-insert into upload values(3, 1, 22, NULL, X'0303030303030303030303030303030303030303030303030303030303030303', 'text.pdf', 'application/pdf', 'text', NULL, X'01A28DBF63A874D98F1B000000000001', 1797674460072, NULL);
-insert into upload values(4, 1, 22, NULL, X'0404040404040404040404040404040404040404040404040404040404040404', 'stopped.pdf', 'application/pdf', 'stopped', NULL, NULL, NULL, 'denied');
-insert into upload values(5, 2, 23, NULL, X'0101010101010101010101010101010101010101010101010101010101010101', 'posting.pdf', 'application/pdf', 'posting', '{}', NULL, NULL, NULL);
+insert into upload values(1, X'01A28DBF63A874D98F1B000000000040', 1, 22, NULL, X'0101010101010101010101010101010101010101010101010101010101010101', 'waiting.pdf', 'application/pdf', 'waiting', NULL, NULL, NULL, NULL, 0, NULL);
+insert into upload values(2, X'01A28DBF63A874D98F1B000000000041', 1, 22, NULL, X'0202020202020202020202020202020202020202020202020202020202020202', 'commanded.pdf', 'application/pdf', 'commanded', NULL, X'01A28DBF63A874D98F1B000000000001', 1797674460072, NULL, 0, NULL);
+insert into upload values(3, X'01A28DBF63A874D98F1B000000000042', 1, 22, NULL, X'0303030303030303030303030303030303030303030303030303030303030303', 'text.pdf', 'application/pdf', 'text', NULL, X'01A28DBF63A874D98F1B000000000002', 1797674460072, NULL, 0, NULL);
+insert into upload values(4, X'01A28DBF63A874D98F1B000000000043', 1, 22, NULL, X'0404040404040404040404040404040404040404040404040404040404040404', 'stopped.pdf', 'application/pdf', 'stopped', NULL, NULL, NULL, NULL, 0, 'denied');
+insert into upload values(5, X'01A28DBF63A874D98F1B000000000044', 1, 22, NULL, NULL, 'over.pdf', 'application/pdf', 'over', NULL, NULL, NULL, NULL, 0, NULL);
+insert into upload values(6, X'01A28DBF63A874D98F1B000000000045', 2, 23, NULL, X'0101010101010101010101010101010101010101010101010101010101010101', 'posting.pdf', 'application/pdf', 'posting', X'07070707070707070707070707070707', NULL, NULL, NULL, 0, NULL);
 insert into copy values(1, 1, 1, 1, 0, 9, 9, 0);
 insert into copy values(2, 2, 1, 1, 0, 9, 9, 0);
 insert into copy values(3, 3, 1, 1, 0, 9, 9, 0);
@@ -414,6 +421,7 @@ CREATE INDEX write_edit on write(edit);
 CREATE INDEX need_on on need(on_edit);
 CREATE INDEX file_use_of on file_use(sha256);
 CREATE UNIQUE INDEX upload_one on upload(library, attachment) where state in ('waiting', 'posting');
+CREATE INDEX upload_open on upload(attachment) where state <> 'over';
 CREATE INDEX upload_of on upload(sha256);
 CREATE TRIGGER library_shown before update of shown on library
   when new.shown is not null and not exists(
@@ -464,6 +472,22 @@ CREATE TRIGGER write_stays before delete on write
 CREATE TRIGGER upload_closed before insert on upload
   when exists(select 1 from meta where key = 'erase')
   begin select raise(abort, 'the copy is being deleted'); end;
+CREATE TRIGGER upload_fixed before update of id, uid, library, attachment, base on upload
+  begin select raise(abort, 'the choice of a file does not change'); end;
+CREATE TRIGGER upload_bytes before update of sha256 on upload
+  when new.sha256 is not null and new.sha256 is not old.sha256
+  begin select raise(abort, 'the choice of a file does not change'); end;
+CREATE TRIGGER upload_step before update of state on upload
+  when old.state <> new.state and not case old.state
+    when 'waiting' then new.state in ('posting', 'commanded', 'stopped', 'over')
+    when 'posting' then new.state in ('waiting', 'commanded', 'stopped', 'over')
+    when 'commanded' then new.state in ('waiting', 'text', 'over')
+    when 'text' then new.state = 'over'
+    when 'stopped' then new.state = 'over'
+    else 0 end
+  begin select raise(abort, 'no such step of an upload'); end;
+CREATE TRIGGER upload_stays before delete on upload
+  begin select raise(abort, 'the id of a choice stays known'); end;
 CREATE INDEX copy_library on copy(library, id);
 CREATE TRIGGER copy_new before insert on copy
   when new.epoch < (select max(epoch) from copy where library = new.library)

@@ -6,15 +6,19 @@ import {
   type Outcomes,
   type Page,
   type RecordId,
+  type Sha256,
 } from "../src/api/generated.ts";
 import type { Base, Drafted, Many, Seen } from "../src/core/command.ts";
 import { begin, sweep } from "../src/core/copy.ts";
 import { type Db, type Look, openDb } from "../src/core/db.ts";
+import { type StoredBytes, takeUnneeded } from "../src/core/file.ts";
 import {
   type CopyId,
   type EpochRank,
+  bytes,
   type LocalLibrary,
   type LocalRecord,
+  type LocalUpload,
   localLibrary,
   type Seq,
   uuid,
@@ -34,6 +38,7 @@ import {
   next,
 } from "../src/core/sync.ts";
 import type { DeviceMs, Moment, SteadyMs } from "../src/core/time.ts";
+import { type Choice, choose, dismissFiles } from "../src/core/upload.ts";
 import {
   type CellRow,
   project,
@@ -60,11 +65,11 @@ const MINUTE = 60_000;
 const DAY = 86_400_000;
 const START = 1_800_000_000_000;
 const LONGEST_CALL = 5 * MINUTE;
-const RECORDS = 4;
+const RECORDS = 5;
 const large = ["x", "y"].map((letter) => letter.repeat(limits.largeTextBytes + 1));
 
 type Place = Work["record"];
-type Route = Exclude<Call, { upload: unknown }>["route"];
+type Route = Exclude<Call["route"], "bucket" | "readText">;
 
 interface Sight {
   readonly version: CommandId | null;
@@ -72,6 +77,7 @@ interface Sight {
 }
 
 interface Edit {
+  readonly call?: string;
   readonly command: Command;
   readonly work: Work;
   readonly saw: ReadonlyMap<string, Sight>;
@@ -88,8 +94,18 @@ interface Proposal {
   readonly settles: readonly CommandId[];
 }
 
+interface Chosen {
+  readonly choice: Omit<Choice, "library">;
+  readonly saw: Sight;
+  saved: boolean;
+  dismissed: boolean;
+}
+
 interface Device {
   readonly account: typeof alice;
+  readonly disk: Map<Sha256, number>;
+  readonly choices: Map<string, Chosen>;
+  readonly unsureFiles: Chosen[];
   readonly edits: Map<CommandId, Edit>;
   readonly seen: Map<string, Sight[]>;
   readonly floor: Map<string, number>;
@@ -135,6 +151,15 @@ interface EditRow {
   readonly due: number | null;
 }
 
+interface UploadRow {
+  readonly id: LocalUpload;
+  readonly state: "waiting" | "posting" | "commanded" | "text" | "stopped" | "over";
+  readonly sha256: Sha256 | null;
+  readonly cause: string | null;
+  readonly became: string | null;
+  readonly why: string | null;
+}
+
 interface CopyRow {
   readonly id: CopyId;
   readonly rank: EpochRank;
@@ -143,7 +168,10 @@ interface CopyRow {
   readonly cells: ReadonlyMap<Place, ReadonlyMap<string, CellRow>>;
 }
 
-function told({ to, reply }: Exchange): string {
+function told({ to, reply, call }: Exchange): string {
+  if ("upload" in call && reply.kind !== "refused") {
+    return `${call.upload} ${reply.kind}`;
+  }
   if (reply.kind === "refused") {
     return `${reply.status}`;
   }
@@ -186,6 +214,8 @@ const around = {
   diskFull: false,
 };
 const madeAt = (id: CommandId) => Number.parseInt(id.replace("-", "").slice(0, 12), 16);
+const isFile = ({ type }: Command) => type === "attachment.set_file";
+const digest = (n: number) => String(n).repeat(64) as Sha256;
 const isOpen = (state: string) => state === "waiting" || state === "aside";
 const withoutBase = (command: Command) => JSON.stringify({ ...command, base: null });
 
@@ -258,7 +288,14 @@ function tablesOf(look: Look) {
     "select id, uid, kind from record",
   );
   const shown = copies.find(({ id }) => id === library.shown);
-  return { library, copies, shown, newest: copies.at(-1), edits, records };
+  const uploads = look
+    .all<UploadRow & { uid: Uint8Array; command: Uint8Array | null }>(
+      `select u.id, u.uid, u.state, lower(hex(u.sha256)) as sha256, u.cause, u.edit as command,
+         d.state as became, coalesce(u.cause, d.cause, d.state) as why
+       from upload u left join edit d on d.id = u.edit order by u.id`,
+    )
+    .map(({ uid, command, ...row }) => ({ ...row, call: uuid<string>(uid), edit: ids(command) }));
+  return { library, copies, shown, newest: copies.at(-1), edits, records, uploads };
 }
 
 type Tables = ReturnType<typeof tablesOf>;
@@ -304,6 +341,9 @@ export function play(seed: number, steps: number): ReadonlySet<string> {
     server.admit(groupId, account, true);
     return {
       account,
+      disk: new Map(),
+      choices: new Map(),
+      unsureFiles: [],
       edits: new Map(),
       seen: new Map(),
       floor: new Map(),
@@ -325,6 +365,7 @@ export function play(seed: number, steps: number): ReadonlySet<string> {
     device: clockOf(device),
     steady: steady as SteadyMs,
     chance: roll(),
+    random: Uint8Array.from({ length: 10 }, () => below(256)),
   });
   const pass = (ms: number) => {
     server.clock += ms;
@@ -381,7 +422,8 @@ export function play(seed: number, steps: number): ReadonlySet<string> {
   const sightOf = (device: Device, rows: Tables["edits"], edit: Edit, cell: string): Sight => {
     const sight = known(edit.saw.get(cell));
     const own = sight.version === null ? undefined : device.edits.get(sight.version);
-    return own !== undefined && rows.get(own.command.id)?.state === "replaced"
+    const row = own && rows.get(own.command.id);
+    return own !== undefined && (row?.state === "replaced" || row?.cause === "file_missing")
       ? sightOf(device, rows, own, cell)
       : sight;
   };
@@ -431,7 +473,8 @@ export function play(seed: number, steps: number): ReadonlySet<string> {
       waiting: answer(look, { ask: "state" }, new Map(), around).waiting,
     }));
     const texts = new Map(kept.map(({ id, command }) => [id, withoutBase(command)]));
-    for (const [id, { state }] of edits) {
+    const ofUser = [...edits].filter(([id]) => !isFile(known(mine.get(id)).command));
+    for (const [id, { state }] of ofUser) {
       const text = ["aside", "expired", "refused"].includes(state)
         ? withoutBase(known(mine.get(id)).command)
         : undefined;
@@ -439,14 +482,68 @@ export function play(seed: number, steps: number): ReadonlySet<string> {
         fail(`the edit ${id} is ${state}, and the user is not shown that`);
       }
     }
-    if (waiting !== [...edits.values()].filter(({ state }) => state === "waiting").length) {
+    if (waiting !== ofUser.filter(([, { state }]) => state === "waiting").length) {
       fail(`the user reads that ${waiting} edits wait`);
+    }
+  };
+
+  const checkFiles = ({ db, disk, choices, edits: mine }: Device, { uploads }: Tables) => {
+    const { files, open } = db.look((look) => ({
+      files: answer(look, { ask: "kept" }, new Map(), around).files,
+      open: answer(look, { ask: "state" }, new Map(), around).files,
+    }));
+    const rows = new Map(uploads.map((row) => [row.call, row]));
+    if (rows.size !== uploads.length || uploads.some(({ call }) => !choices.has(call))) {
+      fail("an upload has no choice");
+    }
+    let onWay = 0;
+    for (const [call, { choice, saved, dismissed }] of choices) {
+      const row = rows.get(call);
+      if (row === undefined) {
+        if (saved) {
+          fail(`the chosen file ${call} is gone`);
+        }
+        continue;
+      }
+      const { id, state, sha256, cause, became, why } = row;
+      const isKept =
+        cause !== null || (state === "commanded" && !["waiting", "applied"].includes(became ?? ""));
+      if (files.find(({ upload }) => upload === id)?.why !== (isKept ? why : undefined)) {
+        fail(`the file ${call} is ${state} and ${became}, and the user is not shown that`);
+      }
+      met.add(isKept ? `file kept: ${why}` : `file ${state}`);
+      if (state !== "over") {
+        onWay += state === "text" || isKept ? 0 : 1;
+        if (sha256 !== choice.file.sha256 || !disk.has(choice.file.sha256)) {
+          fail(`the file ${call} is ${state} and lacks its bytes`);
+        }
+        continue;
+      }
+      const isAttached = Array.from(mine.values()).some(
+        ({ command, call: of }) =>
+          of === call &&
+          verdicts.get(command.id)?.some(({ outcome }) => outcome.result === "applied"),
+      );
+      const isCancelled = uploads.some(
+        (later) =>
+          later.id > id && choices.get(later.call)?.choice.attachment === choice.attachment,
+      );
+      met.add(`file ${isAttached ? "attached" : dismissed ? "dismissed" : "cancelled"}`);
+      if (!isAttached && !isCancelled && !dismissed) {
+        fail(`the file ${call} is over and has no fate`);
+      }
+    }
+    if (open !== onWay) {
+      fail(`the user reads that ${open} files are on their way, and ${onWay} are`);
     }
   };
 
   const checkEdits = (device: Device, { edits, newest }: Tables) => {
     for (const [id, edit] of device.edits) {
       const row = edits.get(id);
+      if (edit.call !== undefined && row?.cause === "file_missing" && row.state === "dismissed") {
+        met.add("file uploaded again");
+      }
       if (row === undefined) {
         if (edit.saved) {
           fail(`the saved edit ${id} is gone`);
@@ -747,6 +844,7 @@ export function play(seed: number, steps: number): ReadonlySet<string> {
     }
     checkEdits(device, tables);
     checkKept(device, tables);
+    checkFiles(device, tables);
     checkCopies(tables);
     checkScreen(device, tables);
     if (calm || chance(0.3)) {
@@ -813,7 +911,7 @@ export function play(seed: number, steps: number): ReadonlySet<string> {
     };
     const room = live.length < RECORDS;
     const present = chance(0.7);
-    switch (below(15)) {
+    switch (below(16)) {
       case 0:
       case 1: {
         const made = idFrom<RecordId>(server.clock);
@@ -921,8 +1019,18 @@ export function play(seed: number, steps: number): ReadonlySet<string> {
         const base = digestOf(Array.from(any.cells, ([name, { version }]) => [name, version]));
         return alone({ id: id(), type: "record.purge", record: any.record, base });
       }
+      case 14: {
+        const [made, parent] = [idFrom<RecordId>(server.clock), item?.record ?? null];
+        const values = { title: word() };
+        return room
+          ? alone({ id: id(), type: "attachment.create", attachment: made, parent, values })
+          : null;
+      }
       default: {
         const kept = [...device.edits].flatMap(([refused, { command, work }]) => {
+          if (isFile(command)) {
+            return [];
+          }
           const cell = work.does === "set" && edits.get(refused)?.state === "refused" && work.cell;
           const now = cell && device.screen.get(work.record)?.cells.get(cell);
           return now && now.value !== null ? [{ refused, command, version: now.version }] : [];
@@ -969,6 +1077,106 @@ export function play(seed: number, steps: number): ReadonlySet<string> {
     }
   };
 
+  const store = (device: Device, chosen: Chosen) => {
+    const { choice } = chosen;
+    device.disk.set(choice.file.sha256, choice.file.size);
+    const done = risked(device, () =>
+      device.db.change((tx) =>
+        choose(tx, { ...choice, library: known(localLibrary(tx, groupId)) }),
+      ),
+    );
+    chosen.saved ||= done !== null;
+    if (done === null || chance(0.1)) {
+      device.unsureFiles.push(chosen);
+    }
+  };
+
+  const chooseFile = (device: Device) => {
+    const again = device.unsureFiles.shift();
+    if (again !== undefined) {
+      store(device, again);
+      return;
+    }
+    const attachment = one(
+      [...device.screen].filter(
+        ([, { kind, cells }]) => kind === "attachment" && cells.get("purged")?.value === "false",
+      ),
+    )?.[0] as RecordId | undefined;
+    if (attachment === undefined) {
+      return;
+    }
+    const never = { version: null, value: null };
+    const now = device.screen.get(attachment)?.cells.get("file") ?? never;
+    const saw = chance(0.8)
+      ? now
+      : (one(device.seen.get(keyOf(attachment, "file")) ?? [never]) ?? never);
+    const n = 1 + below(4);
+    const id = idFrom<RecordId>(server.clock);
+    const chosen: Chosen = {
+      choice: {
+        id,
+        attachment,
+        base: { version: saw.version } as Base,
+        file: { sha256: digest(n), size: n } as StoredBytes,
+        filename: `${n}.pdf`,
+        contentType: chance(0.7) ? "application/pdf" : "text/plain",
+      },
+      saw,
+      saved: false,
+      dismissed: false,
+    };
+    device.choices.set(id, chosen);
+    say(device, `chooses the file ${n} for ${attachment} as ${id} on ${saw.version}`);
+    store(device, chosen);
+  };
+
+  const meetCommands = (device: Device) => {
+    if (device.db.look((look) => localLibrary(look, groupId)) === undefined) {
+      return;
+    }
+    for (const { edit, call } of device.db.look(tablesOf).uploads) {
+      if (edit === null || device.edits.has(edit)) {
+        continue;
+      }
+      const row = known(
+        device.db.look((look) =>
+          look.one<{ command: string }>("select command from edit where id = ?", bytes(edit)),
+        ),
+      );
+      const command = JSON.parse(row.command) as Command;
+      const work = workOf(command, groupId);
+      const saw = new Map([["file", known(device.choices.get(call)).saw]]);
+      device.edits.set(edit, { call, command, work, saw, saved: true });
+      if (!calm && chance(0.1)) {
+        const status = one([400, 413, 500]) ?? 500;
+        sick.set(edit, { status, applies: status === 500 && chance(0.5) });
+      }
+      say(device, `makes ${edit} for ${call} on ${"base" in command ? command.base : ""}`);
+    }
+  };
+
+  const cleanDisk = (device: Device) => {
+    const gone = risked(device, () => device.db.change((tx) => takeUnneeded(tx)))?.value ?? [];
+    for (const sha256 of gone) {
+      device.disk.delete(sha256);
+    }
+  };
+
+  const dismissFile = (device: Device) => {
+    const kept = one(
+      device.db.look((look) => answer(look, { ask: "kept" }, new Map(), around).files),
+    );
+    if (kept === undefined) {
+      return;
+    }
+    const { uploads } = device.db.look(tablesOf);
+    const { call } = known(uploads.find(({ id }) => id === kept.upload));
+    say(device, `dismisses the file ${call}`);
+    if (risked(device, () => device.db.change((tx) => dismissFiles(tx, [kept.upload])))) {
+      known(device.choices.get(call)).dismissed = true;
+    }
+  };
+
   const nameOf = (lane: Lane) => ("library" in lane ? `${lane.of} ${lane.library}` : lane.of);
   const memoryOf = (device: Device, lane: Lane) => device.memory.get(nameOf(lane)) ?? fresh;
 
@@ -985,12 +1193,26 @@ export function play(seed: number, steps: number): ReadonlySet<string> {
     return { from: device, call, at: steady };
   };
 
-  const answered = ({ from, call }: Flying): Exchange["reply"] =>
-    server.answer(
-      from.account,
-      call.route as Route,
-      (call as { request: object }).request as never,
-    ) as Exchange["reply"];
+  const answered = ({ from, call }: Flying): Exchange["reply"] => {
+    if (call.route !== "bucket" && call.route !== "readText") {
+      return server.answer(
+        from.account,
+        call.route as Route,
+        call.request as never,
+      ) as Exchange["reply"];
+    }
+    const size = from.disk.get(call.sha256);
+    if (size === undefined) {
+      return { kind: "unanswered" };
+    }
+    if (call.route === "readText") {
+      return { kind: "read", text: size === 4 ? null : call.sha256 };
+    }
+    const status = server.post(call.form, call.sha256, size);
+    return status === 201
+      ? { kind: "posted" }
+      : { kind: "refused", status, problem: null, retryAfter: null };
+  };
 
   const receive = (flying: Flying): Exchange["reply"] => {
     const { call } = flying;
@@ -1004,6 +1226,9 @@ export function play(seed: number, steps: number): ReadonlySet<string> {
         answered(flying);
       }
       return refused(ill.status);
+    }
+    if (call.route === "readText") {
+      return answered(flying);
     }
     switch (below(16)) {
       case 0:
@@ -1033,7 +1258,9 @@ export function play(seed: number, steps: number): ReadonlySet<string> {
       learn(from.db, exchange, memoryOf(from, call.lane), moment(from)),
     )?.value;
     say(from, `hears ${call.route} ${told(exchange)}`);
-    if (learnt !== undefined && exchange.reply.kind === "answer" && call.route !== "libraries") {
+    meetCommands(from);
+    const isTimed = ["commands", "changes", "noteText"].includes(call.route);
+    if (learnt !== undefined && exchange.reply.kind === "answer" && isTimed) {
       const { skew } = from.db.look(tablesOf).library;
       if (Math.abs(skew + from.off) > LONGEST_CALL / 2 + 2000) {
         fail(`the device takes its clock to be off by ${-skew} ms, and it is off by ${from.off}`);
@@ -1054,8 +1281,10 @@ export function play(seed: number, steps: number): ReadonlySet<string> {
 
   const dismissOne = (device: Device) => {
     const { edits } = device.db.look(tablesOf);
-    const over = [...edits].filter(([, { state }]) =>
-      ["refused", "expired", "aside"].includes(state),
+    const over = [...edits].filter(
+      ([id, { state }]) =>
+        ["refused", "expired", "aside"].includes(state) &&
+        !isFile(known(device.edits.get(id)).command),
     );
     const id = one(over)?.[0];
     if (id !== undefined) {
@@ -1101,7 +1330,10 @@ export function play(seed: number, steps: number): ReadonlySet<string> {
 
   const pick = (device: Device): Lane => {
     const open = lanes(device.db);
-    const of = one(["commands", "commands", "changes", "changes", "aside", "text", "libraries"]);
+    const of = one([
+      ...["commands", "commands", "changes", "changes", "aside", "text", "libraries"],
+      ...["upload", "upload", "fileText"],
+    ]);
     return open.find((lane) => lane.of === of) ?? { of: "libraries" };
   };
 
@@ -1116,7 +1348,7 @@ export function play(seed: number, steps: number): ReadonlySet<string> {
     say(device, "never hears of it, and 91 days pass");
     pass(91 * DAY);
     const last = flying.call.request.body.commands.at(-1);
-    if (last !== undefined && "base" in last && last.type !== "record.purge") {
+    if (last !== undefined && "base" in last && last.type !== "record.purge" && !isFile(last)) {
       const { skew } = device.db.look(tablesOf).library;
       const again = { ...last, id: idFrom<CommandId>(clockOf(device) + skew), base: last.id };
       save(device, issue(device, { commands: [again], settles: [] }));
@@ -1190,9 +1422,20 @@ export function play(seed: number, steps: number): ReadonlySet<string> {
       },
     ],
     [1, () => sick.clear()],
+    [
+      2,
+      () => {
+        say(null, "loses the uploads that no command used");
+        server.uploads.clear();
+        server.collect();
+      },
+    ],
   ];
   const listed: typeof everywhere = [
     [28, edit],
+    [8, chooseFile],
+    [2, cleanDisk],
+    [1, dismissFile],
     [1, loseAnswer],
     [2, dismissOne],
     [3, update],
@@ -1225,11 +1468,14 @@ export function play(seed: number, steps: number): ReadonlySet<string> {
     const [device] = devices;
     calm = true;
     converse();
-    const [item, note, collection] = [START, START, START].map((time) => idFrom<RecordId>(time));
+    const [item, note, collection, attachment] = [START, START, START, START].map((time) =>
+      idFrom<RecordId>(time),
+    );
     const born = [
       { type: "item.create", item, values: { title: "a" } },
       { type: "note.create", note, parent: item, values: { text: "a" } },
       { type: "collection.create", collection, parent: null, values: { name: "a" } },
+      { type: "attachment.create", attachment, parent: item, values: { title: "a" } },
     ].map((made) => ({ ...made, id: idFrom<CommandId>(server.clock) }) as Command);
     save(device, issue(device, { commands: born, settles: [] }));
     converse();
@@ -1248,7 +1494,13 @@ export function play(seed: number, steps: number): ReadonlySet<string> {
     const serverCells = (record: Place) =>
       Array.from(cells.get(record) ?? [], ([name, { version, value }]) => [name, version, value]);
     for (const device of devices) {
-      const { edits, newest, shown } = device.db.look(tablesOf);
+      const { edits, newest, shown, uploads } = device.db.look(tablesOf);
+      for (const { call, state, cause, became } of uploads) {
+        const isDecided = ["over", "stopped"].includes(state) || became === "refused";
+        if (!isDecided && became !== "expired" && became !== "aside") {
+          fail(`the file ${call} is still ${state} at the end, ${cause}, ${became}`);
+        }
+      }
       for (const [id, { state }] of edits) {
         const made = madeAt(id);
         if (

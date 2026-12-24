@@ -17,6 +17,11 @@ import {
   type Problem,
   type PurgeDigest,
   type RecordId,
+  type Sha256,
+  type SignedForm,
+  type StoredFile,
+  type Timestamp,
+  type UploadId,
   type UserId,
 } from "../src/api/generated.ts";
 import { bytes, hex } from "../src/core/ids.ts";
@@ -29,7 +34,15 @@ export const bob = "9c4e7a02-6d1b-4f58-a3e9-0b7d5c2f8e14" as UserId;
 const team = "b1e7c3a9-4f2d-4c68-8e0b-7a9d1c3e5f24" as GroupId;
 
 type Place = RecordId | LibraryId;
-type Route = "libraries" | "commands" | "changes" | "noteText";
+type Route =
+  | "libraries"
+  | "commands"
+  | "changes"
+  | "noteText"
+  | "askUpload"
+  | "finishUpload"
+  | "fileText"
+  | "download";
 type Answers = {
   [R in Route]: (account: UserId, request: Calls[R]["request"]) => ReplyTo<R>;
 };
@@ -68,13 +81,27 @@ interface Library {
   time: number;
 }
 
+interface Uploading {
+  readonly account: UserId;
+  readonly library: LibraryId;
+  readonly sha256: Sha256;
+  readonly size: number;
+  readonly finished: boolean;
+  readonly until: number;
+}
+
 export interface ModelServer {
+  readonly bucket: Map<Sha256, number>;
+  readonly uploads: Map<UploadId, Uploading>;
+  readonly texts: Map<RecordId, { readonly sha256: Sha256; readonly text: string }>;
   clock: number;
   pageEntries: number;
   readonly epoch: Epoch;
   readonly decisions: readonly Decision[];
   open(id: LibraryId, kind: LibraryKind): void;
-  admit(library: LibraryId, account: UserId, write: boolean | null): void;
+  admit(library: LibraryId, account: UserId, write: boolean | null, files?: boolean): void;
+  post(form: SignedForm, sha256: Sha256, size: number): 201 | 400 | 403;
+  collect(): void;
   answer<R extends Route>(account: UserId, route: R, request: Calls[R]["request"]): ReplyTo<R>;
   library(id: LibraryId): Readonly<Library>;
   held(library: LibraryId, record: Place, cell: string): Held | undefined;
@@ -219,6 +246,9 @@ const invalid = (rule: Extract<Decided, { rule: unknown }>["rule"]): Decided => 
   result: "invalid",
   rule,
 });
+const BODY = 3_300_000;
+const FORM = 300_000;
+const WEEK = 7 * 86_400_000;
 const rfc3339 = (time: number) => new Date(time).toISOString().replace(/\.?0*Z$/, "Z");
 const refused = (status: number, problem: Problem | null = null) =>
   ({ kind: "refused", status, problem, retryAfter: null }) as const;
@@ -229,11 +259,30 @@ function printOf({ id: _, ...command }: Command): string {
 
 export function modelServer(clock: number): ModelServer {
   const libraries = new Map<LibraryId, Library>();
-  const members = new Map<LibraryId, Map<UserId, boolean>>();
+  const members = new Map<LibraryId, Map<UserId, { write: boolean; files: boolean }>>();
   const decisions: Decision[] = [];
+  const bucket = new Map<Sha256, number>();
+  const uploads = new Map<UploadId, Uploading>();
+  const texts: ModelServer["texts"] = new Map();
+  const missing = new Set<Held>();
   let epochs = 1;
 
+  const files = () =>
+    [...libraries.values()].flatMap(({ cells }) =>
+      Array.from(cells, ([record, held]) => {
+        const cell = held.get("file");
+        return cell === undefined
+          ? []
+          : [{ record, cell, file: JSON.parse(cell.value) as StoredFile }];
+      }).flat(),
+    );
+  const stored = (sha256: Sha256) =>
+    files().find(({ cell, file }) => file.sha256 === sha256 && !missing.has(cell))?.file;
+
   const server: ModelServer = {
+    bucket,
+    uploads,
+    texts,
     clock,
     pageEntries: limits.pageEntries,
     get epoch() {
@@ -244,12 +293,36 @@ export function modelServer(clock: number): ModelServer {
       libraries.set(id, { id, kind, cells: new Map(), outcomes: new Map(), head: 0, time: 0 });
       members.set(id, new Map());
     },
-    admit: (library, account, write) => {
+    admit: (library, account, write, files = write === true) => {
       const listed = known(members.get(library));
       if (write === null) {
         listed.delete(account);
       } else {
-        listed.set(account, write);
+        listed.set(account, { write, files: write && files });
+      }
+    },
+    post: ({ fields }, sha256, size) => {
+      const { key, length, until } = fields;
+      if (Number(until) < server.clock) {
+        return 403;
+      }
+      if (key !== sha256 || Number(length) !== size) {
+        return 400;
+      }
+      bucket.set(sha256, size);
+      return 201;
+    },
+    collect: () => {
+      for (const [id, { until }] of uploads) {
+        if (until < server.clock) {
+          uploads.delete(id);
+        }
+      }
+      const named = [...uploads.values(), ...files().map(({ file }) => file)];
+      for (const sha256 of bucket.keys()) {
+        if (!named.some((each) => each.sha256 === sha256)) {
+          bucket.delete(sha256);
+        }
       }
     },
     answer: (account, route, request) => answers[route](account, request),
@@ -260,6 +333,16 @@ export function modelServer(clock: number): ModelServer {
       return () => {
         for (const [id, library] of structuredClone(saved)) {
           libraries.set(id, library);
+        }
+        uploads.clear();
+        missing.clear();
+        for (const { record, cell, file } of files()) {
+          if (bucket.get(file.sha256) !== file.size) {
+            missing.add(cell);
+          }
+          if (texts.get(record as RecordId)?.sha256 !== file.sha256) {
+            texts.delete(record as RecordId);
+          }
         }
         epochs += 1;
       };
@@ -309,7 +392,8 @@ export function modelServer(clock: number): ModelServer {
 
   const decide = (library: Library, account: UserId, id: CommandId, work: Work): Decided => {
     const by = { id, account };
-    if (!known(members.get(library.id)).get(account)) {
+    const right = members.get(library.id)?.get(account);
+    if (!right?.write || (work.does === "set" && work.cell === "file" && !right.files)) {
       return { result: "denied" };
     }
     const life = lifeOf(library, work.record);
@@ -341,6 +425,7 @@ export function modelServer(clock: number): ModelServer {
         return { result: "conflict" };
       }
       cells.clear();
+      texts.delete(work.record);
       return put(library, by, work.record, life, { purged: true });
     }
     const kind = work.record === library.id ? "library" : life;
@@ -365,12 +450,34 @@ export function modelServer(clock: number): ModelServer {
     }
     const cell = library.cells.get(work.record)?.get(work.cell);
     if ((cell?.version ?? null) !== work.base) {
-      return cell?.value === JSON.stringify(work.value)
+      return cell?.value === JSON.stringify(work.value) && !missing.has(cell)
         ? { result: "applied", number: cell.number, version: cell.version }
         : { result: "conflict" };
     }
     if (work.cell === "file") {
-      return { result: "file_missing" };
+      const { sha256, size } = work.value as StoredFile;
+      const ready = [...uploads].find(
+        ([, up]) =>
+          up.finished &&
+          up.until > server.clock &&
+          up.account === account &&
+          up.library === library.id &&
+          up.sha256 === sha256,
+      );
+      const file = stored(sha256) ?? ready?.[1];
+      if (file === undefined) {
+        return { result: "file_missing" };
+      }
+      if (file.size !== size) {
+        return invalid("value");
+      }
+      if (stored(sha256) === undefined && ready !== undefined) {
+        uploads.delete(ready[0]);
+      }
+      const before = cell && (JSON.parse(cell.value) as StoredFile);
+      if (before?.sha256 !== sha256) {
+        texts.delete(work.record as RecordId);
+      }
     }
     return put(library, by, work.record, kind, { [work.cell]: work.value });
   };
@@ -478,6 +585,8 @@ export function modelServer(clock: number): ModelServer {
 
   const reached = (account: UserId, id: LibraryId) =>
     members.get(id)?.has(account) ? libraries.get(id) : undefined;
+  const mayUpload = (account: UserId, id: LibraryId) =>
+    members.get(id)?.get(account)?.files === true;
   const changed = refused(409, { code: "epoch_changed" });
 
   const answers: Answers = {
@@ -486,8 +595,8 @@ export function modelServer(clock: number): ModelServer {
         {
           epoch: server.epoch,
           libraries: [...libraries.values()].flatMap(({ id, kind, head }) => {
-            const write = members.get(id)?.get(account);
-            return write === undefined
+            const right = members.get(id)?.get(account);
+            return right === undefined
               ? []
               : [
                   {
@@ -495,9 +604,9 @@ export function modelServer(clock: number): ModelServer {
                     kind,
                     group: kind === "group" ? team : null,
                     head: head as ChangeNumber,
-                    write,
+                    write: right.write,
                     files: true,
-                    write_files: write,
+                    write_files: right.files,
                   },
                 ];
           }),
@@ -545,6 +654,75 @@ export function modelServer(clock: number): ModelServer {
         { epoch: server.epoch, version, number, text: JSON.parse(value) },
         timeOf(library),
       );
+    },
+    askUpload: (account, { params, body }) => {
+      const library = reached(account, params.library);
+      if (library === undefined) {
+        return refused(404);
+      }
+      if (!mayUpload(account, params.library)) {
+        return refused(403, { code: "denied" });
+      }
+      const { sha256, size } = body;
+      if (stored(sha256) !== undefined) {
+        return answered({ present: true }, server.clock);
+      }
+      const id = `f0000000-0000-4000-8000-${(++made).toString(16).padStart(12, "0")}` as UploadId;
+      const until = server.clock + FORM;
+      uploads.set(id, {
+        ...{ account, library: params.library, sha256, size },
+        finished: false,
+        until: until + BODY,
+      });
+      const fields = { key: sha256, length: String(size), until: String(until) };
+      const form = { url: "https://bucket.example/files", fields };
+      return answered({ upload: id, form, expires: rfc3339(until) as Timestamp }, server.clock);
+    },
+    finishUpload: (account, { params }) => {
+      if (reached(account, params.library) === undefined) {
+        return refused(404);
+      }
+      if (!mayUpload(account, params.library)) {
+        return refused(403, { code: "denied" });
+      }
+      const up = uploads.get(params.upload);
+      if (up?.account !== account || up.library !== params.library || up.until <= server.clock) {
+        return refused(404);
+      }
+      if (!up.finished && bucket.get(up.sha256) !== up.size) {
+        return refused(409, { code: "not_uploaded" });
+      }
+      const until = up.finished ? up.until : server.clock + WEEK;
+      uploads.set(params.upload, { ...up, finished: true, until });
+      return answered({ finished: true, expires: rfc3339(until) as Timestamp }, server.clock);
+    },
+    fileText: (account, { params, query, body }) => {
+      const library = reached(account, params.library);
+      const cell = library?.cells.get(params.attachment)?.get("file");
+      if (library !== undefined && !mayUpload(account, params.library)) {
+        return refused(403, { code: "denied" });
+      }
+      if (cell === undefined) {
+        return refused(404);
+      }
+      if ((JSON.parse(cell.value) as StoredFile).sha256 !== query.sha256) {
+        return refused(409, { code: "file_changed" });
+      }
+      texts.set(params.attachment, { sha256: query.sha256, text: body });
+      return answered(null, server.clock);
+    },
+    download: (account, { params }) => {
+      const library = reached(account, params.library);
+      const cell = library?.cells.get(params.attachment)?.get("file");
+      if (cell === undefined) {
+        return refused(404);
+      }
+      if (missing.has(cell)) {
+        return refused(404, { code: "file_missing" });
+      }
+      const { sha256 } = JSON.parse(cell.value) as StoredFile;
+      const expires = rfc3339(server.clock + FORM) as Timestamp;
+      return answered({ url: `https://bucket.example/files/${sha256}`, expires }, server.clock);
     },
   };
   return server;

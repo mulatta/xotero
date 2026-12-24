@@ -37,6 +37,13 @@ test("the schedules reach every fate of an edit, and a migration", { timeout }, 
     "dismissed: conflict",
     "a migration",
     "a migration that was killed",
+    "file attached",
+    "file cancelled",
+    "file dismissed",
+    "file uploaded again",
+    "file kept: conflict",
+    "file kept: device",
+    "file kept: gone",
   ];
   const missing = () => fates.filter((fate) => !met.has(fate));
   for (let seed = first + count; missing().length > 0 && seed < first + count + 200; seed += 1) {

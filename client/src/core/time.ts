@@ -11,6 +11,7 @@ export interface Moment {
   readonly device: DeviceMs;
   readonly steady: SteadyMs;
   readonly chance: number;
+  readonly random: Uint8Array;
 }
 
 export const DAY = 86_400_000;

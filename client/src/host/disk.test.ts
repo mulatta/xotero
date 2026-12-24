@@ -1,6 +1,9 @@
-import { expect, test } from "vitest";
+import { sha256 } from "@noble/hashes/sha2.js";
+import { describe, expect, test, vi } from "vitest";
+import type { Sha256 } from "../api/generated.ts";
 import { openDb } from "../core/db.ts";
-import { isFull, take } from "./disk.ts";
+import { hex } from "../core/ids.ts";
+import { type Body, type Bytes, isFull, OtherBytes, storedBytes, take } from "./disk.ts";
 
 const digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
 
@@ -33,4 +36,177 @@ test.each([
   ["nothing", undefined, false],
 ])("%s tells whether the disk is full", (_, failure, full) => {
   expect(isFull(failure)).toBe(full);
+});
+
+const encoder = new TextEncoder();
+const river = encoder.encode("river");
+const riverDigest = hex(sha256(river)) as Sha256;
+const coast = encoder.encode("coast");
+const coastDigest = hex(sha256(coast)) as Sha256;
+const bodyOf = (...pieces: Uint8Array<ArrayBuffer>[]): Body => new Blob(pieces).stream();
+
+class Folder {
+  readonly held = new Map<string, Uint8Array<ArrayBuffer>>();
+  locks = 0;
+  full = false;
+
+  async getDirectoryHandle() {
+    return this;
+  }
+  async removeEntry(name: string) {
+    if (this.locks > 0) {
+      throw new DOMException("locked", "NoModificationAllowedError");
+    }
+    if (!this.held.delete(name)) {
+      throw new DOMException("no such file", "NotFoundError");
+    }
+  }
+  async *keys() {
+    yield* this.held.keys();
+  }
+  async getFileHandle(name: string, { create = false } = {}) {
+    if (!this.held.has(name)) {
+      if (!create) {
+        throw new DOMException("no such file", "NotFoundError");
+      }
+      this.held.set(name, new Uint8Array());
+    }
+    return {
+      getFile: async () => new Blob([this.held.get(name) ?? new Uint8Array()]),
+      createSyncAccessHandle: async () => {
+        if (this.locks > 0) {
+          throw new DOMException("locked", "NoModificationAllowedError");
+        }
+        this.locks += 1;
+        return {
+          truncate: (size: number) => {
+            this.held.set(name, (this.held.get(name) ?? new Uint8Array()).slice(0, size));
+          },
+          write: (piece: Uint8Array, { at }: { at: number }) => {
+            if (this.full) {
+              throw new DOMException("no space", "QuotaExceededError");
+            }
+            const before = this.held.get(name) ?? new Uint8Array();
+            const after = new Uint8Array(Math.max(before.length, at + piece.length));
+            after.set(before);
+            after.set(piece, at);
+            this.held.set(name, after);
+            return piece.length;
+          },
+          flush: () => {},
+          close: () => {
+            this.locks -= 1;
+          },
+        };
+      },
+    };
+  }
+}
+
+const until = (holds: () => boolean) => vi.waitUntil(holds, { interval: 1 });
+const textOf = async (blob: Blob | null) => blob && (await blob.text());
+
+describe.each<[string, () => Promise<{ bytes: Bytes; folder: Folder | null }>]>([
+  ["the memory", async () => ({ bytes: (await take(null)).bytes, folder: null })],
+  [
+    "the disk",
+    async () => {
+      const folder = new Folder();
+      const home = folder as unknown as FileSystemDirectoryHandle;
+      return { bytes: storedBytes(home, () => false), folder };
+    },
+  ],
+])("a file in %s", (_, open) => {
+  test("is kept under its digest and goes when it is dropped", async () => {
+    const { bytes } = await open();
+    expect(await bytes.put(new Blob([river]))).toEqual({ sha256: riverDigest, size: 5 });
+    expect(await textOf(await bytes.get(riverDigest))).toBe("river");
+    expect(await bytes.names()).toEqual([riverDigest]);
+    await bytes.drop(riverDigest);
+    await bytes.drop(riverDigest);
+    expect(await bytes.get(riverDigest)).toBeNull();
+    expect(await bytes.names()).toEqual([]);
+  });
+
+  test("that arrives in pieces is one file", async () => {
+    const { bytes } = await open();
+    const saved = await bytes.save(riverDigest, bodyOf(river.slice(0, 2), river.slice(2)));
+    expect(saved).toEqual({ sha256: riverDigest, size: 5 });
+    expect(await textOf(await bytes.get(riverDigest))).toBe("river");
+  });
+
+  test("with other bytes than its digest is not kept", async () => {
+    const { bytes } = await open();
+    await expect(bytes.save(riverDigest, bodyOf(coast))).rejects.toThrow(OtherBytes);
+    expect(await bytes.names()).toEqual([]);
+  });
+});
+
+describe("a file on the disk", () => {
+  const disk = (isReleased = () => false) => {
+    const folder = new Folder();
+    return {
+      folder,
+      bytes: storedBytes(folder as unknown as FileSystemDirectoryHandle, isReleased),
+    };
+  };
+
+  test("that a crash cut off is written again", async () => {
+    const { folder, bytes } = disk();
+    folder.held.set(riverDigest, encoder.encode("rivets and more"));
+    await bytes.put(new Blob([river]));
+    expect(await textOf(await bytes.get(riverDigest))).toBe("river");
+  });
+
+  test("that is there is not written twice", async () => {
+    const { folder, bytes } = disk();
+    await bytes.put(new Blob([river]));
+    folder.full = true;
+    expect(await bytes.save(riverDigest, bodyOf(river))).toMatchObject({ size: 5 });
+  });
+
+  test("leaves nothing behind when the disk is full", async () => {
+    const { folder, bytes } = disk();
+    folder.full = true;
+    await expect(bytes.put(new Blob([river]))).rejects.toThrow("no space");
+    expect([...folder.held]).toEqual([]);
+    expect(folder.locks).toBe(0);
+  });
+
+  test("is written by one call after the other", async () => {
+    const { folder, bytes } = disk();
+    const go = Promise.withResolvers<void>();
+    const slow = new ReadableStream<Uint8Array<ArrayBuffer>>({
+      start: async (stream) => {
+        stream.enqueue(river.slice(0, 2));
+        await go.promise;
+        stream.enqueue(river.slice(2));
+        stream.close();
+      },
+    });
+    const saving = bytes.save(riverDigest, slow);
+    await until(() => folder.locks === 1);
+    const dropping = bytes.drop(riverDigest);
+    const again = bytes.put(new Blob([river]));
+    go.resolve();
+    expect(await Promise.all([saving, dropping, again])).toHaveLength(3);
+    expect([...folder.held.keys()]).toEqual([riverDigest]);
+  });
+
+  test("of the next owner is left alone after a release", async () => {
+    let isReleased = false;
+    const { folder, bytes } = disk(() => isReleased);
+    const slow = new ReadableStream<Uint8Array<ArrayBuffer>>(
+      {
+        pull: (stream) => {
+          isReleased = true;
+          folder.held.set(coastDigest, coast);
+          stream.enqueue(river);
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    await expect(bytes.save(coastDigest, slow)).rejects.toThrow("another worker has the files");
+    expect(new TextDecoder().decode(folder.held.get(coastDigest))).toBe("coast");
+  });
 });

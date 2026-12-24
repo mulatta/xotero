@@ -13,14 +13,16 @@ import type {
   Attached,
   Build,
   Message,
+  Opened,
   Order,
   Refused,
   Replies,
   Saved,
+  Which,
   Word,
 } from "./owner.ts";
 
-export type { Attached, Saved } from "./owner.ts";
+export type { Attached, Opened, Saved, Which } from "./owner.ts";
 
 export interface Live<T> {
   get(): T | undefined;
@@ -32,6 +34,8 @@ export interface Client {
   newRecord(library: LibraryId): RecordId;
   edit(library: LibraryId, drafts: Many<Draft>, settles?: readonly CommandId[]): Promise<Saved>;
   attach(library: LibraryId, attachment: RecordId, base: Base, file: File): Promise<Attached>;
+  file(which: Which, pin?: boolean): Promise<Opened>;
+  unpin(library: LibraryId, attachment: RecordId): Promise<void>;
   login(tokens: Tokens): Promise<Replies["login"]>;
   dismiss(kept: Losses): Promise<void>;
   losses(): Promise<Losses>;
@@ -99,9 +103,9 @@ export async function open(
   const saves = new Set<Promise<unknown>>();
   let calls = 0;
 
-  const failAll = (failure: Error, but?: Ask["do"]) => {
+  const failAll = (failure: Error, ...but: Ask["do"][]) => {
     for (const { what, fail } of [...pending.values()]) {
-      if (what !== but) {
+      if (!but.includes(what)) {
         fail(failure);
       }
     }
@@ -132,7 +136,7 @@ export async function open(
     if (why === "signing out") {
       failAll(over, "leave");
     } else if (why === "another build") {
-      failAll(over, "edit");
+      failAll(over, "edit", "attach");
     } else {
       close(over);
     }
@@ -407,8 +411,20 @@ export async function open(
       );
       return counted(saving.catch(whyOver));
     },
-    attach: (library, attachment, base, file) =>
-      counted(request("attach", { library, attachment, base, file }).catch(whyOver)),
+    attach: (library, attachment, base, file) => {
+      const attaching = (lastEdits.get(library) ?? Promise.resolve()).then(() =>
+        request("attach", { library, attachment, base, file }),
+      );
+      return counted(attaching.catch(whyOver));
+    },
+    file: (which, pin = false) =>
+      request("file", { which, pin }).catch((failure) => {
+        const { why } = whyOver(failure);
+        return { file: null, why };
+      }),
+    unpin: async (library, attachment) => {
+      await request("unpin", { library, attachment });
+    },
     login: (tokens) => login(tokens, false),
     dismiss: async (kept) => {
       await request("dismiss", { kept });

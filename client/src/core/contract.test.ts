@@ -1,10 +1,10 @@
 import { expect, expectTypeOf, test } from "vitest";
 import type { Commands, CommandType, Outcomes, Page, RecordId, Sha256 } from "../api/generated.ts";
 import type { Base, CellName, CommandRule, CommandRules, Draft, Many, Seen } from "./command.ts";
+import type { StoredBytes } from "./file.ts";
 import type { Outgoing } from "./log.ts";
 import type { Answer, Cell, RecordAnswer } from "./read.ts";
 import type { Exchange } from "./sync.ts";
-import type { StoredBytes } from "./upload.ts";
 
 const item = "01a28dbe-7900-7c1a-9e44-2b7d5f8a1c03" as RecordId;
 

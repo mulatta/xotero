@@ -112,23 +112,30 @@ create index file_use_of on file_use(sha256);
 
 create table upload(
   id integer primary key,
+  uid blob not null unique check(length(uid) = 16),
   library int not null references library(id),
   attachment int not null references record(id),
   base blob check(length(base) = 16),
-  sha256 blob not null references file(sha256),
+  sha256 blob references file(sha256),
   filename text not null,
   content_type text not null,
-  state text not null check(state in ('waiting', 'posting', 'commanded', 'text', 'stopped')),
-  ticket text,
-  edit blob references edit(id),
+  state text not null
+    check(state in ('waiting', 'posting', 'commanded', 'text', 'stopped', 'over')),
+  ticket blob check(length(ticket) = 16),
+  edit blob unique references edit(id),
   first int,
+  due int,
+  tries int not null default 0,
   cause text,
+  check((state = 'over') = (sha256 is null)),
   check((state = 'posting') = (ticket is not null)),
   check((state in ('commanded', 'text')) = (edit is not null)),
   check(edit is null or first is not null),
-  check((state = 'stopped') = (cause is not null))
+  check(state <> 'stopped' or cause is not null),
+  check(cause is null or state in ('waiting', 'posting', 'stopped'))
 ) strict;
 create unique index upload_one on upload(library, attachment) where state in ('waiting', 'posting');
+create index upload_open on upload(attachment) where state <> 'over';
 create index upload_of on upload(sha256);
 
 create trigger library_shown before update of shown on library
@@ -181,6 +188,22 @@ create trigger write_stays before delete on write
 create trigger upload_closed before insert on upload
   when exists(select 1 from meta where key = 'erase')
   begin select raise(abort, 'the copy is being deleted'); end;
+create trigger upload_fixed before update of id, uid, library, attachment, base on upload
+  begin select raise(abort, 'the choice of a file does not change'); end;
+create trigger upload_bytes before update of sha256 on upload
+  when new.sha256 is not null and new.sha256 is not old.sha256
+  begin select raise(abort, 'the choice of a file does not change'); end;
+create trigger upload_step before update of state on upload
+  when old.state <> new.state and not case old.state
+    when 'waiting' then new.state in ('posting', 'commanded', 'stopped', 'over')
+    when 'posting' then new.state in ('waiting', 'commanded', 'stopped', 'over')
+    when 'commanded' then new.state in ('waiting', 'text', 'over')
+    when 'text' then new.state = 'over'
+    when 'stopped' then new.state = 'over'
+    else 0 end
+  begin select raise(abort, 'no such step of an upload'); end;
+create trigger upload_stays before delete on upload
+  begin select raise(abort, 'the id of a choice stays known'); end;
 
 insert into meta(key, value) values('life', lower(hex(randomblob(16))));
 `;

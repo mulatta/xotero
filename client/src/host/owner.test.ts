@@ -1,4 +1,5 @@
-import { expect, expectTypeOf, test, vi } from "vitest";
+import { afterEach, describe, expect, expectTypeOf, test, vi } from "vitest";
+import { bucket, openBucket, type Post } from "../../test/bucket.ts";
 import { testDriver } from "../../test/driver.ts";
 import type { AccessToken, Sha256 } from "../api/generated.ts";
 import { type Committed, openDb } from "../core/db.ts";
@@ -14,14 +15,16 @@ const line = (token: () => AccessToken | null = () => null): Line => ({
   bytes: {
     put: () => Promise.reject(new Error("nothing is stored here")),
     get: async (sha256) => (sha256 === known ? new Blob(["%PDF"]) : null),
+    save: () => Promise.reject(new Error("nothing is stored here")),
     drop: async () => {},
+    names: async () => [],
   },
   signal: new AbortController().signal,
   token,
 });
 const known = "a".repeat(64) as Sha256;
 const lane = { of: "upload" } as const;
-const bucket = (sha256: Sha256): Step => ({
+const bucketStep = (sha256: Sha256): Step => ({
   call: {
     route: "bucket",
     lane,
@@ -49,30 +52,68 @@ test("a step that waits sends nothing", () => {
   fetched.mockRestore();
 });
 
-test("a file goes to the bucket behind the fields of its form", async () => {
-  const fetched = vi.spyOn(globalThis, "fetch");
-  fetched.mockResolvedValueOnce(new Response(null, { status: 204 }));
-  expect(await send(committed(bucket(known)), line())).toMatchObject({
-    to: "upload",
-    reply: { kind: "posted" },
+describe("a file on its way to the bucket", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
   });
-  const [url, init] = fetched.mock.calls[0] ?? [];
-  expect(url).toBe("https://bucket.example/files");
-  const form = init?.body as FormData;
-  expect([...form.keys()]).toEqual(["key", "policy", "file"]);
-  expect(await (form.get("file") as File).text()).toBe("%PDF");
-  expect(new Headers(init?.headers).has("Authorization")).toBe(false);
 
-  fetched.mockResolvedValueOnce(new Response(null, { status: 403 }));
-  expect(await send(committed(bucket(known)), line())).toMatchObject({
-    reply: { kind: "refused", status: 403 },
+  const sending = async (sha256: Sha256 = known, given = line()) => {
+    const sent = Promise.resolve(send(committed(bucketStep(sha256)), given));
+    await vi.waitFor(() => expect(bucket.posts).toHaveLength(1));
+    return { sent, post: bucket.posts[0] as Post };
+  };
+
+  test("goes behind the fields of its form", async () => {
+    openBucket(({ answer }) => answer(201));
+    const { sent, post } = await sending();
+    expect(await sent).toMatchObject({ to: "bucket", reply: { kind: "posted" } });
+    expect(post.url).toBe("https://bucket.example/files");
+    expect([...post.body.keys()]).toEqual(["key", "policy", "file"]);
+    expect(await (post.body.get("file") as File).text()).toBe("%PDF");
   });
-  fetched.mockRejectedValueOnce(new TypeError("no network"));
-  expect(await send(committed(bucket(known)), line())).toMatchObject({
-    reply: { kind: "unanswered" },
+
+  test.each([
+    [403, { kind: "refused", status: 403 }],
+    [503, { kind: "refused", status: 503 }],
+    [0, { kind: "unanswered" }],
+  ])("ends with the status %i", async (status, reply) => {
+    openBucket(({ answer }) => answer(status));
+    expect(await (await sending()).sent).toMatchObject({ reply });
   });
-  await expect(send(committed(bucket("b".repeat(64) as Sha256)), line())).rejects.toThrow();
-  fetched.mockRestore();
+
+  test("is not sent without its bytes", async () => {
+    openBucket();
+    const sent = send(committed(bucketStep("b".repeat(64) as Sha256)), line());
+    expect(await sent).toMatchObject({ reply: { kind: "no bytes" } });
+    expect(bucket.posts).toEqual([]);
+  });
+
+  test("is given up when it stands still, and never while it moves", async () => {
+    openBucket();
+    const { sent, post } = await sending();
+    vi.useFakeTimers();
+    post.move();
+    for (let hours = 0; hours < 20; hours += 1) {
+      for (let quarter = 0; quarter < 15; quarter += 1) {
+        await vi.advanceTimersByTimeAsync(4 * 60_000);
+        expect(post.aborted).toBe(false);
+        post.move();
+      }
+    }
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(post.aborted).toBe(true);
+    expect(await sent).toMatchObject({ reply: { kind: "unanswered" } });
+  });
+
+  test("ends with its owner", async () => {
+    openBucket();
+    const stop = new AbortController();
+    const { sent, post } = await sending(known, { ...line(), signal: stop.signal });
+    stop.abort();
+    expect(await sent).toMatchObject({ reply: { kind: "unanswered" } });
+    expect(post.aborted).toBe(true);
+  });
 });
 
 test("an answer carries the time of the server, and an unreadable one is no answer", async () => {

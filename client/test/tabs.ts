@@ -41,13 +41,43 @@ export async function until(holds: () => boolean, ms = 10_000): Promise<void> {
   }
 }
 
-const accounts = new Map<AccountDir, { driver: TestDriver; held: boolean }>();
+const accounts = new Map<AccountDir, { driver: TestDriver; held: boolean; bytes: Bytes }>();
 let inMemory = 0;
+
+const { take, OtherBytes } =
+  await vi.importActual<typeof import("../src/host/disk.ts")>("../src/host/disk.ts");
+
+async function room(): Promise<Bytes> {
+  const { bytes, release } = await take(null);
+  release();
+  const written =
+    <A extends unknown[], R>(write: (...given: A) => Promise<R>) =>
+    async (...given: A) => {
+      if (disk.full || disk.fits <= 0) {
+        throw new Error("disk full");
+      }
+      const stored = await write(...given);
+      disk.fits -= 1;
+      return stored;
+    };
+  return {
+    ...bytes,
+    put: written(bytes.put),
+    save: written(bytes.save),
+    drop: async (sha256) => {
+      await bytes.drop(sha256);
+      disk.fits += 1;
+      disk.dropped.push(sha256);
+    },
+  };
+}
 
 export const disk = {
   accounts,
   erased: [] as AccountDir[],
   full: false,
+  fits: Number.POSITIVE_INFINITY,
+  dropped: [] as string[],
   shut: false,
   newer: false,
   locked: 0,
@@ -55,6 +85,7 @@ export const disk = {
     return inMemory;
   },
   module: {
+    OtherBytes,
     isFull: (failure: unknown) => failure instanceof Error && failure.message === "disk full",
     take: async (name: AccountDir | null, make = false): Promise<Place | null> => {
       if (disk.locked > 0) {
@@ -67,7 +98,7 @@ export const disk = {
       if (name === null) {
         inMemory += 1;
         const driver = testDriver();
-        return { driver, bytes, release: () => driver.close() };
+        return { driver, bytes: await room(), release: () => driver.close() };
       }
       const known = accounts.get(name);
       if (known?.held) {
@@ -76,7 +107,8 @@ export const disk = {
       if (known === undefined && !make) {
         return null;
       }
-      const kept = { driver: known?.driver.reopen() ?? testDriver(), held: true };
+      const bytes = known?.bytes ?? (await room());
+      const kept = { driver: known?.driver.reopen() ?? testDriver(), held: true, bytes };
       accounts.set(name, kept);
       return {
         driver: filling(kept.driver),
@@ -94,14 +126,6 @@ export const disk = {
       disk.erased.push(name);
     },
   },
-};
-
-const bytes: Bytes = {
-  put: async () => {
-    throw new Error("disk full");
-  },
-  get: async () => new Blob(["%PDF"]),
-  drop: async () => {},
 };
 
 function filling(driver: Driver): Driver {
@@ -326,7 +350,15 @@ export function reset(): void {
   });
   accounts.clear();
   inMemory = 0;
-  Object.assign(disk, { full: false, shut: false, newer: false, locked: 0, erased: [] });
+  Object.assign(disk, {
+    full: false,
+    fits: Number.POSITIVE_INFINITY,
+    dropped: [],
+    shut: false,
+    newer: false,
+    locked: 0,
+    erased: [],
+  });
   Object.assign(server, { asked: [], answers: {} });
   Object.assign(air, { drops: () => false, heard: [] });
   Object.assign(settings, {
@@ -349,9 +381,32 @@ export function reset(): void {
       override postMessage(message: Message) {
         air.heard.push(message);
         if (!air.drops(message)) {
-          super.postMessage(message);
+          super.postMessage(swapped(message, (one) => (one instanceof File ? named(one) : one)));
         }
+      }
+      override set onmessage(heard: ((event: { data: Message }) => void) | null) {
+        super.onmessage = ({ data }: { data: Message }) =>
+          heard?.({ data: swapped(data, (one) => files.get(one as string) ?? one) });
       }
     },
   );
+}
+
+// Node cannot send a File to more than one channel.
+const files = new Map<string, File>();
+
+function named(file: File): string {
+  const name = `file ${files.size}`;
+  files.set(name, file);
+  return name;
+}
+
+function swapped(message: Message, swap: (one: unknown) => unknown): Message {
+  if (message.is === "asked" && message.ask.do === "attach") {
+    return { ...message, ask: { ...message.ask, file: swap(message.ask.file) } } as Message;
+  }
+  if (message.is === "answered" && message.reply instanceof Object && "file" in message.reply) {
+    return { ...message, reply: { ...message.reply, file: swap(message.reply.file) } } as Message;
+  }
+  return message;
 }

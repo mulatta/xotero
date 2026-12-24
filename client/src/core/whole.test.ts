@@ -64,7 +64,12 @@ function world() {
     );
     const memories = new Map<Lane["of"], Memory>();
     const memoryOf = (of: Lane["of"]) => memories.get(of) ?? fresh;
-    const now = () => ({ device: server.clock as DeviceMs, steady: steady as SteadyMs, chance: 0 });
+    const now = () => ({
+      device: server.clock as DeviceMs,
+      steady: steady as SteadyMs,
+      chance: 0,
+      random: new Uint8Array(10),
+    });
     const home = (): LocalLibrary => known(db.look((look) => localLibrary(look, groupId)));
     const ask = <Q extends Question>(question: Q) =>
       db.look((look) => ({
