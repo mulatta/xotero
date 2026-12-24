@@ -1,4 +1,4 @@
-import type { CommandId, LibraryId, RecordId, Tokens } from "../api/generated.ts";
+import type { CommandId, LibraryId, RecordId, Sha256, Tokens } from "../api/generated.ts";
 import type { Base, Draft, Drafted, Many } from "../core/command.ts";
 import type { Life } from "../core/db.ts";
 import type { Answer, LibraryRow, Question, StateAnswer } from "../core/read.ts";
@@ -13,6 +13,7 @@ import type {
   At,
   Attached,
   Build,
+  Linked,
   Message,
   Opened,
   Order,
@@ -24,7 +25,7 @@ import type {
 } from "./owner.ts";
 import type { Parting } from "./parting.ts";
 
-export type { Attached, Opened, Saved, Which } from "./owner.ts";
+export type { Attached, Linked, Opened, Saved, Which } from "./owner.ts";
 
 export interface Live<T> {
   get(): T | undefined;
@@ -37,6 +38,7 @@ export interface Client {
   edit(library: LibraryId, drafts: Many<Draft>, settles?: readonly CommandId[]): Promise<Saved>;
   attach(library: LibraryId, attachment: RecordId, base: Base, file: File): Promise<Attached>;
   file(which: Which, pin?: boolean): Promise<Opened>;
+  link(library: LibraryId, attachment: RecordId, sha256: Sha256): Promise<Linked>;
   unpin(library: LibraryId, attachment: RecordId): Promise<void>;
   login(tokens: Tokens): Promise<Replies["login"]>;
   dismiss(kept: Losses): Promise<void>;
@@ -477,6 +479,11 @@ export async function open(
         const { why } = whyOver(failure);
         return { file: null, why };
       }),
+    link: (library, attachment, sha256) =>
+      request("link", { library, attachment, sha256 }).catch((failure) => ({
+        url: null,
+        why: whyOver(failure).why,
+      })),
     unpin: async (library, attachment) => {
       await request("unpin", { library, attachment });
     },

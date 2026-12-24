@@ -57,7 +57,13 @@ const allowed: Record<string, readonly string[]> = {
     "host/trusted",
   ],
   "host/text": ["api/generated"],
-  "host/pdf": ["pdfjs-dist"],
+  "host/pdf": ["host/desk", "host/shipped", "pdfjs-dist"],
+  "host/shipped": [],
+  "host/glyphs": ["pdfjs-dist"],
+  "host/ranges": [],
+  "host/paper": ["host/glyphs", "host/shipped", "pdfjs-dist"],
+  "host/desk": ["host/paper", "host/ranges"],
+  "host/book": ["host/trusted"],
   "host/tab": ["core/ids", "core/time", "host/builds"],
   "host/accounts": ["api/call", "host/copies", "host/tab"],
   "sw/sw": [],
@@ -66,12 +72,13 @@ const allowed: Record<string, readonly string[]> = {
 const screens = [
   "api/generated",
   "host/accounts",
+  "host/book",
   "host/tab",
   "host/trusted",
   "react",
   "react-dom",
 ];
-const isScreen = (module: string) => /^(frame|ui)\//.test(module);
+const isScreen = (module: string) => /^(frame|reader|ui)\//.test(module);
 
 interface Import {
   readonly from: string;

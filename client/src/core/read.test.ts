@@ -4,6 +4,7 @@ import {
   group,
   groupId,
   homeId,
+  known,
   library,
   record,
   recordId,
@@ -11,6 +12,7 @@ import {
   step,
 } from "../../test/rows.ts";
 import { type TestDriver, testDriver } from "../../test/driver.ts";
+import { alice, bob } from "../../test/server.ts";
 import type { ChangeNumber, CommandId, Kind, LibraryId, RecordId } from "../api/generated.ts";
 import type { Json } from "./command.ts";
 import { type Db, type Notice, openDb, type Tx } from "./db.ts";
@@ -904,12 +906,124 @@ test("the libraries have their rights and the progress of a load", () => {
   ]);
 });
 
+describe("the annotations of a file", () => {
+  const [me, other] = [alice, bob];
+  const accountOf = (tx: Tx, uid: string) => {
+    tx.run("insert or ignore into account(uid) values(?)", bytes(uid));
+    return known(tx.one<{ id: number }>("select id from account where uid = ?", bytes(uid))).id;
+  };
+  const mark = (tx: Tx, n: number, by: string | null, values: Record<string, Json> = {}) => {
+    const local = entry(tx, n, { kind: "annotation", parent: 1 });
+    if (by !== null) {
+      cells(tx, local, { purged: false, type: "highlight", ...values });
+      const account = accountOf(tx, by);
+      tx.run("update entry set account = ? where record = ?", account, local);
+      tx.run("update cell set account = ? where record = ?", account, local);
+    }
+    return local;
+  };
+  const annotations = () => ask({ ask: "annotations", library: homeId, attachment: recordId(1) });
+
+  test("come together, also the ones in the trash, and none of another file", () => {
+    write((tx) => {
+      entry(tx, 1, { kind: "attachment" });
+      mark(tx, 2, me, { comment: "A thought", color: "#112233" });
+      mark(tx, 3, me, { trashed: true });
+      entry(tx, 4, { kind: "attachment" });
+      tx.run("update entry set parent = 4 where record = ?", mark(tx, 5, me));
+    });
+    const [first, second, ...more] = annotations();
+    expect(more).toEqual([]);
+    expect(first).toMatchObject({
+      record: recordId(2),
+      cells: {
+        type: { value: "highlight", base: { version: served(2) } },
+        comment: { value: "A thought", kept: [] },
+        position: { value: null, base: { version: null } },
+      },
+      trashed: { value: null },
+      by: me,
+      waiting: false,
+    });
+    expect(first?.seen.map(([name]) => name).toSorted()).toEqual([
+      "color",
+      "comment",
+      "purged",
+      "type",
+    ]);
+    expect(second).toMatchObject({ record: recordId(3), trashed: { value: true } });
+  });
+
+  test("show the waiting change above the value of the server, and name a refused one", () => {
+    write((tx) => {
+      entry(tx, 1, { kind: "attachment" });
+      const local = mark(tx, 2, me, { comment: "Before", color: "#112233" });
+      own(tx, local, "comment", "After");
+      step(tx, own(tx, local, "color", "#445566").seq, "refused");
+    });
+    expect(annotations()).toMatchObject([
+      {
+        cells: {
+          comment: { value: "After", from: "own", kept: [] },
+          color: { value: "#112233", from: "server", kept: [expect.any(String)] },
+        },
+        waiting: true,
+      },
+    ]);
+  });
+
+  test("tell which are the user's own, by a record of the personal library", () => {
+    write((tx) => {
+      entry(tx, 1, { kind: "attachment" });
+      mark(tx, 2, other);
+      mark(tx, 3, me);
+      mark(tx, 4, null);
+    });
+    const mine = () => annotations().map((row) => row.mine);
+    write((tx) => tx.run("update library set kind = 'group', team = zeroblob(16)"));
+    expect(mine()).toEqual([false, false, true]);
+    write((tx) => {
+      tx.run(
+        "insert into library(uid, kind, can_write, can_read_files, can_write_files) values(zeroblob(16), 'personal', 1, 1, 1)",
+      );
+      const personal = known(
+        tx.one<{ id: LocalLibrary }>("select id from library where kind = 'personal'"),
+      ).id;
+      const shelf = show(tx, personal);
+      tx.run(
+        `insert into entry(copy, record, kind, trashed, listed, account) values(?, 99, 'item', 0, 1, ?)`,
+        shelf,
+        accountOf(tx, me),
+      );
+    });
+    expect(mine()).toEqual([false, true, true]);
+  });
+
+  test("tell it in a group by an edit of this device that the server has", () => {
+    write((tx) => {
+      entry(tx, 1, { kind: "attachment" });
+      mark(tx, 2, other);
+      const local = mark(tx, 3, me);
+      const { seq } = own(tx, local, "comment", "Mine");
+      step(tx, seq, "applied");
+      tx.run(
+        "update cell set version = (select id from edit where seq = ?) where record = ?",
+        seq,
+        local,
+      );
+      tx.run("update library set kind = 'group', team = zeroblob(16)");
+    });
+    expect(annotations().map((row) => row.mine)).toEqual([false, true]);
+  });
+});
+
 describe("a question is asked again", () => {
   const questions: Record<Question["ask"], Question> = {
     state: { ask: "state" },
     libraries: { ask: "libraries" },
     list: list(),
     record: { ask: "record", library: homeId, record: recordId(1) },
+    annotations: { ask: "annotations", library: homeId, attachment: recordId(1) },
     collections: { ask: "collections", library: homeId },
     tags: { ask: "tags", library: homeId, scope: "all" },
     kept: { ask: "kept" },
@@ -927,6 +1041,7 @@ describe("a question is asked again", () => {
     expect(asked([[homeId, [recordId(1)]]])).toEqual([
       "list",
       "record",
+      "annotations",
       "collections",
       "tags",
       "kept",
@@ -935,6 +1050,7 @@ describe("a question is asked again", () => {
       "libraries",
       "list",
       "record",
+      "annotations",
       "collections",
       "tags",
       "kept",
@@ -1102,6 +1218,11 @@ describe("the plan of each statement", () => {
     ["found files by date", list({ scope: file, sort: "added" }), []],
     ["the unfiled items", list({ scope: "unfiled" }), [collections, sorted, byTitle]],
     ["a record", { ask: "record", library: homeId, record: recordId(1) }, []],
+    [
+      "the annotations",
+      { ask: "annotations", library: homeId, attachment: recordId(1) },
+      ["SCAN l", "SEARCH h USING PRIMARY KEY (copy=?)", "SCAN l"],
+    ],
     ["the collections", { ask: "collections", library: homeId }, [collections, sorted]],
     ["the tags", { ask: "tags", library: homeId, scope: "all" }, [byTitle]],
     ["what is kept", { ask: "kept" }, ["SCAN l", sorted, "SCAN u"]],

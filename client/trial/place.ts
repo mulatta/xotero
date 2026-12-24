@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 import { build, type Plugin } from "vite";
-import { makeBucket, openBucket } from "./bucket.ts";
+import { type Bucket, makeBucket, openBucket } from "./bucket.ts";
 
 const run = promisify(execFile);
 
@@ -120,6 +120,7 @@ export async function bundle(
 export interface Server {
   readonly origin: string;
   readonly bucket: string;
+  readonly files: Bucket;
   sql(text: string, database?: string): Promise<string>;
   addUser(name: string, password: string): Promise<void>;
   close(): Promise<void>;
@@ -217,6 +218,7 @@ export async function openServer(place: {
   return {
     origin,
     bucket: bucket.origin,
+    files: bucket,
     sql,
     addUser: async (name, password) => {
       await sql(`

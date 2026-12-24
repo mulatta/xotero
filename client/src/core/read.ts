@@ -23,7 +23,6 @@ import {
   type LocalLibrary,
   type LocalRecord,
   type LocalUpload,
-  type Seq,
   uuid,
 } from "./ids.ts";
 import type { Cause } from "./log.ts";
@@ -56,6 +55,7 @@ export type Question =
   | { readonly ask: "libraries" }
   | ListQuestion
   | { readonly ask: "record"; readonly library: LibraryId; readonly record: RecordId }
+  | { readonly ask: "annotations"; readonly library: LibraryId; readonly attachment: RecordId }
   | { readonly ask: "collections"; readonly library: LibraryId }
   | { readonly ask: "tags"; readonly library: LibraryId; readonly scope: Scope }
   | { readonly ask: "kept" };
@@ -110,6 +110,16 @@ type RecordOf<K extends Kind> = {
 };
 
 export type RecordAnswer = { [K in Kind]: RecordOf<K> }[Kind];
+
+export interface AnnotationRow {
+  readonly record: RecordId;
+  readonly cells: RecordOf<"annotation">["cells"];
+  readonly trashed: Cell<boolean>;
+  readonly seen: Seen;
+  readonly by: UserId | null;
+  readonly mine: boolean;
+  readonly waiting: boolean;
+}
 
 export interface LibraryRow {
   readonly library: LibraryId;
@@ -179,6 +189,7 @@ interface Answers {
   readonly libraries: readonly LibraryRow[];
   readonly list: { readonly total: number; readonly rows: readonly ItemRow[] };
   readonly record: RecordAnswer | null;
+  readonly annotations: readonly AnnotationRow[];
   readonly collections: readonly CollectionRow[];
   readonly tags: readonly TagRow[];
   readonly kept: { readonly edits: readonly KeptEdit[]; readonly files: readonly KeptFile[] };
@@ -340,28 +351,25 @@ interface CellsOf {
   cell<V>(name: string): Cell<V>;
 }
 
-function cellsOf(look: Look, at: ShownCopy, record: LocalRecord): CellsOf {
-  const cells = look
-    .all<Omit<CellRow, "version"> & { version: Id }>(
-      "select name, value, version, number from cell where copy = ? and record = ?",
-      at.copy,
-      record,
-    )
-    .map((row): CellRow => ({ ...row, version: uuid(row.version) }));
-  const writes = look
-    .all<{ edit: Seq; id: Id; cell: string; value: string; state: string; version: Id | null }>(
-      `select w.edit, d.id, w.cell, w.value, d.state, d.epoch as rank, d.number, d.version
-       from write w cross join edit d on d.seq = w.edit
-       where w.record = ? and d.state not in ('replaced', 'dismissed') order by w.edit`,
-      record,
-    )
-    .map((row) => ({
-      ...row,
-      id: uuid<CommandId>(row.id),
-      version: row.version && uuid<CommandId>(row.version),
-    }));
+type RawCell = Omit<CellRow, "version"> & { readonly version: Id };
+interface RawWrite {
+  readonly id: Id;
+  readonly cell: string;
+  readonly state: string;
+  readonly version: Id | null;
+}
+
+const writeColumns = `w.edit, d.id, w.cell, w.value, d.state, d.epoch as rank, d.number, d.version`;
+
+function cellsFrom(rank: EpochRank, raw: readonly RawCell[], own: readonly RawWrite[]): CellsOf {
+  const cells = raw.map((row): CellRow => ({ ...row, version: uuid(row.version) }));
+  const writes = own.map((row) => ({
+    ...row,
+    id: uuid<CommandId>(row.id),
+    version: row.version && uuid<CommandId>(row.version),
+  }));
   const covers = ({ state }: { state: string }) => state === "waiting" || state === "applied";
-  const known = shown(cells, writes.filter(covers) as WriteRow[], at.rank);
+  const known = shown(cells, writes.filter(covers) as unknown as WriteRow[], rank);
   const kept = writes.filter((row) => !covers(row));
   return {
     names: [...new Set([...known.keys(), ...kept.map((row) => row.cell)])],
@@ -384,6 +392,22 @@ function cellsOf(look: Look, at: ShownCopy, record: LocalRecord): CellsOf {
       };
     },
   };
+}
+
+function cellsOf(look: Look, at: ShownCopy, record: LocalRecord): CellsOf {
+  return cellsFrom(
+    at.rank,
+    look.all<RawCell>(
+      "select name, value, version, number from cell where copy = ? and record = ?",
+      at.copy,
+      record,
+    ),
+    look.all<RawWrite>(
+      `select ${writeColumns} from write w cross join edit d on d.seq = w.edit
+       where w.record = ? and d.state not in ('replaced', 'dismissed') order by w.edit`,
+      record,
+    ),
+  );
 }
 
 const everyUpload = `upload u cross join library l on l.id = u.library left join edit d on d.id = u.edit`;
@@ -497,6 +521,65 @@ function record(look: Look, at: ShownCopy, id: RecordId): RecordAnswer | null {
     seen,
     added: { by: row.account && uuid<UserId>(row.account), at: row.added },
   } as RecordAnswer;
+}
+
+// No answer of the server names the account of the user. What only the user can have written tells it.
+const ownAccount = `coalesce(
+  (select h.account from library l cross join entry h on h.copy = l.shown
+    where l.kind = 'personal' and h.account is not null limit 1),
+  (select c.account from library l cross join edit d on d.library = l.id and d.state = 'applied'
+    cross join cell c on c.copy = l.shown and c.record = d.record and c.version = d.id limit 1))`;
+
+function annotations(look: Look, at: ShownCopy, attachment: RecordId): AnnotationRow[] {
+  const rows = look.all<{
+    local: LocalRecord;
+    uid: Id;
+    account: Id | null;
+    mine: number;
+  }>(
+    `select r.id as local, r.uid, a.uid as account,
+       e.account is null or e.account is ${ownAccount} as mine
+     from record p cross join entry e indexed by entry_parent on e.copy = ? and e.parent = p.id
+       cross join record r on r.id = e.record left join account a on a.id = e.account
+     where p.library = ? and p.uid = ? order by e.record`,
+    at.copy,
+    at.library,
+    bytes(attachment),
+  );
+  const chosen = JSON.stringify(rows.map(({ local }) => local));
+  const cells = Map.groupBy(
+    look.all<RawCell & { record: LocalRecord }>(
+      `select c.record, c.name, c.value, c.version, c.number
+       from json_each(?) i cross join cell c on c.copy = ? and c.record = i.value`,
+      chosen,
+      at.copy,
+    ),
+    ({ record }) => record,
+  );
+  const writes = Map.groupBy(
+    look.all<RawWrite & { record: LocalRecord }>(
+      `select w.record, ${writeColumns}
+       from json_each(?) i cross join write w on w.record = i.value cross join edit d on d.seq = w.edit
+       where d.state not in ('replaced', 'dismissed') order by w.edit`,
+      chosen,
+    ),
+    ({ record }) => record,
+  );
+  return rows.map(({ local, uid, account, mine }) => {
+    const own = writes.get(local) ?? [];
+    const { cell, seen } = cellsFrom(at.rank, cells.get(local) ?? [], own);
+    return {
+      record: uuid<RecordId>(uid),
+      cells: Object.fromEntries(
+        Object.keys(fields.annotation).map((field) => [field, cell(field)]),
+      ) as unknown as AnnotationRow["cells"],
+      trashed: cell<boolean>("trashed"),
+      seen,
+      by: account && uuid<UserId>(account),
+      mine: mine === 1,
+      waiting: own.some(({ state }) => state === "waiting"),
+    };
+  });
 }
 
 function collections(look: Look, at: ShownCopy): CollectionRow[] {
@@ -688,6 +771,8 @@ function answered(look: Look, question: Question, orders: Orders, around: Around
       return at === undefined ? { total: 0, rows: [] } : list(look, at, question, orders);
     case "record":
       return at === undefined ? null : record(look, at, question.record);
+    case "annotations":
+      return at === undefined ? [] : annotations(look, at, question.attachment);
     case "collections":
       return at === undefined ? [] : collections(look, at);
     case "tags":

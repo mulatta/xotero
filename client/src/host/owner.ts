@@ -115,7 +115,7 @@ export type Which =
   | { readonly upload: LocalUpload };
 
 export type Opened =
-  | { readonly file: File }
+  | { readonly file: File; readonly sha256: Sha256 }
   | {
       readonly file: null;
       readonly why:
@@ -128,11 +128,19 @@ export type Opened =
         | Refused;
     };
 
+export type Linked =
+  | { readonly url: string }
+  | {
+      readonly url: null;
+      readonly why: "no file" | "missing" | "denied" | "not reached" | "replaced" | Refused;
+    };
+
 export interface Asks {
   ask: { question: Question; after: number | null };
   edit: { library: LibraryId; drafts: Many<Drafted>; settles: readonly CommandId[] };
   attach: { library: LibraryId; attachment: RecordId; base: Base; file: File };
   file: { which: Which; pin: boolean };
+  link: { library: LibraryId; attachment: RecordId; sha256: Sha256 };
   unpin: { library: LibraryId; attachment: RecordId };
   dismiss: { kept: Losses };
   losses: Record<never, never>;
@@ -145,6 +153,7 @@ export interface Replies {
   edit: Saved;
   attach: Attached;
   file: Opened;
+  link: Linked;
   unpin: null;
   dismiss: null;
   losses: Parting;
@@ -975,6 +984,8 @@ function own(place: Place, setting: Setting): Owner {
         return attached(id, ask);
       case "file":
         return opened(ask);
+      case "link":
+        return linked(ask);
       case "unpin":
         kept(
           db.change((tx) => {
@@ -1130,7 +1141,9 @@ function own(place: Place, setting: Setting): Owner {
       return await writing(async () => {
         let file = await stored();
         if ("upload" in which) {
-          return file === null ? { file, why: "no file" } : { file: new File([file], filename) };
+          return file === null
+            ? { file, why: "no file" }
+            : { file: new File([file], filename), sha256 };
         }
         if (file === null) {
           const why = await withRoom(size, () => download(which, sha256));
@@ -1158,7 +1171,7 @@ function own(place: Place, setting: Setting): Owner {
             use(tx, { library, attachment, file, pinned: pin, at });
           }),
         );
-        return { file: new File([file], filename) };
+        return { file: new File([file], filename), sha256 };
       });
     } catch (failure) {
       if (released) {
@@ -1170,10 +1183,12 @@ function own(place: Place, setting: Setting): Owner {
       throw failure;
     }
   };
-  const download = async (
-    params: { library: LibraryId; attachment: RecordId },
-    sha256: Sha256,
-  ): Promise<Extract<Opened, { file: null }>["why"] | null> => {
+  const signed = async (params: {
+    library: LibraryId;
+    attachment: RecordId;
+  }): Promise<
+    { url: string } | { url: null; why: "denied" | "missing" | "no file" | "not reached" }
+  > => {
     const ask = () =>
       call({ origin, token: line.token() }, "download", { params }, soon(stop.signal));
     let result = await ask();
@@ -1182,20 +1197,43 @@ function own(place: Place, setting: Setting): Owner {
       await Promise.race([refreshed, new Promise((resolve) => setTimeout(resolve, SOON))]);
       result = await ask();
     }
-    if (!result.ok) {
-      const { status = 0, problem = null } =
-        result.failure.kind === "refused" ? result.failure : {};
-      return problem?.code === "denied"
+    if (result.ok) {
+      return { url: result.answer.url };
+    }
+    const { status = 0, problem = null } = result.failure.kind === "refused" ? result.failure : {};
+    const why =
+      problem?.code === "denied"
         ? "denied"
         : problem?.code === "file_missing"
           ? "missing"
           : status === 404
             ? "no file"
             : "not reached";
+    return { url: null, why };
+  };
+  const linked = async ({
+    library,
+    attachment,
+    sha256,
+  }: Extract<Ask, { do: "link" }>): Promise<Linked | undefined> => {
+    const found = await signed({ library, attachment });
+    if (isDone()) {
+      return undefined;
+    }
+    const isSame = found.url === null || new URL(found.url).pathname.endsWith(`/${sha256}`);
+    return isSame ? found : { url: null, why: "replaced" };
+  };
+  const download = async (
+    params: { library: LibraryId; attachment: RecordId },
+    sha256: Sha256,
+  ): Promise<Extract<Opened, { file: null }>["why"] | null> => {
+    const found = await signed(params);
+    if (found.url === null) {
+      return found.why;
     }
     const { signal, moved, end } = untilStill(stop.signal);
     try {
-      const { ok, body } = await fetch(result.answer.url, {
+      const { ok, body } = await fetch(found.url, {
         signal,
         cache: "no-store",
         credentials: "omit",

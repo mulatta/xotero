@@ -1,4 +1,5 @@
 import { afterEach, expect, test, vi } from "vitest";
+import { manyPages } from "../../test/papers.ts";
 import { koreanPdf, line, pdf, pdfOf, stream } from "../../test/pdf.ts";
 import { textsOf } from "./pdf.ts";
 
@@ -164,6 +165,7 @@ test.each([
   ["no PDF in it", new TextEncoder().encode("<html>") as Uint8Array<ArrayBuffer>],
   ["half of its bytes", pdf([line("Half")]).slice(0, 300)],
   ["no pages", pdfOf(["<< /Type /Catalog >>"])],
+  ["a claim of too many pages", manyPages(100_001)],
 ])("a file with %s fails", async (_, bytes) => {
   vi.spyOn(console, "warn").mockImplementation(() => {});
   await expect(read(bytes)).rejects.toThrow();

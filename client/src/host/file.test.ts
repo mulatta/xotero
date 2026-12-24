@@ -437,6 +437,7 @@ describe("opening a file", () => {
     await until(() => record()?.device.here === false);
     const opened = await one.client.file(which(attachment));
     expect(opened.file).toMatchObject({ name: "Paper.pdf", type: "" });
+    expect(opened).toMatchObject({ sha256: fileAt(attachment)?.sha256 });
     expect(await textOf(opened)).toBe("%PDF river");
     await until(() => record()?.device.here === true);
     online.isDown = () => true;
@@ -693,3 +694,32 @@ test("without the box a file is saved once the server has it, and nothing is sto
   expect(fileAt(attachment)).toBeDefined();
   expect(disk.accounts.size).toBe(0);
 }, 60_000);
+
+describe("a link to the bytes of a file", () => {
+  const linkOf = async (one: Tab, attachment: RecordId, sha256 = fileAt(attachment)?.sha256) =>
+    one.client.link(homeId, attachment, known(sha256));
+
+  test("reads a part of it, and a file that another one replaced gives none", async () => {
+    const one = await ready();
+    const attachment = await attached(one);
+    const { sha256 } = known(fileAt(attachment));
+    const { url } = await linkOf(one, attachment);
+    expect(new URL(known(url ?? undefined)).pathname.endsWith(sha256)).toBe(true);
+    const cell = known(online.server.held(homeId, attachment, "file"));
+    const next = paper("%PDF delta");
+    await one.client.attach(homeId, attachment, { version: cell.version } as Base, next);
+    await until(() => fileAt(attachment)?.sha256 !== sha256, 60_000);
+    expect(await linkOf(one, attachment, sha256)).toEqual({ url: null, why: "replaced" });
+  });
+
+  test("says why there is none", async () => {
+    const one = await ready();
+    const attachment = await attached(one);
+    const { sha256 } = known(fileAt(attachment));
+    lose(/files/);
+    expect(await linkOf(one, attachment)).toEqual({ url: null, why: "not reached" });
+    online.isDown = () => false;
+    const empty = await create(one);
+    expect(await linkOf(one, empty, sha256)).toEqual({ url: null, why: "no file" });
+  });
+});

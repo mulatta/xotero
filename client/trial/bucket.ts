@@ -21,6 +21,10 @@ export interface Bucket {
   readonly counts: Record<string, number>;
   readonly posts: Map<string, number>;
   faults: boolean;
+  meet: (
+    request: http.IncomingMessage,
+    response: http.ServerResponse,
+  ) => boolean | Promise<boolean>;
   close(): void;
 }
 
@@ -75,6 +79,9 @@ export async function openBucket(
   };
 
   async function handle(request: http.IncomingMessage, response: http.ServerResponse) {
+    if (await bucket.meet(request, response)) {
+      return;
+    }
     const parts: Buffer[] = [];
     for await (const part of request) {
       parts.push(part);
@@ -119,6 +126,7 @@ export async function openBucket(
     counts,
     posts,
     faults: false,
+    meet: () => false,
     close: () => closeServer(server),
   };
   return bucket;

@@ -1,4 +1,3 @@
-/// <reference types="vite/client" />
 import {
   getDocument,
   PDFDataRangeTransport,
@@ -6,6 +5,8 @@ import {
   VerbosityLevel,
 } from "pdfjs-dist/legacy/build/pdf.mjs";
 import "pdfjs-dist/legacy/build/pdf.worker.mjs";
+import { desk, type FromDesk, PAGES, type ToDesk } from "./desk.ts";
+import { Shipped } from "./shipped.ts";
 
 export type Told = { readonly text: string } | "started" | "end";
 
@@ -14,7 +15,7 @@ const ROOM = 134_217_728;
 
 const DICTIONARY = 256;
 
-let room = ROOM;
+let room = Number.POSITIVE_INFINITY;
 const take = (bytes: number) => {
   room -= bytes;
   if (room < 0) {
@@ -38,19 +39,12 @@ globalThis.Map = new Proxy(Map, {
   },
 });
 
-const characterMaps = import.meta.glob<string>(
-  "../../node_modules/pdfjs-dist/cmaps/*.bcmap",
-  // The security policy of the page refuses to fetch a map that Vite put into the code as a data URL.
-  { query: "?url&no-inline", import: "default", eager: true },
-);
-
-class CharacterMaps {
-  async fetch({ filename }: { filename: string }): Promise<Uint8Array> {
-    const address = characterMaps[`../../node_modules/pdfjs-dist/cmaps/${filename}`];
-    if (address === undefined) {
-      throw new Error(`the client has no ${filename}`);
+class CharacterMaps extends Shipped {
+  override fetch(asked: { kind: string; filename: string }): Promise<Uint8Array> {
+    if (asked.kind !== "cMapUrl") {
+      return Promise.reject(new Error("the text of a file needs no font"));
     }
-    return new Uint8Array(await (await fetch(address)).arrayBuffer());
+    return super.fetch(asked);
   }
 }
 
@@ -88,6 +82,9 @@ export async function* textsOf(file: Blob): AsyncGenerator<string> {
     verbosity: VerbosityLevel.ERRORS,
   });
   const pdf = await promise;
+  if (pdf.numPages > PAGES) {
+    throw new Error("the file claims too many pages");
+  }
   let broken = 0;
   for (let number = 1; number <= pdf.numPages; number += 1) {
     room = ROOM;
@@ -114,9 +111,9 @@ export async function* textsOf(file: Blob): AsyncGenerator<string> {
 
 if ("importScripts" in globalThis) {
   const tell = (told: Told) => postMessage(told);
-  onmessage = async ({ data }: MessageEvent<Blob>) => {
+  const readText = async (file: Blob) => {
     try {
-      for await (const text of textsOf(data)) {
+      for await (const text of textsOf(file)) {
         tell({ text });
       }
     } catch (failure) {
@@ -124,5 +121,10 @@ if ("importScripts" in globalThis) {
     }
     tell("end");
   };
+  const serve = desk((message: FromDesk, transfer: Transferable[] = []) =>
+    postMessage(message, { transfer }),
+  );
+  onmessage = ({ data }: MessageEvent<Blob | ToDesk>) =>
+    data instanceof Blob ? readText(data) : "do" in data ? serve(data) : undefined;
   tell("started");
 }
