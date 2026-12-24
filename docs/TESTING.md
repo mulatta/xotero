@@ -165,6 +165,16 @@ of a million dictionaries, a file of 140 MiB, a password, a form that draws itse
 and an address to open. `text.test.ts` replaces the worker. It holds the limits of time and
 size, and the greeting that PDF.js sends from its worker by itself.
 
+**The reader.** `paper.test.ts` reads the letters, the links and the headings of the pages in
+`client/test/papers.ts`: two columns, vertical text, text from right to left, a rotated page, a page
+whose crop box does not begin at zero, and a scan. Their font comes from `client/test/font.ts`. Each
+letter is a full rectangle, so its ink ends where the letter does. `book.test.ts` replaces the worker
+and covers the order of the work, a page that never ends, a server that is away, and a file that
+arrives as a whole while it is open. `ranges.test.ts` covers the reads by range. The tests in
+`client/src/reader` hold the form of a position, the selection, the search, the layout of the pages, the
+list, and changes that follow each other fast. Drawing, pointers and the keyboard are left to the [trial in a
+browser](#the-pdf-reader-in-a-browser).
+
 **Tabs.** The tests of `client/src/host` open several tabs in one process.
 `client/test/tabs.ts` replaces the worker, the disk and the server, and can drop a message
 between tabs. `client/test/canned.ts` takes the place of the core. The locks and the channel are
@@ -1014,6 +1024,65 @@ node trial/frame.ts --browser=firefox --only="many items" --items=10000 --starts
 
 `--pictures` writes a screenshot of each screen in both themes, 1,440 and 1,024 pixels wide.
 
+#### The PDF reader in a browser
+
+`checks.x86_64-linux.client-reader-chromium` and `client-reader-firefox` run
+[`reader.ts`](../client/trial/reader.ts) against the servers of the trials above, with the pinned
+PDF.js. [`reader-screen.tsx`](../client/trial/reader-screen.tsx) takes the empty place of the content
+and opens the reader. [`papers.ts`](../client/trial/papers.ts) makes the files.
+
+- **Each kind on each page.** The trial makes every kind of annotation on every page of
+  `client/test/papers.ts`, once upright and once turned by 90 degrees. It starts the browser again
+  and measures each mark at 50, 100 and 250 percent in all four rotations. It compares the
+  mark with the coloured ink that PDF.js drew under it. The limit is 2.2 points, which is one and a half
+  pixels at 50 percent.
+- **A finger, the keyboard.** A finger marks, draws, scrolls and selects a word. Keys do everything
+  except a drawing.
+- **The mouse.** It moves and widens an area, selects a word and a line, copies them, and follows a link
+  inside the file, a small page and a row of the list. A highlight that is too long is refused.
+- **A comment.** A text that is too long stays in its field, and the reader asks before it closes. A text
+  that is typed slowly is stored without a click and is there after `SIGKILL`.
+- **Two devices.** They mark at once, then both without a connection. One deletes a mark while the
+  other comments on it, and both comment on one mark. In the end they show the same, and the second
+  comment is in the list as refused. So is a comment on a mark that is deleted for good.
+- **A group.** The reader offers no change of a mark of somebody else. Who may only read the library
+  gets no tools, and neither a key nor a selection makes a mark.
+- **A kill.** The browser gets `SIGKILL` after marks without a connection. The marks are there after
+  the start and reach the server.
+- **A large file.** The reader takes less than 1.2 MB of a file of 40 MB for the first page. The bucket is
+  away when the file opens, refuses an address, goes away again and comes back. Then the server loses the
+  file.
+- **Another version.** The old version stays on the screen, and no mark is dropped.
+- **A hostile file, hostile annotations, a file without an end.** Scripts, links, an address in a
+  picture, a picture of 101 million pixels, positions and comments that nobody checked, and a page
+  that draws a form 100 million times. That page also ends its worker while there is no connection.
+  Beside them a page with masks for its pictures, a file with a password, and a file below 500 bytes that
+  claims a billion pages.
+
+To run it by hand, set the variables of the trials above and add `openssl` to `PATH`:
+
+```sh
+node trial/reader.ts --browser=firefox --only="two devices" --pictures=/tmp/pictures
+node trial/reader.ts --browser=firefox --numbers=5
+```
+
+`--numbers` measures instead, that often. [GATE.md](GATE.md#1305-the-reader-of-the-client) has the
+results. Playwright moves no finger in Firefox, so the trial sends the events of a pointer there.
+Not covered are Safari, a real touch screen and a screen reader.
+
+**An update of PDF.js** has to pass both checks. The reader uses these parts of it that its
+documentation does not promise, all in `client/src/host/paper.ts`, `glyphs.ts` and `shipped.ts`:
+
+- the arguments in the operator list: the letters with `unicode`, `width`, `isSpace` and `vmetric`,
+  and those of `setFont`, `setTextMatrix` and `paintFormXObjectBegin`
+- `commonObjs.get` with a callback, and `vertical`, `fontMatrix`, `ascent` and `descent` of a font
+- the names of the methods of `FilterFactory`, the arguments of `BinaryDataFactory.fetch`, and an
+  `ownerDocument` with only `fonts` and `createElement`
+- PDF.js in the same worker as its own worker, and an `OffscreenCanvas` as the canvas
+
+The rest is documented: the options of `getDocument`, `PDFDataRangeTransport`, `onPassword`, and
+the methods of a file and a page.
+
 #### The first load of a large library
 
 [`client/trial/load.ts`](../client/trial/load.ts) measures the client with 100,000 items, in
@@ -1205,6 +1274,8 @@ The flake registers these checks on x86_64-linux:
 - `checks.x86_64-linux.client-faults-variants`
 - `checks.x86_64-linux.client-frame-chromium`
 - `checks.x86_64-linux.client-frame-firefox`
+- `checks.x86_64-linux.client-reader-chromium`
+- `checks.x86_64-linux.client-reader-firefox`
 - `checks.x86_64-linux.client-restore-chromium`
 - `checks.x86_64-linux.client-restore-firefox`
 - `checks.x86_64-linux.client-restore-variants`

@@ -21,7 +21,7 @@ browsers ran without a window. The laptop has an Apple Silicon processor and 16 
 | A start without "Remember this device", 10,000 items, 30 seconds | Passed | 3.0 to 3.8 seconds in Chromium 156 and 3.4 to 3.9 seconds in Firefox 157, with the client of [task 1205](#1205-the-start-without-a-stored-copy) on the workstation. Not run on the laptop |
 | The same copies on one phone | Done, a hint | One run on an iPhone in Firefox: first load 28 seconds, list 0.44 seconds, 0.5 GB stored. The browser did not grant persistent storage |
 | A full disk and refused persistent storage | Passed | Failed edits were reported as failed and the reported ones were kept, in Chromium and in Firefox. A refusal passed in Firefox |
-| Annotations on PDF.js | Passed | See below |
+| Annotations on PDF.js | Passed | See below, and [again on the client](#1305-the-reader-of-the-client) |
 | The worst request, page and search, 128 MiB each | Passed | 53 MiB for a request, 18 MiB for a page, 65 MiB for the text of a file |
 | Eight accounts at once, 1.5 GiB | Passed | 1,404 MiB at the peak, 1,327 to 1,448 in five runs. See below for what it needs |
 | 100 commands in one request, 95 percent under 200 ms | Passed | 6.3 ms with one client, 25 ms with four clients on one library |
@@ -96,7 +96,8 @@ the position of each glyph from the operator list of PDF.js. That is not a stabl
 so the version of PDF.js is pinned and the trial runs again at each update.
 
 Not covered: vertical text and text from right to left, scans without text, touch, changing
-and deleting an annotation, and storing them in the local database.
+and deleting an annotation, and storing them in the local database. The trial of
+[task 1305](#1305-the-reader-of-the-client) covers all of these.
 
 ## 1104 and 1105: the models
 
@@ -1243,3 +1244,43 @@ The list itself takes about 13 ms. The rest is the start of the page, of the wor
 SQLite. Other work ran on the machine, with a load average between 23 and 47 on 48 cores, and
 the slow starts came in groups. One start in Firefox took 9.1 seconds and is not explained. The
 other 99 stayed under 3.4 seconds. The runs on the laptop are open.
+
+## 1305: the reader of the client
+
+The [trial](TESTING.md#the-pdf-reader-in-a-browser) of task 1305 ran the row of the annotations again
+on the code of the client, in Chromium 156 and Firefox 157 on the workstation. It adds vertical text,
+text from right to left, a page turned in the file, a crop box that does not begin at zero, and a scan.
+No mark was more than 2.15 points from its place, at 50, 100 and 250 percent in four rotations and after
+a restart of the browser. The worst ones are at 50 percent, where a pixel has 1.5 points.
+
+The times are the median and the range of five runs, each in a new browser profile:
+
+| Milliseconds until the first page | Chromium 156 | Firefox 157 |
+| --- | --- | --- |
+| 1 MB, on the device | 208, 181 to 451 | 267, 266 to 320 |
+| 1 MB, downloaded first | 268, 240 to 643 | 416, 383 to 449 |
+| 100 MB, on the device | 244, 215 to 427 | 320, 270 to 977 |
+| 100 MB, by range | 363, 344 to 902 | 517, 484 to 549 |
+| 100 MB, by range, 50 ms more for each request | 1,812, 1,795 to 2,104 | 1,951, 1,932 to 2,016 |
+| 100 MB, by range, with 1,000 pages on one node | 1,261, 1,211 to 4,204 | 2,300, 2,183 to 6,551 |
+
+On the device the size makes no large difference, so the time is that of the start of PDF.js and of the
+first drawing. By range the first page took 29 requests, 0.9 MB. They follow each other, so the way to
+the bucket decides. The file with all pages on one node took 1,006 requests, 33 MB. The bucket was on
+the same machine.
+
+| | Chromium 156 | Firefox 157 |
+| --- | --- | --- |
+| Memory of the browser with the first page of 1,000 | 399 MB, 339 to 487 | 586 MB, 534 to 662 |
+| After each of the 1,000 pages was drawn once | 581 MB, 565 to 739 | 1,005 MB, 901 to 1,372 |
+| Five seconds later | 576 MB, 566 to 737 | 716 MB, 649 to 794 |
+| From the end of a selection to the stored highlight, with 2,000 annotations | 22 ms, 17 to 71 | 39 ms, 32 to 69 |
+| The same with at most 24 annotations | 23 ms, 17 to 101 | 34 ms, 28 to 61 |
+
+The highlights are five in each run. The number of annotations makes no difference there, because the
+page draws a new mark before the store gives the whole list again. That takes 0.3 seconds in Chromium and
+0.4 in Firefox with 2,000 of them.
+
+Other work ran on the machine, with a load average between 8 and 23 on 48 cores. A finger was emulated.
+The pages have text and no pictures, so a file of scans needs more memory. Safari, a phone and the laptop
+are open.

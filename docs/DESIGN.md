@@ -1061,10 +1061,13 @@ these functions in a browser.
 | `core/sync.ts`, `core/session.ts` | The next request, what an answer changes, and the tokens |
 | `host/owner.ts`, `host/tab.ts` | The worker that owns the database, and the tab that asks it |
 | `host/disk.ts`, `host/sqlite.ts` | The files of an account, and SQLite |
-| `host/text.ts`, `host/pdf.ts` | The text of a PDF. `pdf.ts` is a worker of its own with PDF.js |
+| `host/text.ts`, `host/pdf.ts` | The text of a PDF. `pdf.ts` is a worker of its own with PDF.js. It also serves the reader |
+| `host/book.ts`, `host/desk.ts`, `host/ranges.ts` | A PDF that is open: the tab that asks for pages, the worker that answers, and the reads by range |
+| `host/paper.ts`, `host/glyphs.ts`, `host/shipped.ts` | Each use of PDF.js by the reader, the place of each letter, and the fonts and maps of the client |
 | `host/builds.ts` | The order in which the device met the builds of the client |
 | `host/trusted.ts` | The addresses from which a worker may start |
 | `frame/` | The page: where it is, its notices, its texts and its updates |
+| `reader/` | The [PDF reader](#the-pdf-reader) and its annotations |
 | `ui/` | The button, the dialog and the notice, in the style of shadcn/ui |
 | `sw/` | The service worker |
 
@@ -1180,8 +1183,8 @@ the line, so that a device that already holds the cell loads the library again.
 ### What a screen reads
 
 A screen asks a question of `core/read.ts` and gets a typed answer: `state`, `libraries`,
-`list`, `record`, `collections`, `tags` or `kept`. `watch` in `host/tab.ts` asks again when
-something that the answer depends on has changed.
+`list`, `record`, `annotations`, `collections`, `tags` or `kept`. `watch` in `host/tab.ts` asks
+again when something that the answer depends on has changed.
 
 - A cell comes with its base, and an editor gives this base back with the edit. The text
   of a large note that has not arrived has no base, so the compiler refuses to edit it.
@@ -1190,6 +1193,11 @@ something that the answer depends on has changed.
 - `record` of an attachment has `device`: whether the bytes are `here`, whether they are
   `pinned`, and the file that is `waiting` for the server. The cell `file` is what the
   server has.
+- `annotations` holds every annotation of one attachment, those in the trash too. `mine` says
+  whether the user made it. No answer of the server names the account of the user, so the device
+  takes the account from a record of the personal library or from an edit of its own that the
+  server has. A new device whose user has written nothing yet does not know it, and then shows
+  every annotation of a group as somebody else's.
 - `state` has the number of waiting edits, the number of `files` on their way, and the days
   that the oldest edit without an outcome has left. `soon` is true when these are 14 or fewer.
   The owner looks at this age with each heartbeat, so a screen that stays open gets the warning
@@ -1285,11 +1293,15 @@ A page of changes or a later edit can prove that a file is attached, as for ever
 bytes stay until one of these proofs is there.
 
 `file` in `host/tab.ts` opens a file. It takes either an attachment or an upload from `kept`,
-and gives a `File` or the reason why there is none: `no file`, `denied`, `missing`, `damaged`,
-`not reached` or `disk full`. For an attachment it gives the file that waits for the server
-before the attached one. Bytes that are not on the device are downloaded, compared with their
+and gives a `File` with its SHA-256, or the reason why there is none: `no file`, `denied`,
+`missing`, `damaged`, `not reached` or `disk full`. For an attachment it gives the file that waits
+for the server before the attached one. Bytes that are not on the device are downloaded, compared with their
 digest and kept. The `File` has no content type. The type in the cell comes from another
 user, and a screen has to choose from a list of its own what it shows.
+
+`link` gives a signed address for the bytes of one attachment and one SHA-256, so the
+[reader](#large-files) can ask for parts of a file. The address ends in the SHA-256. If the
+attachment has another file by then, `link` answers `replaced`.
 
 The table `file` names the bytes on the disk. They stay while an upload or a row of `file_use`
 needs them. `file_use` has one row for each attachment that was opened, and the second
@@ -1317,6 +1329,8 @@ to about 32 MiB, because PDF.js doubles its array each time that it is full. The
 `DecompressionStream` away from PDF.js, because the browser would unpack a stream as a whole and
 outside of this count. A `Map` counts as 256 bytes, because PDF.js makes one for each
 dictionary. The count leaves out all other objects that PDF.js builds from the unpacked bytes.
+The count runs while a worker reads text. A worker of the [reader](#the-pdf-reader) draws pages
+without it and bounds a page by the number of its operations.
 [GATE.md](GATE.md#1204-the-text-of-a-pdf-on-the-device) has the memory that a hostile
 page still takes.
 
@@ -1535,6 +1549,133 @@ and the dark theme, which follows the system. The dialog is the `<dialog>` of th
 keeps the focus inside and closes with Escape. The linter checks the names and roles for screen
 readers.
 
+### The PDF reader
+
+`Reader` in `client/src/reader/reader.tsx` shows the PDF of one attachment over the whole window.
+It draws the pages in the window and one page on each side. It has zoom, rotation, page labels, the
+table of contents, small pages, a search and a list of the annotations. Everything except a drawing
+works with the keyboard. The text cursor selects words. With another tool in hand, Enter puts a mark
+into the middle of the window, and the arrows move it from there.
+
+**PDF.js** runs in a worker and nowhere else. The tab gets pictures and letters, so nothing of a
+PDF reaches the document of the page as HTML. The worker runs no script of the file, reads no XFA
+form and fetches nothing that the file names. A link of the file opens only when it is an `http` or
+`https` address, in a new tab that cannot reach the client.
+
+The fonts come from the file. For one of the 14 standard fonts of PDF, or one that PDF.js treats as
+such, like Arial, the client has a font of its own. The browser draws text in any other font that the
+file leaves out with a font of the device. Such text can look different on another device, and a device
+without letters for it shows empty boxes. The reader does not say so.
+
+The worker does one task at a time. These limits keep a bad page from the rest:
+
+| Limit | What happens there |
+| --- | --- |
+| 20 seconds for one task, without the time in which bytes are on their way | The worker ends, the page says so, and "Take more time" gives it three times as long |
+| 500,000 operations on one page | The worker ends, and the page is not drawn |
+| 100,000 pages that a file claims to have | The file does not open, and the server gets no text of it |
+| 100 million pixels in one picture of a file | PDF.js leaves the picture out |
+| 16.8 million pixels for one page on the screen | The page is drawn smaller, and the part in the window at full size on top |
+
+A new worker takes the place of the old one and goes on with the other pages. For a file that is read
+by range it needs a new address first. Without a connection the pages wait for it. The limit of the
+operations also bounds the memory, which grows with their number.
+
+**The letters.** The text layer of PDF.js is [too far off](GATE.md#1103-annotations-on-pdfjs) for a
+mark. `glyphs.ts` therefore computes the place of each letter from the operator list. It puts the
+letters of a line into the order of reading, so a selection in Hebrew or Arabic is one piece. The
+search ignores case, accents, blanks and hyphens. It takes the text of a page from PDF.js. On a page
+with Hebrew or Arabic it takes these letters, because PDF.js puts a line with two directions into another
+order. A scan has no letters. It takes notes, text, areas
+and drawings, but no highlight.
+
+#### The annotations
+
+An annotation is a record under its attachment. The server stores its fields as text and does not
+read them. The client writes them like this:
+
+| Field | Value |
+| --- | --- |
+| `type` | `highlight`, `underline`, `note`, `text`, `image` or `ink` |
+| `color` | `#` and six hexadecimal digits. Anything else shows as grey |
+| `page` | The label of the page, as the user reads it |
+| `text` | The text under a highlight or an underline |
+| `comment` | The comment. For `text`, the text on the page |
+| `order` | The index of the page, the nearest letter and the distance from the top, six digits each with a bar between them. The list goes by it |
+| `position` | The place, as JSON |
+
+`position` has `v`, `file` and the place. `v` is `1`. `file` is the SHA-256 of the file on which the
+mark was made. All numbers are in the user space of the page, as the PDF defines it before the crop
+box and the rotation. The unit is 1/72 inch times `UserUnit`, and y grows upwards. So the zoom and
+the rotation change nothing in the record. Pages count from 0.
+
+| `type` | The place |
+| --- | --- |
+| `highlight`, `underline` | `parts`, one for each page in ascending order: `{"page", "boxes"}`, with one box for each line |
+| `note` | `page` and `point`, the middle of the icon |
+| `text` | `page`, `box` and `size`, the size of the letters |
+| `image` | `page` and `box` |
+| `ink` | `page`, `width` of the pen and `paths`, each `[x, y, x, y, …]` |
+
+A box is `[x, y, ux, uy, vx, vy]`: a corner, the edge along the text and the edge away from the
+underline. An underline lies on the first edge. This form also fits vertical and rotated text.
+
+```json
+{"v":1,"file":"ab…","parts":[{"page":0,"boxes":[[72,700,120.5,0,0,12]]}]}
+```
+
+`positionOf` in `reader/position.ts` checks the text before anything draws it. It takes at most
+65,536 characters, numbers up to 1,000,000 in both directions, letters of 1 to 1,000 units and a pen
+of 0.1 to 100. The client writes no smaller letters or pens than these. A position that does not fit, or that has another version, is in the list only, with a
+notice. A change of the form needs a new `v`. Older clients then keep such marks in the list. The
+client rounds to 0.001, and a drawing to 0.01. A drawing that is too long for one value loses points
+until it fits. A highlight that is too long is refused, and the user marks a shorter part.
+
+The reader offers a change of an annotation only to the one who made it. The server does not check this.
+It lets every member who may change records change the annotations of others, as
+[ADR 1005](adr/1005-accounts-and-devices.md) decides. "Delete" moves an annotation to the trash, so a change that somebody made at the same time
+stays readable. The list has the deleted ones at its end, with "Restore" and "Delete for good".
+
+The changes of one reader go out one after the other. Each builds on the one before, also when the
+screen still shows the older value. The list shows a change that the server refused beside the value of
+the server. The user decides it in the same place as every other conflict. A refused change of an
+annotation that somebody deleted for good has no row any more, so the list names it at its top. The
+device does not know to which file such an annotation belonged. Every file of the library therefore
+shows it.
+
+A comment is saved one second after the last key, and when the user leaves its field. If it cannot be
+saved, because it is too long or the disk is full, the text stays in the field and the list says why.
+The reader asks before it closes with such a text, and the browser asks before it closes the tab.
+
+#### Large files
+
+A file of up to 8 MiB is downloaded as a whole and stored, as [above](#files). A larger one opens
+from the bucket by range, in parts of 32 KiB, unless the device has it. "Keep it on this device"
+downloads the whole file and pins it. The open reader then goes on with the stored bytes.
+
+The signed address lives 300 seconds. It stays in the memory of the tab and the worker. After a `4xx`
+of the bucket the worker asks for a new one and goes on. Without an answer the reader waits, says so
+within 15 seconds, and tries again after at most 15 seconds. It says so too while the file opens. An
+answer that never ends counts as none after 60 seconds.
+
+The client cannot compare a part of a file with the SHA-256 of the whole. The bucket compared it at the
+upload and stores the file under it, and the address names it. The client accepts only an answer
+`206` with exactly the bytes that it asked for. The reader says that the bytes are not checked. A
+file that is kept is checked like every download.
+
+Without a connection only a stored file opens, and the reader says why another one does not. It tries
+that one again every 5 seconds.
+
+A file whose pages all hang on one node, far from each other, needs one request for each page before
+the first one shows. PDF.js visits all of them.
+
+#### A file that was replaced
+
+The reader keeps the version that it opened on the screen, says that there is another, and offers to
+open it. No annotation is dropped. The reader draws a mark from another version fainter, in the place
+that it had, and the list says that it may be wrong. A mark on a page that the new version does not
+have is in the list only.
+
 ### What the static server sends
 
 The NixOS module configures nginx with everything in this section. With another web server the
@@ -1578,8 +1719,8 @@ device" it stores nothing.
 
 The worker answers for `/`, for `/config.json` and for the files under `/assets/`. It answers
 for no other address, so the browser sends the requests to the API and the bucket itself. The
-stored files are about 4.7 MB, and 1.2 MB of them are the character maps of PDF.js. Without the
-maps the text of some Chinese, Japanese and Korean files would be missing offline.
+stored files are about 5.8 MB. PDF.js needs 1.2 MB of character maps, 0.8 MB of fonts and 0.3 MB of
+decoders for pictures. Without them some files would miss text or pictures offline.
 
 At each start the worker answers from the disk and asks for `/config.json` afterwards. It sets
 the policy of this answer on everything that it serves. So a new address of the API reaches the
@@ -1624,13 +1765,15 @@ session this way.
 ### What the client does not do yet
 
 - **Files.** The client reads the text of a PDF and of no other type. A pinned file is not
-  downloaded again when another device replaces it. A file is downloaded as a whole before it
-  opens. Reading by range is task 1305.
+  downloaded again when another device replaces it.
 - **A file that is being stored.** `losses` does not name a file that another tab is still storing, or
   one that its own tab has not stored after 5 seconds. The sign-out drops it, and `attach` answers
   `signing out`.
 - **The names of accounts and groups.** No answer of the server that the client reads holds
-  them. The page shows the last six digits of the id of the library.
+  them. The page shows the last six digits of the id of the library, and the reader the last six
+  of the account that made an annotation.
+- **The reader.** It opens no second file beside the first, shows no preview of a reference,
+  writes no annotation into the PDF and does not read those of other programs.
 - **The text of a change that a sign-out would lose.** The question gives the number of changes and
   files, because `losses` gives ids and `core/read.ts` has no question for a waiting edit.
 - **A login beside unsaved work.** Without "Remember this device" the login page takes the
