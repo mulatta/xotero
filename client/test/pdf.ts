@@ -50,3 +50,13 @@ export function pdf(
     trailer,
   );
 }
+
+// Batang is not in the file, so a reader needs the character map UniKS-UCS2-H.
+export function koreanPdf(text: string): Uint8Array<ArrayBuffer> {
+  const font = `<< /Type /Font /Subtype /Type0 /BaseFont /Batang /Encoding /UniKS-UCS2-H
+    /DescendantFonts [<< /Type /Font /Subtype /CIDFontType0 /BaseFont /Batang
+      /CIDSystemInfo << /Registry (Adobe) /Ordering (Korea1) /Supplement 1 >>
+      /FontDescriptor << /Type /FontDescriptor /FontName /Batang /Flags 6 >> >>] >>`;
+  const letters = Array.from(text, (letter) => letter.charCodeAt(0).toString(16)).join("");
+  return pdf([`BT /F1 12 Tf 72 720 Td <${letters}> Tj ET`], { font });
+}

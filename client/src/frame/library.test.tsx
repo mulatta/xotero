@@ -1,0 +1,242 @@
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, test } from "vitest";
+import type { LibraryId } from "../api/generated.ts";
+import type { LibraryRow, StateAnswer } from "../core/read.ts";
+import type { Client } from "../host/tab.ts";
+import { live, stateWith } from "../../test/situations.ts";
+import { Library } from "./library.tsx";
+import { noticesOf, type Situation, summaryOf } from "./notices.ts";
+import type { Frame } from "./place.ts";
+import type { Updates } from "./update.ts";
+
+const situation = (
+  state: Partial<StateAnswer>,
+  more: Partial<Omit<Situation, "state">> = {},
+): Situation => ({
+  state: stateWith(state),
+  isReplaced: false,
+  hadTimeToPersist: true,
+  update: "none",
+  ...more,
+});
+const titles = (...given: Parameters<typeof situation>) =>
+  noticesOf(situation(...given)).map(({ title }) => title);
+const only = (...given: Parameters<typeof situation>) => {
+  const [notice, ...others] = noticesOf(situation(...given));
+  expect(others).toEqual([]);
+  return notice;
+};
+const oldest = (daysLeft: number) =>
+  ({ edit: "", daysLeft, soon: daysLeft <= 14 }) as unknown as StateAnswer["oldest"];
+
+describe("a notice", () => {
+  test("is not there when all is well", () => {
+    expect(titles({})).toEqual([]);
+    expect(titles({ waiting: 3, files: 1, undecided: 2, oldest: oldest(80) })).toEqual([]);
+  });
+
+  test("says offline, and where the changes are", () => {
+    expect(only({ online: false })).toMatchObject({
+      title: "You are offline",
+      text: expect.stringContaining("saved on this device"),
+    });
+    const [offline] = noticesOf(situation({ online: false, stored: false }));
+    expect(offline).toMatchObject({
+      tone: "warning",
+      text: expect.stringContaining("Keep it open"),
+    });
+  });
+
+  test("says signed out, and what waits", () => {
+    expect(only({ session: "ended" })).toMatchObject({
+      title: "You are signed out",
+      action: "sign in",
+    });
+    expect(only({ session: "ended", waiting: 1 })?.title).toBe(
+      "You are signed out, and 1 change waits",
+    );
+    expect(only({ session: "ended", waiting: 1_200, files: 2 })).toMatchObject({
+      title: "You are signed out, and 1,200 changes and 2 files wait",
+      text: expect.stringContaining("stay on this device"),
+      action: "sign in",
+    });
+    const [ended] = noticesOf(situation({ session: "ended", files: 1, stored: false }));
+    expect(ended).toMatchObject({
+      title: "You are signed out, and 1 file waits",
+      text: expect.stringContaining("lost"),
+    });
+  });
+
+  test("offers the login also when the browser calls itself offline", () => {
+    const [ended] = noticesOf(situation({ session: "ended", online: false }));
+    expect(ended).toMatchObject({ title: "You are signed out", action: "sign in" });
+  });
+
+  test("says that nothing is stored", () => {
+    expect(only({ stored: false, persistent: false })).toMatchObject({
+      title: "This device is not remembered",
+      canHide: true,
+    });
+  });
+
+  test("says that the client is too old, and leads to the update", () => {
+    const title = "This version is too old for the server";
+    expect(only({ tooOld: true })).toMatchObject({ title, action: "look" });
+    expect(only({ tooOld: true }, { update: "ready" })).toMatchObject({ title, action: "update" });
+    const [guest] = noticesOf(situation({ tooOld: true, stored: false }));
+    expect(guest).toMatchObject({ title, action: "reload", text: expect.stringContaining("lost") });
+  });
+
+  test("says that another tab took over, and nothing else about versions", () => {
+    expect(only({ tooOld: true }, { isReplaced: true, update: "ready" })).toMatchObject({
+      title: "A newer version runs in another tab",
+      tone: "danger",
+      action: "reload",
+    });
+  });
+
+  test("offers an update", () => {
+    expect(only({}, { update: "ready" })).toMatchObject({
+      title: "An update is ready",
+      action: "update",
+    });
+    expect(titles({}, { update: "looking" })).toEqual([]);
+  });
+
+  test("says what an update waits for", () => {
+    const waits = only({}, { update: "taking" });
+    expect(waits).toMatchObject({ title: "Updating" });
+    expect(waits).not.toHaveProperty("action");
+    expect(titles({ tooOld: true }, { update: "taking" })).toEqual(["Updating"]);
+  });
+
+  test("says that the disk is full", () => {
+    expect(only({ diskFull: true })).toMatchObject({ title: "The disk is full", tone: "danger" });
+  });
+
+  test("says that the browser may delete the copy, once it had time to agree", () => {
+    const title = "The browser may delete the copy on this device";
+    expect(titles({ persistent: false })).toEqual([title]);
+    expect(titles({ persistent: false }, { hadTimeToPersist: false })).toEqual([]);
+  });
+
+  test("says when the oldest change expires", () => {
+    expect(only({ oldest: oldest(14) })?.title).toBe("Your oldest change expires in 14 days");
+    expect(only({ oldest: oldest(1) })?.title).toBe("Your oldest change expires in 1 day");
+    expect(only({ oldest: oldest(0) })?.title).toBe("Your oldest change expires today");
+    expect(titles({ oldest: oldest(15) })).toEqual([]);
+  });
+
+  test("says that the clock is wrong", () => {
+    expect(titles({ clockWrong: true })).toEqual(["The clock of this device is wrong"]);
+  });
+
+  test("comes with the worst first", () => {
+    const all = { tooOld: true, diskFull: true, session: "ended", online: false } as const;
+    expect(noticesOf(situation(all)).map(({ tone }) => tone)).toEqual([
+      "danger",
+      "danger",
+      "warning",
+      "plain",
+    ]);
+  });
+});
+
+describe("the state of the sync", () => {
+  const said = (state: Partial<StateAnswer>, isLoading = false) =>
+    summaryOf(situation(state), isLoading).text;
+
+  test("is one line", () => {
+    expect(said({})).toBe("Nothing waits for the server");
+    expect(said({ waiting: 2, files: 1 })).toBe("2 changes and 1 file wait for the server");
+    expect(said({}, true)).toBe("Loading");
+    expect(said({ online: false })).toBe("Offline");
+    expect(said({ online: false, waiting: 1 })).toBe("Offline. 1 change waits for the server");
+    expect(said({ session: "ended", online: false })).toBe("Signed out");
+    expect(said({ diskFull: true })).toBe("Stopped, the disk is full");
+    expect(said({ tooOld: true, diskFull: true })).toBe("Stopped until the update");
+    const replaced = situation({ waiting: 1 }, { isReplaced: true });
+    expect(summaryOf(replaced, false).text).toBe(
+      "Stopped in this tab. 1 change waits for the server",
+    );
+  });
+});
+
+const row = (more: Partial<LibraryRow>) =>
+  ({
+    library: "8d4b6f0a-2c1e-4a39-b7f5-1e3c5a7d9b02" as LibraryId,
+    kind: "personal",
+    state: "open",
+    write: true,
+    shown: true,
+    loading: null,
+    ...more,
+  }) as LibraryRow;
+
+function shown(state: Partial<StateAnswer>, rows: readonly LibraryRow[], update = "none"): string {
+  const place = {
+    at: "open",
+    client: { ended: () => null } as unknown as Client,
+    state: live(stateWith(state)),
+    libraries: live(rows),
+  } as const;
+  const updates = { stage: live(update) } as unknown as Updates;
+  return renderToStaticMarkup(
+    <Library place={place} frame={{} as unknown as Frame} updates={updates} />,
+  );
+}
+const buttons = (html: string) =>
+  [...html.matchAll(/<button([^>]*)>(.*?)<\/button>/g)].map(([, attributes = "", inner = ""]) => {
+    const label = /aria-label="([^"]*)"/.exec(attributes)?.[1];
+    return (
+      label ??
+      inner
+        .replaceAll(/<[^>]*>/g, " ")
+        .trim()
+        .replaceAll(/ +/g, " ")
+    );
+  });
+
+describe("the libraries at the side", () => {
+  const group = "8d4b6f0a-2c1e-4a39-b7f5-1e3c5a7d9c11" as LibraryId;
+
+  test("name each library and what is special about it", () => {
+    const html = shown({}, [
+      row({ shown: false, loading: { cursor: 25, goal: 100 } }),
+      row({ library: group, kind: "group", write: false }),
+      row({ library: group, kind: "group", state: "halted" }),
+      row({ library: group, kind: "group", state: "hidden" }),
+      row({ library: group, kind: "group", state: "lost" }),
+    ]);
+    expect(buttons(html)).toEqual([
+      "My library Loading, 25%",
+      "Group 7d9c11 Read only",
+      "Group 7d9c11 Stopped",
+      "Switch account",
+      "Sign out",
+    ]);
+  });
+
+  test("say how much waits for a decision", () => {
+    expect(buttons(shown({ undecided: 3 }, [row({})]))).toContain("Changes to decide 3");
+    expect(buttons(shown({}, [row({})])).join()).not.toContain("decide");
+  });
+
+  test("offer no other account to a tab without a copy", () => {
+    expect(buttons(shown({ stored: false }, [row({})]))).not.toContain("Switch account");
+  });
+});
+
+test("the content says what became of the library", () => {
+  expect(shown({}, [row({})])).toContain("Your items will appear here");
+  expect(shown({}, [row({ shown: false })])).toContain("when the library is loaded");
+  expect(shown({}, [row({ state: "halted" })])).toContain("Ask the operator of the server");
+});
+
+test("a notice is on the page with the button that helps", () => {
+  const html = shown({ session: "ended", waiting: 2 }, [row({})], "ready");
+  expect(html).toContain("You are signed out, and 2 changes wait");
+  expect(buttons(html)).toEqual(
+    expect.arrayContaining(["Sign in", "Update now", "Hide: An update is ready"]),
+  );
+});

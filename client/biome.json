@@ -10,6 +10,9 @@
   "linter": {
     "rules": {
       "preset": "none",
+      "a11y": {
+        "recommended": true
+      },
       "complexity": {
         "noBannedTypes": "error"
       },

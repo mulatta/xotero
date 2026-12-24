@@ -1,7 +1,7 @@
 /// <reference types="vite/client" />
 import { expect, test } from "vitest";
 
-const sources = import.meta.glob<string>(["./**/*.ts", "!./**/*.test.ts"], {
+const sources = import.meta.glob<string>(["./**/*.{ts,tsx}", "!./**/*.test.{ts,tsx}"], {
   query: "?raw",
   import: "default",
   eager: true,
@@ -27,6 +27,8 @@ const allowed: Record<string, readonly string[]> = {
   "host/sqlite": [],
   "host/copies": [],
   "host/parting": [],
+  "host/builds": [],
+  "host/trusted": [],
   "host/disk": [
     "core/ids",
     "host/copies",
@@ -52,13 +54,24 @@ const allowed: Record<string, readonly string[]> = {
     "host/disk",
     "host/parting",
     "host/text",
+    "host/trusted",
   ],
   "host/text": ["api/generated"],
   "host/pdf": ["pdfjs-dist"],
-  "host/tab": ["core/ids", "core/time"],
+  "host/tab": ["core/ids", "core/time", "host/builds"],
   "host/accounts": ["api/call", "host/copies", "host/tab"],
+  "sw/sw": [],
+  "sw/words": [],
 };
-const screens = ["api/generated", "host/accounts", "host/tab"];
+const screens = [
+  "api/generated",
+  "host/accounts",
+  "host/tab",
+  "host/trusted",
+  "react",
+  "react-dom",
+];
+const isScreen = (module: string) => /^(frame|ui)\//.test(module);
 
 interface Import {
   readonly from: string;
@@ -75,7 +88,7 @@ function importsOf(module: string, source: string): Import[] {
         .join("/");
     }
     const path = [...folder];
-    for (const part of from.replace(/\.ts$/, "").split("/")) {
+    for (const part of from.replace(/\.tsx?$/, "").split("/")) {
       if (part === "..") {
         path.pop();
       } else if (part !== ".") {
@@ -95,8 +108,10 @@ function importsOf(module: string, source: string): Import[] {
   ];
 }
 
-const layer = (module: string) => (module.includes("/") ? module.split("/")[0] : "screen");
+const layer = (module: string) =>
+  module.includes("/") && !isScreen(module) ? module.split("/")[0] : "screen";
 const below: Record<string, readonly string[]> = {
+  sw: ["sw"],
   api: ["api"],
   core: ["api", "core"],
   host: ["api", "core", "host"],
@@ -106,16 +121,17 @@ function wrong(module: string, source: string): string[] {
   return importsOf(module, source)
     .filter(({ from, code }) => {
       if (code) {
-        return !(allowed[module] ?? screens).includes(from);
+        const rows = allowed[module] ?? screens;
+        return !(rows.includes(from) || (layer(module) === "screen" && isScreen(from)));
       }
-      const types = below[layer(module) ?? ""] ?? ["api", "core", "host"];
+      const types = below[layer(module) ?? ""] ?? ["api", "core", "host", "screen", "sw"];
       return !from.startsWith("@") && !types.includes(layer(from) ?? "");
     })
     .map(({ from, code }) => `${module} imports ${code ? "code" : "a type"} of ${from}`);
 }
 
 const modules = Object.entries(sources).map(
-  ([path, source]) => [path.slice(2, -3), source] as const,
+  ([path, source]) => [path.slice(2).replace(/\.tsx?$/, ""), source] as const,
 );
 
 test.each(modules)("%s imports what its row allows", (module, source) => {
@@ -140,6 +156,10 @@ test("a wrong import is found", () => {
   ].map((source) => wrong("core/log", source).length);
   expect(found).toEqual([1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 0, 0]);
   expect(wrong("main", 'import { add } from "./core/log.ts";')).toHaveLength(1);
+  expect(wrong("frame/place", 'import { add } from "../core/log.ts";')).toHaveLength(1);
+  expect(wrong("frame/place", 'import { Button } from "../ui/button.tsx";')).toHaveLength(0);
+  expect(wrong("host/tab", 'import { texts } from "../frame/texts.ts";')).toHaveLength(1);
+  expect(wrong("sw/sw", 'import type { Client } from "../host/tab.ts";')).toHaveLength(1);
   expect(wrong("api/call", 'import type { Db } from "../core/db.ts";')).toHaveLength(1);
 });
 

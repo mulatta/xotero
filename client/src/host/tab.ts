@@ -4,6 +4,7 @@ import type { Life } from "../core/db.ts";
 import type { Answer, LibraryRow, Question, StateAnswer } from "../core/read.ts";
 import type { Going, Losses } from "../core/session.ts";
 import { type DeviceMs, mint, type Skew, serverTime } from "../core/time.ts";
+import { firstMet } from "./builds.ts";
 import type { AccountDir } from "./disk.ts";
 import type {
   Around,
@@ -41,6 +42,7 @@ export interface Client {
   dismiss(kept: Losses): Promise<void>;
   losses(): Promise<Parting>;
   signOut(accepted: Parting): Promise<"done" | Parting>;
+  ended(): Refused | null;
   close(): void;
 }
 
@@ -105,7 +107,10 @@ export async function open(
   origin: string,
 ): Promise<Client> {
   const tab = crypto.randomUUID();
-  const page = { name: import.meta.url, began: performance.timeOrigin };
+  const stores = "account" in who || who.tokens.remember;
+  const name = import.meta.url;
+  const now = performance.timeOrigin;
+  const page = { name, began: stores ? firstMet(name, now) : now };
   const worker = new Worker(new URL("./owner.ts", import.meta.url), { type: "module" });
   const order = (given: Order) => worker.postMessage(given);
   const ready = Promise.withResolvers<Extract<Word, { is: "ready" }>>();
@@ -492,6 +497,7 @@ export async function open(
         throw failure;
       });
     },
+    ended: () => over?.why ?? null,
     close: () => close(),
   };
 }

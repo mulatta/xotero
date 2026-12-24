@@ -5,6 +5,7 @@
     "module": "esnext",
     "moduleResolution": "bundler",
     "moduleDetection": "force",
+    "jsx": "react-jsx",
     "types": [],
     "noEmit": true,
     "allowImportingTsExtensions": true,
@@ -23,5 +24,6 @@
     "allowUnreachableCode": false,
     "allowUnusedLabels": false
   },
-  "include": ["src", "test"]
+  "include": ["src", "test"],
+  "exclude": ["src/sw/sw.ts"]
 }

@@ -283,10 +283,16 @@ interface Page {
   phone: boolean;
 }
 
+export const site = new Map<string, string>();
+
 function at<T>(page: Page, work: () => T): T {
   vi.stubGlobal("document", page.document);
   vi.stubGlobal("window", page.window);
   vi.stubGlobal("matchMedia", () => ({ matches: page.phone }));
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => site.get(key) ?? null,
+    setItem: (key: string, value: string) => site.set(key, value),
+  });
   vi.stubGlobal("navigator", { locks: navigator.locks, onLine: page.online, storage });
   return work();
 }
@@ -388,6 +394,7 @@ export function reset(): void {
     now: 1_000_000,
   });
   accounts.clear();
+  site.clear();
   inMemory = 0;
   Object.assign(disk, {
     full: false,

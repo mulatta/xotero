@@ -77,6 +77,7 @@ import {
 } from "./disk.ts";
 import { lockOf, nothing, type Others, type Parting, parting } from "./parting.ts";
 import { textOf } from "./text.ts";
+import "./trusted.ts";
 
 export interface Page {
   readonly name: string;

@@ -5,17 +5,21 @@
   "license": "MIT",
   "type": "module",
   "scripts": {
-    "build": "tsc && tsc -p src/core && vite build",
+    "build": "tsc && tsc -p src/core && tsc -p src/sw && vite build",
     "lint": "biome lint --error-on-warnings",
     "test": "vitest run"
   },
   "dependencies": {
     "@noble/hashes": "2.5.1",
     "@sqlite.org/sqlite-wasm": "3.55.0-build1",
-    "pdfjs-dist": "6.5.438"
+    "pdfjs-dist": "6.5.438",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
   },
   "devDependencies": {
     "@types/node": "24.19.5",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
     "typescript": "7.1.2",
     "vite": "7.3.8",
     "vitest": "5.1.2"

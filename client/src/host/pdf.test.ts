@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { line, pdf, pdfOf, stream } from "../../test/pdf.ts";
+import { koreanPdf, line, pdf, pdfOf, stream } from "../../test/pdf.ts";
 import { textsOf } from "./pdf.ts";
 
 afterEach(() => {
@@ -38,13 +38,7 @@ test("Korean text without a font in the file is read with a map of the client", 
     return new Response(await readFile(`node_modules/pdfjs-dist/cmaps/${name}`));
   });
   vi.stubGlobal("fetch", fetched);
-  const font = `<< /Type /Font /Subtype /Type0 /BaseFont /Batang /Encoding /UniKS-UCS2-H
-    /DescendantFonts [<< /Type /Font /Subtype /CIDFontType0 /BaseFont /Batang
-      /CIDSystemInfo << /Registry (Adobe) /Ordering (Korea1) /Supplement 1 >>
-      /FontDescriptor << /Type /FontDescriptor /FontName /Batang /Flags 6 >> >>] >>`;
-  const letters = Array.from("하천", (letter) => letter.charCodeAt(0).toString(16)).join("");
-  const page = `BT /F1 12 Tf 72 720 Td <${letters}> Tj ET`;
-  expect(await read(pdf([page], { font }))).toBe("하천\n");
+  expect(await read(koreanPdf("하천"))).toBe("하천\n");
   expect(fetched).toHaveBeenCalled();
 });
 

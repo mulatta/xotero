@@ -22,12 +22,14 @@ buildNpmPackage {
     fileset = lib.fileset.unions [
       (root + "/.npmrc")
       (root + "/biome.json")
+      (root + "/headers.json")
       (root + "/index.html")
       (root + "/package.json")
       (root + "/package-lock.json")
       (root + "/src")
       (root + "/test")
       (root + "/tsconfig.json")
+      (root + "/vite.config.ts")
     ];
   };
 
@@ -59,6 +61,8 @@ buildNpmPackage {
     cp -r dist "$out"
     runHook postInstall
   '';
+
+  passthru.headers = lib.importJSON (root + "/headers.json");
 
   meta = {
     description = "Client of the xotero reference manager";

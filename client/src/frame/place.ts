@@ -1,0 +1,215 @@
+import type { LibraryRow, StateAnswer } from "../core/read.ts";
+import { type Accounts, accounts, fromLogin, toLogin } from "../host/accounts.ts";
+import type { AccountDir } from "../host/disk.ts";
+import { type Client, type Live, open } from "../host/tab.ts";
+import { type Settings, settings } from "./settings.ts";
+import type { Work } from "./texts.ts";
+
+export type News =
+  | { readonly is: "refused" | "not reached" | "signed out" | "signed out of the tab" }
+  | { readonly is: "deleted"; readonly lost: Work };
+
+export type Place =
+  | { readonly at: "starting" }
+  | { readonly at: "not set up"; readonly why: "missing" | "not reached" }
+  | { readonly at: "sign in"; readonly news: News | null; readonly canStore: boolean }
+  | { readonly at: "choose"; readonly news: News | null; readonly here: readonly AccountDir[] }
+  | { readonly at: "shut"; readonly isReplaced: boolean; readonly reason: string }
+  | {
+      readonly at: "open";
+      readonly client: Client;
+      readonly state: Live<StateAnswer>;
+      readonly libraries: Live<readonly LibraryRow[]>;
+    };
+
+const noLoss: Work = { changes: 0, files: 0 };
+const SOON = 50;
+const PATIENCE = 10_000;
+
+export async function canStore(): Promise<boolean> {
+  try {
+    await navigator.storage.getDirectory();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// The state of the history belongs to one tab and outlives a reload, so an update opens the same account.
+interface Kept {
+  readonly account?: AccountDir;
+  readonly isChoosing?: true;
+}
+const kept = (): Kept => Object(history.state);
+const keep = (next: Kept) => history.replaceState(next, "");
+
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// A device with nothing but a server of its own calls itself offline, so navigator.onLine does not tell.
+async function answers(api: string): Promise<boolean> {
+  const signal = AbortSignal.timeout(PATIENCE);
+  try {
+    await fetch(new URL("/health/live", api), { mode: "no-cors", cache: "no-store", signal });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function found(api: string, tries = 5): Promise<Accounts> {
+  try {
+    return await accounts(api);
+  } catch (failure) {
+    if (tries === 0) {
+      throw failure;
+    }
+    await pause(SOON);
+    return found(api, tries - 1);
+  }
+}
+
+type Who = Parameters<typeof open>[0];
+
+export interface Frame {
+  readonly place: Live<Place>;
+  begin(): Promise<void>;
+  signIn(): Promise<boolean>;
+  open(account: AccountDir): Promise<void>;
+  leaveAccount(): void;
+}
+
+export function frame(): Frame {
+  let place: Place = { at: "starting" };
+  let known: Settings | null = null;
+  const changed = new Set<() => void>();
+  const go = (next: Place) => {
+    place = next;
+    for (const each of changed) {
+      each();
+    }
+  };
+  const api = () => known?.api ?? "";
+  const shut = (failure: unknown, isReplaced = false) =>
+    go({ at: "shut", isReplaced, reason: String(failure) });
+  const orShut = (work: Promise<void>): Promise<void> => work.catch((failure) => shut(failure));
+
+  const rest = async (news: News | null, known?: Accounts): Promise<void> => {
+    const { here, deleted } = known ?? (await found(api()));
+    const said = news ?? (deleted ? { is: "deleted", lost: noLoss } : null);
+    go(
+      here.length > 0
+        ? { at: "choose", news: said, here }
+        : { at: "sign in", news: said, canStore: await canStore() },
+    );
+  };
+
+  const heed = (state: Live<StateAnswer>) => {
+    const answer = state.get();
+    const isOver = answer?.session === "none" || answer?.session === "deleted";
+    if (!isOver || place.at !== "open" || place.state !== state) {
+      return;
+    }
+    keep({});
+    const { waiting, undecided, files, session, stored } = answer;
+    go({ at: "starting" });
+    void orShut(
+      rest(
+        session === "deleted"
+          ? { is: "deleted", lost: { changes: waiting + undecided, files } }
+          : { is: stored ? "signed out" : "signed out of the tab" },
+      ),
+    );
+  };
+
+  const enter = async (who: Who): Promise<void> => {
+    go({ at: "starting" });
+    let client: Client;
+    try {
+      client = await open(who, api());
+    } catch (failure) {
+      const { why } = Object(failure);
+      if (why === "signing out" || why === "deleted by order") {
+        keep({});
+        await rest(why === "signing out" ? null : { is: "deleted", lost: noLoss });
+      } else {
+        shut(failure, why === "another build");
+      }
+      return;
+    }
+    const state = client.watch({ ask: "state" });
+    const libraries = client.watch({ ask: "libraries" });
+    const keepAccount = () => {
+      const home = libraries.get()?.find(({ kind }) => kind === "personal");
+      if (home !== undefined && state.get()?.stored) {
+        keep({ account: home.library as string as AccountDir });
+      }
+    };
+    libraries.subscribe(keepAccount);
+    state.subscribe(() => heed(state));
+    while (state.get() === undefined) {
+      const why = client.ended();
+      if (why !== null) {
+        client.close();
+        shut(why, why === "another build");
+        return;
+      }
+      await pause(SOON);
+    }
+    keepAccount();
+    go({ at: "open", client, state, libraries });
+    heed(state);
+  };
+
+  const begin = async (): Promise<void> => {
+    go({ at: "starting" });
+    const given = await settings();
+    if (typeof given === "string") {
+      go({ at: "not set up", why: given });
+      return;
+    }
+    known = given;
+    const login = await fromLogin(api());
+    if (login !== null && login.tokens !== null) {
+      const { tokens } = login;
+      await enter({ tokens: { ...tokens, remember: tokens.remember && (await canStore()) } });
+      return;
+    }
+    const all = await found(api());
+    const { account, isChoosing } = kept();
+    const next = all.here.find((one) => all.here.length === 1 || one === account);
+    if (next === undefined || login !== null || all.deleted || isChoosing) {
+      await rest(login === null ? null : { is: login.why }, all);
+      return;
+    }
+    await enter({ account: next });
+  };
+
+  return {
+    place: {
+      get: () => place,
+      subscribe: (each) => {
+        changed.add(each);
+        return () => changed.delete(each);
+      },
+    },
+    begin: () => orShut(begin()),
+    signIn: async () => {
+      const isReached = await answers(api());
+      if (isReached) {
+        await toLogin(api());
+      } else if (place.at !== "open") {
+        await orShut(rest({ is: "not reached" }));
+      }
+      return isReached;
+    },
+    open: (account) => {
+      keep({ account });
+      return orShut(enter({ account }));
+    },
+    // The browser asks the user first when a save has no answer yet.
+    leaveAccount: () => {
+      keep({ isChoosing: true });
+      location.reload();
+    },
+  };
+}
