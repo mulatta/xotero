@@ -254,7 +254,7 @@ def start_xotero():
     machine.wait_for_open_port(8189)
 
 
-machine.wait_for_unit("postgresql.service")
+machine.wait_for_unit("postgresql.target")
 machine.wait_for_unit("rustfs.service")
 machine.succeed("aws s3 mb s3://zotero")
 machine.succeed(
