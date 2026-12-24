@@ -491,6 +491,12 @@ The cost is that a translation can drift from the model. The table catches a
 trace that has no test. It does not catch a test that no longer follows its
 trace.
 
+[Task 1405](TASK.md#phase-4-alpha-candidate) adds a replayer for sampled traces of the ticket
+model beside these tests. A prototype showed that the first and the third reason do not
+stand in its way: the ticket model takes the limits of the server as constants, and the
+replayer reads files that another derivation sampled. The second reason needs a guard in the
+step of the test. The traces by hand stay, because samples do not reach their scenarios.
+
 A restore in a trace is done by the test in SQL. `Play::save` copies `cells`,
 `outcomes` and `head` and `time_ms` of the library rows aside.
 `Play::restore` puts them back and writes a new epoch to `instance`. That is

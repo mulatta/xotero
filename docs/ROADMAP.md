@@ -216,6 +216,11 @@ is tested to say so when offline.
   machine, with made-up data, so that a person can try the client in a browser. The demo
   of the first generation went with its client. The new one comes when the screens of
   phase 3 are stable.
+- A replayer of our own reads sampled traces of the [ticket model](../spec/tickets.qnt) as ITF
+  files and plays them against the server, beside the traces that are translated by hand.
+  A prototype did this with 50 traces and caught five of five planted faults. The sync model
+  and the upload model follow only after a new decision, when the ticket model has run in
+  the checks for a while.
 
 Exit: the [alpha review](#alpha).
 
@@ -445,5 +450,7 @@ Decisions below that are not listed as replaced stay in force for both generatio
 | Map `(issuer, subject)` to local users | Accepted | An email address is not a stable identity |
 | Provider credentials stay in the agent's runtime | Accepted | No extraction of credentials |
 | Upstream RustFS flake for tests | Accepted | Shares the nixpkgs input |
+| Replay sampled traces of the models with a replayer of our own, beside the hand translation | Accepted for the ticket model | [TESTING.md](TESTING.md#the-sync-model-against-the-server). The traces by hand stay, because samples do not reach their scenarios |
+| `quint-connect` for the replay | Rejected | It replays neither a given ITF file nor a named `run`, and adds 63 packages |
 | gRPC, and WebAssembly in the server | Rejected | ADR 1001 |
 | Zotero.org's internal infrastructure | Rejected | Not needed |

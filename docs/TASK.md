@@ -93,6 +93,7 @@ starts before 1109, except 1111, 1116 and 1120.
 | 1402 | Alpha review | 1401 | Every alpha criterion has evidence on the candidate, and every [condition of the acceptance](ROADMAP.md#conditions-of-the-acceptance) that is due before alpha is closed |
 | 1403 | Compare S3 clients, SQLx 0.9 | 1110 | Decided from measurements |
 | 1404 | Demo of server and client on one machine | All of phase 3 | One command starts everything with made-up data, a person signs in with the account that it prints, and a check runs the same command |
+| 1405 | Replay sampled traces of the ticket model against the server | All of phase 1 | The integration check plays traces that another derivation sampled from `spec/tickets.qnt` with the limits of the server, compares the answers and the stored outcomes after each step, and fails for each fault in a list of planted ones |
 
 1403 is done. [GATE.md](GATE.md#1403-the-s3-client-and-sqlx-09) has the measurements and both decisions.
 
