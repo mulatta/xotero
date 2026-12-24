@@ -24,8 +24,9 @@ import { makeBucket, openBucket } from "./bucket.ts";
 import { across, check, type End, type Fault, isExpected } from "./check.ts";
 import { addressOf, bundle as bundleOf, childrenOf, killTree, patient, Service } from "./place.ts";
 import type { Saved } from "../src/host/tab.ts";
+import { FIRST_PAUSE, IN_A_ROW, LONGEST_PAUSE } from "../src/core/sync.ts";
 import type { Trial } from "./page.ts";
-import { type Chance, chances, openFiles, openProxy, type Proxy } from "./proxy.ts";
+import { type Chance, chances, ILL_APPLIES, openFiles, openProxy, type Proxy } from "./proxy.ts";
 
 export interface Tab {
   goto(url: string): Promise<unknown>;
@@ -58,6 +59,11 @@ const browser = given.browser === "firefox" ? "firefox" : "chromium";
 const seconds = Number(given.seconds);
 const quietSeconds = 150;
 const fileSeconds = 300;
+const pausesOfACount = Array.from({ length: IN_A_ROW - 1 }, (_, wait) =>
+  Math.min(LONGEST_PAUSE, FIRST_PAUSE * 2 ** wait),
+).reduce((sum, pause) => sum + pause);
+const asideMargin = 60_000;
+const asideWithin = (2 + ILL_APPLIES) * pausesOfACount + asideMargin;
 const variants: Record<string, string | null> = {
   none: null,
   "forgets outcomes": "a command is decided once",
@@ -586,8 +592,14 @@ async function trial(
     note(what);
     count(what);
     const tab = tabs[shown] as Tab;
-    const ends = Date.now() + quietSeconds * 1000;
+    const began = Date.now();
+    let posted: number | null = null;
+    proxy.ill(name, 30_000);
     while ((await use(tab, "aside")) === 0) {
+      if (posted === null && (proxy.counts["500 to commands from an ill server"] ?? 0) > 0) {
+        posted = Date.now();
+      }
+      const ends = posted === null ? began + quietSeconds * 1000 : posted + asideWithin;
       if (Date.now() > ends) {
         found.push({ rule: "the trial did its work", about: "no edit was put aside" });
         break;
@@ -595,6 +607,8 @@ async function trial(
       proxy.ill(name, 30_000);
       await sleep(500);
     }
+    counts["milliseconds until the first post to the ill server"] = (posted ?? Date.now()) - began;
+    counts["milliseconds until an edit went aside"] = Date.now() - (posted ?? began);
     proxy.ill(name, 0);
   }
 

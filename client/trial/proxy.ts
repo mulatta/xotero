@@ -35,6 +35,7 @@ const kinds = {
 };
 type Kind = keyof typeof kinds;
 const cutPages = 0.5;
+export const ILL_APPLIES = 2;
 
 const readable = {
   "Access-Control-Allow-Origin": "*",
@@ -96,6 +97,7 @@ export async function openProxy(options: Options): Promise<Proxy> {
   const counts: Record<string, number> = {};
   const offline = new Map<string, number>();
   const ill = new Map<string, number>();
+  const illApplied = new Map<string, number>();
   const slow = new Map<string, number>();
   const old = new Set<string>();
   const held = new Set<string>();
@@ -199,14 +201,23 @@ export async function openProxy(options: Options): Promise<Proxy> {
       const typed = { ...readable, "Content-Type": "application/json" };
       return { status: 426, headers: typed, body: '{"code":"client_too_old","lowest":2}' };
     }
+    const isBatch = method === "POST" && /\/commands$/.test(url);
     if (method === "POST" && isIll) {
       count("500 from an ill server");
-      if (chance() < 0.5) {
+      if (isBatch) {
+        count("500 to commands from an ill server");
+      }
+      const applied = illApplied.get(device) ?? 0;
+      const isAlone = isBatch && (JSON.parse(String(body)) as CommandBatch).commands.length === 1;
+      if ((!isBatch || (isAlone && applied < ILL_APPLIES)) && chance() < 0.5) {
+        if (isBatch) {
+          count("an ill server applied a command");
+          illApplied.set(device, applied + 1);
+        }
         await pass();
       }
       return { status: 500, headers: readable, body: "" };
     }
-    const isBatch = method === "POST" && /\/commands$/.test(url);
     if (isBatch && held.has(device)) {
       count("commands held back");
       return { status: 503, headers: { ...readable, "Retry-After": "1" }, body: "" };

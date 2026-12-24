@@ -92,7 +92,9 @@ export interface Learnt {
 type Refused = Extract<ReplyTo<Asked>, { kind: "refused" }>;
 
 const LISTS_EVERY = 30_000;
-const LONGEST_PAUSE = 60_000;
+export const FIRST_PAUSE = 2000;
+export const LONGEST_PAUSE = 60_000;
+export const IN_A_ROW = 3;
 const LONGEST_WAIT = 3_600_000;
 const PAGES_AT_ONCE = 8;
 const DATE_STEP = 1000;
@@ -300,7 +302,7 @@ function missed(
   { steady, chance }: Moment,
   { atLeast = 0, signal = null }: { atLeast?: number; signal?: Signal | null } = {},
 ): Learnt {
-  const longest = Math.min(LONGEST_PAUSE, 2000 * 2 ** memory.misses);
+  const longest = Math.min(LONGEST_PAUSE, FIRST_PAUSE * 2 ** memory.misses);
   const pause = Math.max(atLeast, (longest * (1 + chance)) / 2);
   const until = (steady + pause) as SteadyMs;
   return { memory: { ...memory, misses: memory.misses + 1, until }, signal };
@@ -359,10 +361,12 @@ function failed(
   const { commands } = request.body;
   const aside = lane.of === "aside";
   const first = commands[0]?.id;
-  const before = sending.first === first ? sending.fails : 0;
-  if (cause === "500" && !aside && before < 2) {
+  const counted = sending.first === first;
+  const before = counted ? sending.fails : 0;
+  if (cause === "500" && !aside && before < IN_A_ROW - 1) {
     const fails = before === 0 ? 1 : 2;
-    return missed({ ...memory, sending: { ...sending, fails, first } }, now);
+    const misses = counted ? memory.misses : 0;
+    return missed({ ...memory, misses, sending: { ...sending, fails, first } }, now);
   }
   const last = lastOf(tx, commands);
   if (!aside && sending.mode === "together") {

@@ -28,8 +28,11 @@ import { keepSession, type Session } from "./session.ts";
 import {
   type Call,
   type Exchange,
+  FIRST_PAUSE,
   fresh,
+  IN_A_ROW,
   type Lane,
+  LONGEST_PAUSE,
   lanes,
   learn,
   type Memory,
@@ -297,6 +300,61 @@ describe("a request that failed", () => {
     }
     expect(states).toEqual(["waiting", "waiting", "waiting", "waiting", "waiting", "aside"]);
     expect(memory.sending).toEqual(together);
+  });
+
+  test("a 500 to another first command starts the count and the wait again", () => {
+    const { db, home } = open();
+    const proved = waitingEdit(db, home, 1);
+    waitingEdit(db, home, 2);
+    const longest = at(0, 1);
+    const waits = (memory: Memory) => waitOf(asked(db, lane("commands", home), memory));
+    const once = heard(db, commands(home, [1, 2], refused(500)), fresh, longest).memory;
+    const twice = heard(db, commands(home, [1, 2], refused(500)), once, longest).memory;
+    expect([once, twice].map(waits)).toEqual([FIRST_PAUSE, 2 * FIRST_PAUSE]);
+    db.change((tx) => step(tx, proved, "applied"));
+    const anew = heard(db, commands(home, [2], refused(500)), twice, longest).memory;
+    expect(anew.sending).toEqual({ mode: "together", fails: 1, first: commandId(2) });
+    expect(waits(anew)).toBe(FIRST_PAUSE);
+    const again = heard(db, commands(home, [2], refused(500)), anew, longest).memory;
+    expect(again.sending).toEqual({ mode: "together", fails: 2, first: commandId(2) });
+    expect(waits(again)).toBe(2 * FIRST_PAUSE);
+    expect(stateOf(db, 2).state).toBe("waiting");
+  });
+
+  test.each<[string, Partial<Memory>]>([
+    ["another command was counted", { sending: { ...together, fails: 2, first: commandId(7) } }],
+    ["requests got no answer", {}],
+  ])("a command that gets 500 each time goes aside within two counts after %s", (_, worn) => {
+    const { db, home } = open();
+    waitingEdit(db, home, 1);
+    let memory: Memory = { ...fresh, misses: 9, ...worn };
+    let clock = 0;
+    for (let steps = 0; steps < 8 * IN_A_ROW && stateOf(db, 1).state === "waiting"; steps++) {
+      const asks = asked(db, lane("commands", home), memory, at(clock));
+      if ("call" in asks) {
+        expect(asks.call).toMatchObject({ request: { body: { commands: [command(1)] } } });
+        memory = heard(db, commands(home, [1], refused(500)), memory, at(clock, 1)).memory;
+      } else {
+        clock += asks.wait ?? 0;
+      }
+    }
+    const count = Array.from({ length: IN_A_ROW - 1 }, (_, wait) =>
+      Math.min(LONGEST_PAUSE, FIRST_PAUSE * 2 ** wait),
+    ).reduce((sum, pause) => sum + pause);
+    expect(stateOf(db, 1)).toMatchObject({ state: "aside", cause: "500" });
+    expect(clock).toBe(2 * count);
+  });
+
+  test("the wait goes on doubling while 500 and 503 take turns for one first command", () => {
+    const { db, home } = open();
+    waitingEdit(db, home, 1);
+    let memory = fresh;
+    const waits = [500, 503, 500, 503, 500].map((status) => {
+      memory = heard(db, commands(home, [1], refused(status)), memory, at(0, 1)).memory;
+      return waitOf(asked(db, lane("commands", home), memory));
+    });
+    expect(waits).toEqual([1, 2, 4, 8, 16].map((times) => times * FIRST_PAUSE));
+    expect(stateOf(db, 1).state).toBe("waiting");
   });
 
   test.each([
