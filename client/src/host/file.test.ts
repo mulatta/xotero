@@ -327,6 +327,46 @@ describe("bytes on the disk", () => {
     await until(() => online.server.texts.get(second) !== undefined, 60_000);
   });
 
+  test("that nothing needs keep their row until they are gone", async () => {
+    const one = await ready();
+    const { bytes } = known(disk.accounts.get(account));
+    const { drop } = bytes;
+    const go = Promise.withResolvers<void>();
+    const dropping = vi.spyOn(bytes, "drop").mockImplementationOnce(async (sha256) => {
+      await go.promise;
+      await drop(sha256);
+    });
+    const rows = () => rowsOf("select 1 from file").length;
+    await attached(one);
+    await until(() => dropping.mock.calls.length === 1);
+    expect([await stored(), rows()]).toEqual([1, 1]);
+    go.resolve();
+    await until(() => rows() === 0);
+    expect(await stored()).toBe(0);
+  });
+
+  test("that went as their owner ended lose their row to the next owner", async () => {
+    const one = await ready();
+    const { bytes } = known(disk.accounts.get(account));
+    const { drop } = bytes;
+    const go = Promise.withResolvers<void>();
+    const dropping = vi.spyOn(bytes, "drop").mockImplementationOnce(async (sha256) => {
+      await go.promise;
+      await drop(sha256);
+    });
+    const rows = () => rowsOf("select 1 from file").length;
+    await attached(one);
+    await until(() => dropping.mock.calls.length === 1);
+    one.client.close();
+    tabs = [];
+    await pass(1_000);
+    go.resolve();
+    await settled();
+    expect([await stored(), rows()]).toEqual([0, 1]);
+    await tab({ who: { account } });
+    await until(() => rows() === 0);
+  });
+
   test("that go at this moment keep the next owner waiting", async () => {
     const one = await ready();
     const place = known(disk.accounts.get(account));

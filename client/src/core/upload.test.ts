@@ -28,7 +28,7 @@ import {
 } from "../api/generated.ts";
 import type { Base } from "./command.ts";
 import { type Db, openDb } from "./db.ts";
-import { type StoredBytes, takeUnneeded } from "./file.ts";
+import { findUnneeded, forget, type StoredBytes } from "./file.ts";
 import { bytes, type LocalLibrary, type LocalUpload } from "./ids.ts";
 import { add } from "./log.ts";
 import { type Answer, answer, type Question } from "./read.ts";
@@ -220,7 +220,7 @@ function device() {
     why: () => it.kept().files.map(({ why }) => why),
     needed: () => {
       const all = () => db.look((look) => look.all("select 1 from file")).length;
-      db.change((tx) => takeUnneeded(tx));
+      db.change((tx) => forget(tx, findUnneeded(tx)));
       return all();
     },
     onDevice: (n: number) =>
@@ -685,7 +685,7 @@ describe("another file for the same attachment", () => {
       it.hears(...replies);
       it.choose(1, { file: 2 });
       expect(it.uploads()).toEqual(["over", "waiting"]);
-      expect(it.db.change((tx) => takeUnneeded(tx)).value).toEqual([digest(1)]);
+      expect(it.db.change((tx) => findUnneeded(tx)).value).toEqual([digest(1)]);
       expect(it.next()).toMatchObject({ request: { body: { sha256: digest(2) } } });
     }
   });

@@ -1299,6 +1299,9 @@ the bytes of an upload for this. The owner deletes bytes that no row names at it
 after a write that failed, and not while a file is being written. It makes no room either while
 another file is written or downloaded, because that file may need the same bytes.
 
+When nothing needs a file any more, the owner deletes the bytes and then the row. A client that
+dies between the two keeps a row without bytes, and the next owner deletes that row.
+
 A `File` that a screen holds can no longer be read once the client has deleted its bytes. That
 happens to an upload from `kept` when it is over, and to an opened file that gave way to another
 one. The screen then has to call `file` again.
