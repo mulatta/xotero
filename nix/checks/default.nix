@@ -348,6 +348,7 @@
   };
   nixos-admin = import ./nixos-admin { inherit inputs pkgs; };
   nixos-backend-boot = import ./nixos-backend-boot.nix { inherit inputs pkgs; };
+  nixos-client = import ./nixos-client { inherit inputs pkgs; };
   nixos-operations = import ./nixos-operations { inherit inputs pkgs; };
   nixos-translation = import ./nixos-translation { inherit inputs pkgs; };
 }

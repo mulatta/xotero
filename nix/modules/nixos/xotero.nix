@@ -109,6 +109,103 @@ let
       "/"
     ];
 
+  httpsOriginType = lib.types.addCheck lib.types.str httpsOrigin // {
+    description = "HTTPS origin without credentials, path, query or fragment";
+  };
+
+  # The origin of a URL as a browser writes it. A content security policy cannot name an IPv6 address.
+  originOf =
+    url:
+    let
+      match = builtins.match "(https?)://([a-z0-9._-]+)(:[0-9]+)?([/?#].*)?" (lib.toLower url);
+      at = builtins.elemAt (lib.defaultTo [ "" "" null ] match);
+      scheme = at 0;
+      host = at 1;
+      isDefaultPort = lib.elem "${scheme}${toString (at 2)}" [
+        "http"
+        "https"
+        "http:80"
+        "https:443"
+      ];
+      port = if isDefaultPort then "" else toString (at 2);
+    in
+    {
+      inherit host port;
+      url = "${scheme}://${host}${port}";
+      isForBrowsers = scheme == "https" || (scheme == "http" && (host == "localhost" || loopbackIp host));
+    };
+
+  clientOrigin = originOf cfg.client.origin;
+  apiOrigin = originOf cfg.publicUrl;
+  bucketOrigin = originOf (
+    if cfg.s3.pathStyle then
+      cfg.s3.endpoint
+    else
+      lib.replaceStrings [ "://" ] [ "://${cfg.s3.bucket}." ] cfg.s3.endpoint
+  );
+
+  clientFiles = pkgs.symlinkJoin {
+    name = "xotero-client-site";
+    paths = [
+      cfg.client.package
+      (pkgs.writeTextDir "config.json" (builtins.toJSON { api = apiOrigin.url; }))
+    ];
+  };
+
+  virtualHosts = config.services.nginx.virtualHosts;
+
+  isListenedOn =
+    origin:
+    let
+      inherit (config.services) nginx;
+      listed = virtualHosts.${origin.host}.listen;
+      ports =
+        if listed != [ ] then
+          map (listen: listen.port) listed
+        else
+          [
+            nginx.defaultHTTPListenPort
+            nginx.defaultSSLListenPort
+          ]
+          ++ map (listen: listen.port) nginx.defaultListen;
+      isXoteroItself = lib.hasPrefix "http://" origin.url && lib.hasSuffix origin.port cfg.bind;
+    in
+    origin.port == "" || lib.elem origin.port (map (port: ":${toString port}") ports) || isXoteroItself;
+
+  directives =
+    text:
+    lib.concatMap (
+      line:
+      lib.concatMap (
+        statement: lib.defaultTo [ ] (builtins.match "[[:space:]]*([a-z_]+)[[:space:]].*" statement)
+      ) (lib.splitString ";" (lib.head (lib.splitString "#" line)))
+    ) (lib.splitString "\n" text);
+
+  apiRules = ''
+    client_max_body_size 16m;
+    proxy_request_buffering on;
+    ${lib.optionalString (cfg.translationServer.timeoutSeconds != null)
+      "proxy_read_timeout ${toString (60 + cfg.translationServer.timeoutSeconds)}s;"
+    }
+  '';
+  # nginx answers a range outside the file with 416 and the headers of the file, so it gets no ranges.
+  clientRules = ''
+    max_ranges 0;
+    gzip on;
+    gzip_vary on;
+    gzip_types text/css text/javascript application/wasm image/svg+xml;
+  '';
+
+  addHeaders =
+    parameter: headers:
+    lib.concatStrings (
+      lib.mapAttrsToList (name: value: ''
+        add_header ${name} "${
+          lib.replaceStrings [ "{api}" "{bucket}" ] [ apiOrigin.url bucketOrigin.url ] value
+        }"${parameter};
+      '') headers
+    );
+
   localDatabaseUnits = lib.optional cfg.createLocalDatabase "postgresql-setup.service";
 
   unitEnvironment = {
@@ -273,12 +370,7 @@ in
     };
 
     uiOrigins = lib.mkOption {
-      type = lib.types.listOf (
-        lib.types.addCheck lib.types.str httpsOrigin
-        // {
-          description = "HTTPS origin without credentials, path, query or fragment";
-        }
-      );
+      type = lib.types.listOf httpsOriginType;
       default = [ ];
       example = [ "https://library.example.org" ];
       description = ''
@@ -287,6 +379,28 @@ in
         only at a redirect URI on one of these origins. The default lists
         none, so no UI receives a session until it is listed.
       '';
+    };
+
+    client = {
+      enable = lib.mkEnableOption ''
+        the client. nginx then serves its files at client.origin and the API at
+        publicUrl, on two virtual hosts named after their host names. Add the
+        certificates to these virtual hosts. The firewall stays as it is'';
+      origin = lib.mkOption {
+        type = httpsOriginType;
+        example = "https://library.example.org";
+        description = ''
+          HTTPS origin of the client. It needs a host name of its own, which
+          serves nothing else. The module adds it to uiOrigins. If it names a
+          port, set listen of its virtual host to that port.
+        '';
+      };
+      package = lib.mkOption {
+        type = lib.types.package;
+        default = pkgs.xotero-client;
+        defaultText = lib.literalExpression "pkgs.xotero-client";
+        description = "The files of the client (from xotero's overlay), with the headers of their answers in passthru.headers.";
+      };
     };
 
     database = lib.mkOption {
@@ -349,13 +463,13 @@ in
       description = "Seconds a connection may accept no response bytes before xotero closes it.";
     };
     s3 = lib.mkOption {
-      description = "S3-compatible object storage for attachment bytes (e.g. Cloudflare R2).";
+      description = "S3-compatible object storage for attachment bytes. It must take uploads with a signed form.";
       type = lib.types.submodule {
         options = {
           endpoint = lib.mkOption {
             type = lib.types.str;
-            example = "https://<account>.r2.cloudflarestorage.com";
-            description = "S3 endpoint URL.";
+            example = "https://s3.example.org";
+            description = "S3 endpoint URL. The server and the browsers of its users both connect to this address.";
           };
           region = lib.mkOption {
             type = lib.types.str;
@@ -424,7 +538,106 @@ in
         assertion = cfg.createLocalDatabase -> lib.elem cfg.user config.services.postgresql.ensureDatabases;
         message = "services.xotero.createLocalDatabase requires a database named ${cfg.user} in services.postgresql.ensureDatabases. Set createLocalDatabase to false for a separately managed database and role.";
       }
-    ];
+    ]
+    ++ lib.optionals cfg.client.enable (
+      [
+        {
+          assertion =
+            !lib.elem clientOrigin.host [
+              ""
+              apiOrigin.host
+            ];
+          message = "services.xotero.client.origin needs a host name of its own, which is not that of publicUrl and not an IPv6 address. nginx tells the client and the API apart by this name.";
+        }
+        {
+          assertion = lib.elem (httpUrlSuffix cfg.publicUrl) [
+            ""
+            "/"
+          ];
+          message = "services.xotero.publicUrl must have no path when the client is enabled, because the client calls the API at the root of its origin.";
+        }
+      ]
+      ++
+        lib.mapAttrsToList
+          (setting: origin: {
+            assertion = origin.isForBrowsers;
+            message = "services.xotero.${setting} must be an https:// URL when the client is enabled, or an http:// URL of localhost or of 127.0.0.0/8, and its host must not be an IPv6 address. The browser blocks every other address for the page of the client.";
+          })
+          {
+            publicUrl = apiOrigin;
+            "s3.endpoint" = bucketOrigin;
+          }
+      ++
+        lib.mapAttrsToList
+          (setting: origin: {
+            assertion = isListenedOn origin;
+            message = "services.xotero.${setting} names the port ${lib.removePrefix ":" origin.port}, but nginx does not listen on it. Add the port to services.nginx.virtualHosts.\"${origin.host}\".listen.";
+          })
+          {
+            publicUrl = apiOrigin;
+            "client.origin" = clientOrigin;
+          }
+      ++
+        lib.mapAttrsToList
+          (
+            place:
+            { ours, all }:
+            let
+              repeated = lib.filter (name: lib.count (other: other == name) (directives all) > 1) (
+                directives ours
+              );
+            in
+            {
+              assertion = repeated == [ ];
+              message = "services.xotero.client sets ${lib.concatStringsSep " and " repeated} for services.nginx.virtualHosts.${place}. Remove your own lines from its extraConfig, because nginx does not start when a directive is there twice.";
+            }
+          )
+          {
+            "\"${apiOrigin.host}\".locations.\"/\"" = {
+              ours = "proxy_pass ;" + apiRules;
+              all = "proxy_pass ;" + virtualHosts.${apiOrigin.host}.locations."/".extraConfig;
+            };
+            "\"${clientOrigin.host}\"" = {
+              ours = clientRules;
+              all = virtualHosts.${clientOrigin.host}.extraConfig;
+            };
+          }
+    );
+
+    services.xotero.uiOrigins = lib.mkIf cfg.client.enable [ clientOrigin.url ];
+
+    services.nginx = lib.mkIf cfg.client.enable {
+      enable = true;
+      virtualHosts = lib.mkMerge [
+        {
+          ${apiOrigin.host}.locations."/" = {
+            proxyPass = "http://${cfg.bind}";
+            extraConfig = apiRules;
+          };
+        }
+        {
+          ${clientOrigin.host} = {
+            root = clientFiles;
+            extraConfig = ''
+              ${addHeaders " always" cfg.client.package.headers.everywhere}
+              ${clientRules}
+            '';
+            locations = {
+              "/".tryFiles = "$uri @missing";
+              "= /".tryFiles = "/index.html @missing";
+              "@missing".return = 404;
+            }
+            // lib.mapAttrs (_: more: {
+              tryFiles = "$uri @missing";
+              # nginx drops the headers of the server where a location adds one. An error must not carry a header of "below".
+              extraConfig =
+                addHeaders " always" (lib.removeAttrs cfg.client.package.headers.everywhere (lib.attrNames more))
+                + addHeaders "" more;
+            }) cfg.client.package.headers.below;
+          };
+        }
+      ];
+    };
 
     services.postgresql = lib.mkIf cfg.createLocalDatabase {
       enable = true;

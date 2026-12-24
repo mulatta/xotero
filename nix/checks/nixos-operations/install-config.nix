@@ -105,6 +105,41 @@ let
     bind = "[::1]:8189";
   } { };
 
+  client = {
+    enable = true;
+    origin = "https://library.example.test";
+    package = inputs.self.packages.${pkgs.stdenv.hostPlatform.system}.xotero-client;
+  };
+  withClient = settings: configure (lib.recursiveUpdate { inherit client; } settings);
+  otherHost.services.nginx = {
+    enable = true;
+    virtualHosts."other.example.test" = {
+      root = "/srv/other";
+      locations."/api".proxyPass = "http://127.0.0.1:9";
+    };
+  };
+  listensOn = host: port: {
+    virtualHosts.${host}.listen = [
+      {
+        addr = "0.0.0.0";
+        inherit port;
+        ssl = true;
+      }
+    ];
+  };
+  apiLocation = extraConfig: {
+    services.nginx.virtualHosts."api.example.test".locations."/" = {
+      proxyPass = "http://127.0.0.1:8189";
+      inherit extraConfig;
+    };
+  };
+  connectsTo =
+    api: bucket: cfg:
+    failures cfg == [ ]
+    &&
+      lib.hasInfix " connect-src 'self' ${api} ${bucket};"
+        cfg.services.nginx.virtualHosts."library.example.test".extraConfig;
+
   results = {
     disabled =
       !(disabled.systemd.services ? xotero)
@@ -184,6 +219,140 @@ let
     publicUrlCredentials = rejectsEnv "XOTERO_PUBLIC_URL" {
       publicUrl = "https://user@api.example.test";
     };
+    withoutClient =
+      !local.services.nginx.enable
+      && !(local.systemd.services ? nginx)
+      && !(env local ? XOTERO_UI_ORIGINS);
+    clientOrigins =
+      let
+        cfg = withClient { uiOrigins = [ "https://second.example.test" ]; } { };
+      in
+      connectsTo "https://api.example.test" "https://s3.example.test" cfg
+      &&
+        lib.sort lib.lessThan (lib.splitString "," (env cfg).XOTERO_UI_ORIGINS) == [
+          "https://library.example.test"
+          "https://second.example.test"
+        ];
+    clientOriginSpellings = connectsTo "https://api.example.test" "https://s3.example.test:8443" (
+      withClient {
+        publicUrl = "HTTPS://API.example.test:443/";
+        client.origin = "https://Library.example.test/";
+        s3.endpoint = "https://S3.example.test:8443/";
+      } { }
+    );
+    clientBucketHost = connectsTo "https://api.example.test" "https://files.s3.example.test" (
+      withClient {
+        s3 = {
+          bucket = "files";
+          pathStyle = false;
+        };
+      } { }
+    );
+    clientLoopback = connectsTo "http://localhost:8189" "http://127.0.0.1:9000" (
+      withClient {
+        publicUrl = "http://localhost:8189";
+        s3.endpoint = "http://127.0.0.1:9000";
+      } { }
+    );
+    clientLeavesOtherHosts =
+      let
+        hosts =
+          cfg:
+          lib.mapAttrs (
+            _: host:
+            lib.removeAttrs host [
+              "sslCertificate"
+              "sslCertificateKey"
+            ]
+          ) cfg.services.nginx.virtualHosts;
+        cfg = withClient { } otherHost;
+      in
+      failures cfg == [ ]
+      && (hosts cfg)."other.example.test" == (hosts (configure { } otherHost))."other.example.test"
+      &&
+        lib.attrNames (hosts cfg) == [
+          "api.example.test"
+          "library.example.test"
+          "other.example.test"
+        ];
+    clientOriginPath = rejectsEnv "XOTERO_UI_ORIGINS" {
+      client = client // {
+        origin = "https://library.example.test/app";
+      };
+    };
+    clientOriginScheme = rejectsEnv "XOTERO_UI_ORIGINS" {
+      client = client // {
+        origin = "http://library.example.test";
+      };
+    };
+    clientOriginAddress = rejectsAssertion "client.origin" (
+      withClient { client.origin = "https://[::1]"; } { }
+    );
+    clientPortWithoutListener = rejectsAssertion "client.origin" (
+      withClient { client.origin = "https://library.example.test:8443"; } { }
+    );
+    clientApiPortWithoutListener = rejectsAssertion "publicUrl" (
+      withClient { publicUrl = "https://api.example.test:8443"; } { }
+    );
+    clientPortBesideItsListener = rejectsAssertion "client.origin" (
+      withClient { client.origin = "https://library.example.test:8443"; } {
+        services.nginx = listensOn "library.example.test" 443;
+      }
+    );
+    clientPortWithListener = connectsTo "https://api.example.test:8443" "https://s3.example.test" (
+      withClient
+        {
+          publicUrl = "https://api.example.test:8443";
+          client.origin = "https://library.example.test:9443";
+        }
+        {
+          services.nginx = lib.recursiveUpdate (listensOn "library.example.test" 9443) {
+            defaultSSLListenPort = 8443;
+          };
+        }
+    );
+    clientRepeatedDirective =
+      lib.all (line: rejectsAssertion "client sets" (withClient { } (apiLocation line)))
+        [
+          "client_max_body_size 16m;"
+          "proxy_buffering off; proxy_request_buffering on;"
+          "proxy_pass http://127.0.0.1:8189;"
+        ];
+    clientRepeatedCompression = rejectsAssertion "client sets" (
+      withClient { } { services.nginx.virtualHosts."library.example.test".extraConfig = "gzip on;"; }
+    );
+    clientOwnDirective =
+      failures (
+        withClient { } (apiLocation ''
+          # client_max_body_size 16m;
+          proxy_buffering off;
+        '')
+      ) == [ ];
+    clientTranslationTimeout =
+      lib.hasInfix "proxy_read_timeout 180s;"
+        (withClient { translationServer.timeoutSeconds = 120; } { })
+        .services.nginx.virtualHosts."api.example.test".locations."/".extraConfig;
+    clientSameOrigin = rejectsAssertion "client.origin" (
+      withClient { client.origin = "https://API.example.test/"; } { }
+    );
+    clientSameHost = rejectsAssertion "client.origin" (
+      withClient { client.origin = "https://api.example.test:8443"; } { }
+    );
+    clientApiPath = rejectsAssertion "publicUrl" (
+      withClient { publicUrl = "https://api.example.test/path"; } { }
+    );
+    clientApiScheme = rejectsAssertion "publicUrl" (
+      withClient { publicUrl = "http://api.example.test"; } { }
+    );
+    clientBucketScheme = rejectsAssertion "s3.endpoint" (
+      withClient { s3.endpoint = "http://s3.example.test"; } { }
+    );
+    clientBucketAddress = rejectsAssertion "s3.endpoint" (
+      withClient { s3.endpoint = "http://[::1]:9000"; } { }
+    );
+    clientBucketWithoutScheme = rejectsAssertion "s3.endpoint" (
+      withClient { s3.endpoint = "s3.example.test"; } { }
+    );
     publicUrlRawPath = rejectsEnv "XOTERO_PUBLIC_URL" { publicUrl = "https://api.example.test/<bad"; };
   };
   failed = builtins.attrNames (lib.filterAttrs (_: passed: !passed) results);
