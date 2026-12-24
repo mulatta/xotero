@@ -920,8 +920,8 @@ an operator runs the bucket tests against another server.
 flake output `xotero-client` contains them. The package has the types of the API, a
 local database, and the sync that fills the database and sends the edits of the user.
 It has no screens. The built page does not start the sync, and only tests and trials
-call `open` in `client/src/host/tab.ts`. The last part of this chapter says
-[what else is missing](#what-the-client-does-not-do-yet).
+call `open` in `client/src/host/tab.ts` and the login in `client/src/host/accounts.ts`. The
+last part of this chapter says [what else is missing](#what-the-client-does-not-do-yet).
 
 ### Types from the server
 
@@ -1167,7 +1167,8 @@ uploads and the texts of the files have one lane each.
 | --- | --- |
 | `400`, `413`, or `500` for the third time in a row, to edits | It sends the commands of the failed request one at a time. The one that fails alone goes aside, with `500` after three more in a row. The count belongs to the first command of the request, and any other failure ends the row |
 | `502`, `503`, `504`, no answer or an unreadable one | It repeats the request after a wait. The wait doubles, from at most 2 seconds to at most 60, unless `Retry-After` asks for more |
-| `401` | One refresh of the session for all lanes. If the server refuses it, the sync stops and the edits stay. `login` in `host/tab.ts` gives a new session to the open client and starts the lanes again. It refuses the tokens of another account |
+| `401` with `delete_copy` | The device [deletes the copy](#an-ended-session-an-order-and-lost-access) |
+| Any other `401` | One refresh of the session for all lanes. If the server refuses it, the sync stops and the edits stay. `login` in `host/tab.ts` gives a new session to the open client and starts the lanes again. It refuses the tokens of another account |
 | `403` | It waits for a minute and asks for the list of the libraries |
 | `404` for commands or changes | The lanes of the library stop until the next list, and its screens are empty until then. The list opens the library again, or the device loses it and keeps the texts that the server did not take |
 | `409` | It asks for the list of the libraries, which names the new epoch |
@@ -1340,18 +1341,113 @@ terms, so no two owners look the same. While its disk is full, a hidden owner ke
 database. Firefox opens no file on a disk without any room. A worker that meets this answers
 saves with `disk full` and tries to open the database again.
 
-Without "Remember this device" each tab has a database and files in memory and takes
-no lock. `saved` in `state` is then true only when no edit and no file waits for the
+### Accounts and logins
+
+A client in a browser never sees a password. `toLogin` in `client/src/host/accounts.ts` sends
+the browser to the [login page of the server](API.md#authorization-code-flow-with-pkce).
+`fromLogin` runs at each start of the page. It takes the state and the verifier out of
+`sessionStorage` before anything else, compares the state, removes the code from the address
+and exchanges it once. A second exchange would end the session, so after a lost answer the
+user logs in again. A program logs in by name and password with `call`, and a test finds a
+module of the client that does.
+
+Each account has a directory with a database and files of its own. The id of its personal
+library is the name of the directory. `accounts` lists the accounts that have a copy, and `open` opens
+one without a login, also offline and after its session has ended. `login` asks the server
+whose tokens it got and refuses those of another account, so no session sends an edit of another
+account.
+
+A login on a device that has a session takes its place. The old session can carry an
+[order to delete the copy](#an-ended-session-an-order-and-lost-access) that the device has not heard.
+The device therefore keeps the old refresh token in the row `earlier` of `meta`. It ends the
+old session at the server, asks with the token for an order and answers the login after that.
+Until the server has answered, no lane runs and no edit goes out. An order deletes the old copy, and
+the login opens a new one. The device goes on asking with the token once an hour, because the
+account page takes an order for an ended session until the next login. A session that had ended before
+a login is asked once more after it and then forgotten.
+
+`state` tells a screen which case holds:
+
+| `session` | `stored` | Case |
+| --- | --- | --- |
+| `live` | true | Signed in |
+| `live` | false | Online only. A change is saved when `saved` is true |
+| `ended` | Either | Signed out. `waiting`, `undecided` and `files` say what is on the device and not at the server |
+| `none` | true | Signed out on this device, or never signed in. Nothing is left |
+| `none` | false | Signed out in the tabs without the box. [A stored copy of the account stays](#signing-out) |
+| `deleted` | Either | The account ordered the copy deleted. The counts are those from before the deletion |
+
+Without "Remember this device" each tab has a database and files in memory, and nothing is
+written to the device. `saved` in `state` is then true only when no edit and no file waits for the
 server or for a decision of the user. It turns false in the tab when `edit` is called, and
-stays so until the owner has answered a later question.
+stays so until the owner has answered a later question. The browser asks before it closes
+such a tab while `saved` is false. A tab with a stored copy asks only while a save has no answer.
+
+### Signing out
+
+`losses` names the edits and the files that the server did not take. The user accepts exactly
+these, and `signOut` compares them again in the transaction that writes the row `erase` into
+`meta`. An edit or a file that came in between is asked about again. From this row on the
+database refuses every edit and every file. Both calls first wait until the saves of their tab
+are stored, for at most 5 seconds.
+
+A tab without the box is the only one that knows its database. The owner that signs out
+therefore asks the other tabs of the account in `client/src/host/parting.ts`. Each of them holds a
+web lock, so the owner knows how many answers to expect. It waits for 2 seconds at most. If any
+tab has work that the user did not accept, `signOut` names the work of all tabs again and no
+tab leaves. The owner tells the other tabs to leave only after its own row is written. A tab that
+got new work in between, or did not answer, stays open with its work and its session.
+
+A sign-out in a tab without the box does not reach a stored copy of the same account. The copy
+stays with a session of its own, and `accounts` still lists it. `losses` does not name what waits
+in it. ADR 1005 says that a sign-out deletes the copy, so this is an exception that
+[the owner has to decide](TASK.md#phase-2-client-core).
+
+The owner puts an empty file named `signing out` beside the database, and only then writes the
+row. The file is an intent and the row is the decision. After the row the owner ends the session
+at the server, and deletes the database, the files and the directory in this order. It waits
+5 seconds for the server. Offline the session stays open at the server until it expires or the
+user ends it on the account page.
+
+A tab can be killed at any point. `accounts` reads only the names in the directories. A directory
+without a database is an account that has to go, and so is one whose database holds the row.
+To see the row, `accounts` opens an account that has the empty file. If the row is there, the
+start finishes the deletion. If it is not, the tab was killed before the decision, so the start
+removes the empty file and the account is whole. An account whose database does not open shows
+neither case, so `accounts` goes on listing it.
+
+A sign-out and an order work on a full disk too. When there is no room for the row, the owner
+deletes without it. A kill in the middle then leaves an account that is whole, or a directory
+without a database.
+
+### An ended session, an order and lost access
+
+- **An ended session** deletes nothing. The device keeps the refresh token, which opens
+  nothing any more. The user can order the copy deleted after the session has ended, and the
+  device hears of the order only through this token. It asks at each start, when it comes online,
+  once an hour, and [at a login](#accounts-and-logins). After a question without an answer it asks
+  again within two minutes. A disabled account looks the same to the device. The server ends its
+  sessions for good, so the user needs a login after the account is enabled again.
+- **An order to delete the copy** deletes everything without a question, in all tabs that share the
+  database. The empty file has the name `deleted by order`, so the next start can say why the
+  copy is gone. A device that was killed before the row asks the server again and gets the same
+  answer.
+- **Lost access to a library** deletes its copy, its lists and its downloaded files. The
+  texts and files that the server did not take stay in `kept` until the user dismisses them. If the
+  library is listed again before that, they go out.
 
 ### What the client does not do yet
 
 - **Files.** The client reads the text of a PDF and of no other type. A pinned file is not
   downloaded again when another device replaces it. A file is downloaded as a whole before it
   opens. Reading by range is task 1305.
-- **Sign-out and the order to delete a copy.** `losses` and `leave` in `core/session.ts`
-  throw. A device that gets `401` with `delete_copy` keeps its copy. This is task 1205.
+- **A file that is being stored.** `losses` does not name a file that another tab is still storing, or
+  one that its own tab has not stored after 5 seconds. The sign-out drops it, and `attach` answers
+  `signing out`.
+- **The name of an account.** No answer of the server holds it. `accounts` gives the id of the
+  personal library, and a screen cannot name the accounts of a device.
+- **A login beside unsaved work.** Without "Remember this device" the login page takes the
+  place of the client in the tab. The browser warns first, and what waited in the tab is lost.
 
 [TASK.md](TASK.md#phase-2-client-core) has the order of these tasks. The
 [tests of the client](TESTING.md#the-client-without-a-browser) say what proves the rest.

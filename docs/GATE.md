@@ -18,7 +18,7 @@ browsers ran without a window. The laptop has an Apple Silicon processor and 16 
 | Opening the list after that, 1 second | Passed | 0.49 to 0.65 seconds in Chrome, 0.53 to 0.63 seconds in Firefox |
 | Memory that the client adds, 1 GB | Passed | 0.30 to 0.39 GB in Chrome, 0.14 to 0.29 GB in Firefox, at the peak of the load |
 | Stored bytes, 2 GB | Passed | 0.5 GB |
-| A start without "Remember this device", 10,000 items, 30 seconds | Passed | 3.2 to 3.3 seconds in Chromium 156 and 2.8 to 2.9 seconds in Firefox 157, on the workstation |
+| A start without "Remember this device", 10,000 items, 30 seconds | Passed | 3.0 to 3.8 seconds in Chromium 156 and 3.4 to 3.9 seconds in Firefox 157, with the client of [task 1205](#1205-the-start-without-a-stored-copy) on the workstation. Not run on the laptop |
 | The same copies on one phone | Done, a hint | One run on an iPhone in Firefox: first load 28 seconds, list 0.44 seconds, 0.5 GB stored. The browser did not grant persistent storage |
 | A full disk and refused persistent storage | Passed | Failed edits were reported as failed and the reported ones were kept, in Chromium and in Firefox. A refusal passed in Firefox |
 | Annotations on PDF.js | Passed | See below |
@@ -1123,3 +1123,22 @@ two rows are above it. Both files have at most 0.1 MB. They end by themselves, b
 that a hostile PDF can still take gigabytes. The worst file that was found has one page with an array of 20
 million arrays. It has 0.1 MB and added 2.3 GB in Chromium and 2.0 GB in Firefox for about 7 seconds, in two
 runs each. Nothing rules out a worse one. No phone ran this.
+
+## 1205: the start without a stored copy
+
+The client of `client/` started ten times in each browser without "Remember this device", on
+the workstation and with a new profile each time. The library had 10,000 items with 84,795
+entries of the feed in 85 pages. The time runs from the call of `open` to the first page of the
+list, and the client then held all items in memory and nothing on the disk.
+
+| | Chromium 156 | Firefox 157 |
+| --- | --- | --- |
+| Start, median and range | 3.3 seconds, 3.0 to 3.8 | 3.6 seconds, 3.4 to 3.9 |
+| The first list in it | 4 ms, 3 to 6 | 4 ms, 3 to 6 |
+| Memory that the browser adds | 202 MB, 162 to 241 | 186 MB, 175 to 210 |
+
+Other work ran on the machine, with a load average between 8 and 39 on 48 cores. The pages came
+from a program on the same machine that had made them before. So the time is that of the
+client, which reads the pages and inserts them, and holds no time of the server or of a network.
+[TESTING.md](TESTING.md#the-first-load-of-a-large-library) has the command. The run on the laptop
+is open.

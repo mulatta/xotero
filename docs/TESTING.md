@@ -175,8 +175,12 @@ schemas. `file.test.ts` attaches
 and opens files there, with a bucket in memory from `client/test/bucket.ts`. Its channel
 passes the name of a `File` instead of the file, because Node cannot send one to several
 tabs. `disk.test.ts` writes files to a folder in memory. No test in Node covers the origin
-private file system. The tests of a sign-out use a core that has one, and
-[the real core does not](DESIGN.md#what-the-client-does-not-do-yet).
+private file system.
+
+`leave.test.ts` runs the host with the real core against a server that knows sessions. It
+ends a session, orders a copy deleted, takes the access to a group away and signs out, each
+time with an edit that was not sent and a file that is not attached. `accounts.test.ts` covers the
+login through the page of the server and the list of the accounts, with a page and a disk made by hand.
 
 ### Tier 1. x86_64-linux sandbox and NixOS integration
 
@@ -775,8 +779,8 @@ Node](#the-client-without-a-browser) hold these rules.
 
 These cases are not covered:
 
-- a sign-out and an order to delete a copy, which
-  [the client does not have yet](DESIGN.md#what-the-client-does-not-do-yet)
+- a sign-out, an order to delete a copy and lost access, which have
+  [a trial of their own](#accounts-and-sessions-in-a-browser)
 - a full disk, and a PDF that ends the browser
 - collections, links, moves and annotations
 - a restore of the server, a new epoch and another schema, which the
@@ -870,6 +874,44 @@ npm ci
 node trial/run.ts --scenario=restore --browser=firefox --seed=7 --out=/tmp/trial
 ```
 
+#### Accounts and sessions in a browser
+
+`checks.x86_64-linux.client-accounts-chromium` and `client-accounts-firefox` run
+[`accounts.ts`](../client/trial/accounts.ts) against the same servers, without faults in the
+network. The page of the client comes over HTTPS from an origin in `XOTERO_UI_ORIGINS`, with a
+certificate that the trial makes. Each scenario has accounts and a browser profile of its own:
+
+- **A login.** A user types a wrong password, goes back, and then signs in on the login page of the
+  server. The verifier and the code are gone afterwards. A code with a foreign state is refused.
+- **An ended session, an order to delete the copy, lost access to a group.** Two tabs
+  share an edit that was not sent and a file that is not attached. The account page of
+  a second session gives the order, also after the session has ended. The trial restarts the browser
+  offline, signs in again and waits for the edit and the file at the server.
+- **A sign-out.** Both tabs came from a login of their own. An edit in the other tab comes between the
+  question and the answer. No session of the device is open at the server afterwards.
+- **A sign-out and an order that are killed.** The browser gets `SIGKILL` once while the server
+  has not answered the logout, and then at random moments. The next start has to find the account whole or
+  gone, and a second account on the device untouched.
+- **Without the box.** The storage of the browser stays empty, the tab warns before it closes
+  with unsaved work, and a sign-out asks about the work of a second tab. Firefox plays it in a
+  private window too, which has no file system for a page.
+- **Two accounts on one device.** The first session ends with a change of the password. The session
+  of the second account does not send the edit of the first.
+
+After a deletion the trial lists the storage of the browser. It then closes the browser and
+looks for the words of the edit and of the file in every file of the profile.
+
+The trial counts where each kill fell. A run does not have to hit every moment. Not covered are
+Safari, phones and the time that a deletion of many gigabytes takes.
+
+To run it by hand, set the variables of the trial above and add `openssl` to `PATH`:
+
+```sh
+node trial/accounts.ts --browser=firefox --kills=20 --only="a sign-out"
+```
+
+`--only` takes a part of the name of a scenario.
+
 #### The first load of a large library
 
 [`client/trial/load.ts`](../client/trial/load.ts) measures the client with 100,000 items, in
@@ -888,6 +930,13 @@ Then it asks for other orders, a search, the unfiled items and the tags. For eac
 the median, the lowest and the highest value. The first four have the limits of the
 [gate](ROADMAP.md#gate-prototype), and the program ends with status 1 when a run is over one
 of them.
+
+With `--without-box` it measures the start of a tab without "Remember this device" instead: the
+load into memory and the first list. The limit of the gate is for 10,000 items:
+
+```sh
+node trial/load.ts --browser=firefox --runs=10 --items=10000 --without-box
+```
 
 The program does not measure the server, a slow network or edits during the load.
 
@@ -1010,6 +1059,8 @@ The flake registers these checks on x86_64-linux:
 - `checks.x86_64-linux.account-page`
 - `checks.x86_64-linux.backend-only-closure`
 - `checks.x86_64-linux.client`
+- `checks.x86_64-linux.client-accounts-chromium`
+- `checks.x86_64-linux.client-accounts-firefox`
 - `checks.x86_64-linux.client-dependencies`
 - `checks.x86_64-linux.client-faults-chromium`
 - `checks.x86_64-linux.client-faults-firefox`
