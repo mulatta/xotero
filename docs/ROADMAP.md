@@ -212,6 +212,10 @@ is tested to say so when offline.
   content of API-NEXT.md becomes API.md.
 - The [security work](#security-work) and a restore are checked by following the
   documentation.
+- A demo: one command starts the server, its database, a bucket and the client on one
+  machine, with made-up data, so that a person can try the client in a browser. The demo
+  of the first generation went with its client. The new one comes when the screens of
+  phase 3 are stable.
 
 Exit: the [alpha review](#alpha).
 

@@ -86,6 +86,7 @@ starts before 1109, except 1111, 1116 and 1120.
 | 1401 | Documentation, and the tests of the [security work](ROADMAP.md#security-work) on the candidate | All of phases 1 to 3 | A person installs and restores with the documentation alone, and every security row that is due before alpha has its test. The browser rows of the gate are run again on a laptop with the candidate |
 | 1402 | Alpha review | 1401 | Every alpha criterion has evidence on the candidate, and every [condition of the acceptance](ROADMAP.md#conditions-of-the-acceptance) that is due before alpha is closed |
 | 1403 | Compare S3 clients, SQLx 0.9 | 1110 | Decided from measurements |
+| 1404 | Demo of server and client on one machine | All of phase 3 | One command starts everything with made-up data, a person signs in with the account that it prints, and a check runs the same command |
 
 1403 is done. [GATE.md](GATE.md#1403-the-s3-client-and-sqlx-09) has the measurements and both decisions.
 
