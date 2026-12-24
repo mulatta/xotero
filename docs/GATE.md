@@ -235,7 +235,40 @@ value has to carry the version of the cell, or the next edit of that cell is a c
 for no reason: 403 of the 3,815 conflicts were of that kind.
 
 Not covered: a new epoch, files, purges, permissions, creations by clients, notes above
-64 KiB, more than two devices, and phones.
+64 KiB, more than two devices, and phones. The code of the client met a new epoch, purges,
+creations, large notes and three devices in [1206](#1206-a-restore-and-an-update).
+
+## 1206: a restore and an update
+
+This is a result of the client itself and not of a prototype. Three devices edited one library in
+Chromium and in Firefox while the server was restored from a backup and then asked for a newer
+client. [TESTING.md](TESTING.md#the-client-across-a-restore-and-an-update) has the course of a run. Each browser
+played six seeds, one run for each, on the workstation.
+
+| | Chromium | Firefox |
+| --- | --- | --- |
+| Reported as saved | 5,161 | 6,120 |
+| Applied | 1,336 | 1,617 |
+| Acknowledged after the backup and lost with it | 430 | 409 |
+| Replaced by a later edit of the device | 1,526 | 2,047 |
+| Refused by the server, text kept | 624 | 667 |
+| Refused on the device, text kept | 298 | 311 |
+| Dismissed by the user | 947 | 1,069 |
+| Lost in another way | 0 | 0 |
+| Sent in the old epoch and again in the new one | 384 | 372 |
+
+The last row counts edits that the rows above it hold too. In all 12 runs the copies equalled the server at
+the end. Before the update the outbox of the devices held 901 edits. 48 answers
+of the old epoch arrived late: 12 while the server was away, 20 at a device that knew that its client was
+too old, and 16 at a device that already worked in the new epoch. 36 kills of a browser fell into a
+migration before its commit.
+
+The copies were equal 6 to 31 seconds after the faults stopped. A device hears of a change of another
+one from the list of the libraries, and it asks for the list every 30 seconds. That limits this time, not the server.
+
+A server that kept its old epoch after the restore was found in both runs that played it.
+
+Not covered: files, two restores in a row, and phones.
 
 ## 1106: SHA-256 in the bucket
 

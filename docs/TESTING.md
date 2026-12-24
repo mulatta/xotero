@@ -97,6 +97,35 @@ them too. None of them opens a database in a browser or asks the real server. Th
 killed browser does. A test for each constraint and trigger of
 `client/src/core/schema.ts` tries the write that it refuses, and each step that it allows.
 
+**A change of the local schema.** `client/test/migrations/` holds a stored database for each
+schema, as the SQL that makes it. `1.sql` has a row in every table, with an edit and an upload
+in each state. The tests bring each stored database to the present schema and compare the
+edits, the texts, the uploads and the ids with those from before. They fail when the tables in
+`schema.ts` differ from those of the newest stored database, and when a schema has no stored
+database. `next.ts` is a second step that only the tests have. It makes the table of the edits
+again and drops the copies. A test kills it at each statement and expects the old database or
+the new one.
+
+To change the schema after a release:
+
+1. Add a string to `steps` in `client/src/core/schema.ts`. Leave the earlier ones as they are.
+2. Store a database of the new schema. The number is the length of `steps`. For schema 2 run
+   this in `client/`:
+
+   ```sh
+   node test/migrations/store.ts > test/migrations/2.sql
+   ```
+
+3. If the step adds a table or a state, add rows for it to `store.ts` before you run it.
+4. Keep the stored databases of the earlier schemas. A device can still hold any of them.
+5. Write the new number into the tests that name it: `schema()` in `client/src/host/whole.test.ts`,
+   `schema` in `client/trial/check.test.ts`, and `killAndOpen` in `client/trial/restore.ts`. In
+   `restore.ts`, `updated` also names the list of the steps.
+6. Run `npm test`. If `next.ts` no longer fits the tables, change it with them.
+
+No schema has been released. Until the alpha, change the first step in place and write `1.sql` again
+with the same command.
+
 **The rules.** The modules of `client/src/core` have their tests beside them. The table of the
 [rules of the sync model](#the-sync-model-against-the-server) names a test there for each
 rule of the client. `log.test.ts` kills the owner at each statement of a save and expects
@@ -109,7 +138,8 @@ that decides commands as [API.md](API.md#how-a-command-is-decided) says. `server
 plays traces of `integration/tests/traces.rs` on it, so a difference between the two servers
 shows. `client/test/schedule.ts` runs two devices of two accounts against it, in a random
 order that a seed fixes. It loses, repeats and reorders messages, kills a device at any
-statement, cuts pages short, moves the clocks and restores the server. After each step it
+statement, cuts pages short, moves the clocks and restores the server. It also brings a device
+to the schema of `next.ts`, with kills inside the migration. After each step it
 checks these points:
 
 - No saved edit is gone, and the list of kept edits is complete.
@@ -131,8 +161,8 @@ VITE_SEED=1000 VITE_SEEDS=500 npx vitest run test/schedule
 between tabs. `client/test/canned.ts` takes the place of the core. The locks and the channel are
 those of Node. `whole.test.ts` runs the host with the real core against the model server.
 The tests cover the handover, a lost answer, a missed announcement, the
-refresh of a session, a login, a full disk and two builds at once. They do not cover the origin private file
-system. The tests of a sign-out use a core that has one, and
+refresh of a session, a login, a full disk, two builds at once and two builds with different
+schemas. They do not cover the origin private file system. The tests of a sign-out use a core that has one, and
 [the real core does not](DESIGN.md#what-the-client-does-not-do-yet).
 
 ### Tier 1. x86_64-linux sandbox and NixOS integration
@@ -719,7 +749,8 @@ These cases are not covered:
 
 - files, a sign-out and an order to delete a copy, which
   [the client does not have yet](DESIGN.md#what-the-client-does-not-do-yet)
-- a restore of the server and a new epoch, which only the schedules in Node play
+- a restore of the server, a new epoch and another schema, which the
+  [next trial](#the-client-across-a-restore-and-an-update) plays
 - collections, links, moves, attachments and annotations
 - the table `search`
 - a power cut. The trial kills processes, and PostgreSQL runs with `fsync=off`
@@ -745,6 +776,59 @@ node trial/run.ts --browser=firefox --seed=7 --out=/tmp/trial
 long the faults last, and `--variant` takes `forgets outcomes` or `checks no base`. The
 folder of `--out` gets the events, the errors of the pages, the logs of the servers and the
 end state in `end.json`.
+
+#### The client across a restore and an update
+
+`checks.x86_64-linux.client-restore-chromium` and `client-restore-firefox` run the trial above with
+another course of events, which [`restore.ts`](../client/trial/restore.ts) holds. RustFS runs too,
+because `xotero restored` reads the bucket. The editors work all the time, and the proxy goes on with
+its faults.
+
+1. `pg_dump` makes a backup while the server runs. The edits go on.
+2. One device goes offline and its outbox fills. A second proxy keeps back answers of the
+   server to the other two: to edits, to a request for changes, and with the text of a note above
+   64 KiB. The program then adds an item itself, so the device has a change to ask for.
+3. The browser of the offline device is killed right after it reported an edit as saved, and the
+   server is killed.
+4. `pg_restore` loads the backup into an empty database, `xotero restored` runs, and the server
+   starts.
+5. The user of each device logs in again. The answers that were kept back arrive.
+6. The server asks for a newer client. The second proxy plays this part and answers `426` to the protocol
+   number of the client. The edits go on until every device says that it is too old and has a full
+   outbox.
+7. The next build opens. It has protocol number 2 and the schema of `next.ts`. On two devices it opens
+   beside a tab of the older build, which has to give the database up and then stores nothing. On the third
+   device the browser is killed up to three times during the migration, and at least one kill has to come before its
+   commit.
+
+The seed decides the rest. With an even seed the restored server asks for the newer client at once, so
+the update and the new epoch meet in one start. The answers arrive while the server is away, at a
+device whose `state` says that the client is too old, or after the device has asked in the new epoch.
+With each third seed the step also drops the copies.
+
+`check.ts` gets the log of the old history from the server. It decides for each saved edit as in the trial above, or finds that the
+server acknowledged it after the backup. Such an edit has to be `applied` in the old epoch on its device
+and has to be in the lost part of the log. At the end the copies equal the server. The program prints how many
+edits were applied, were lost with the backup and were sent in both epochs.
+
+`client-restore-variants` proves that the trial can fail. It puts the old epoch back after
+`xotero restored`, and the trial has to find copies that differ from the server.
+
+These cases are not covered:
+
+- files across a restore, which wait for task 1204
+- the delivery of an update by a service worker, which is task 1301
+- two restores in a row, which only the schedules in Node play
+
+The checks play the seeds 2 and 3. To play another one, enter the environment of a check in the root
+of the repository, which has the browsers, PostgreSQL, RustFS and the server:
+
+```sh
+nix develop .#checks.x86_64-linux.client-restore-firefox
+cd client
+npm ci
+node trial/run.ts --scenario=restore --browser=firefox --seed=7 --out=/tmp/trial
+```
 
 #### The first load of a large library
 
@@ -890,6 +974,9 @@ The flake registers these checks on x86_64-linux:
 - `checks.x86_64-linux.client-faults-chromium`
 - `checks.x86_64-linux.client-faults-firefox`
 - `checks.x86_64-linux.client-faults-variants`
+- `checks.x86_64-linux.client-restore-chromium`
+- `checks.x86_64-linux.client-restore-firefox`
+- `checks.x86_64-linux.client-restore-variants`
 - `checks.x86_64-linux.clippy`
 - `checks.x86_64-linux.formatting`
 - `checks.x86_64-linux.integration`

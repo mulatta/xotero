@@ -961,8 +961,8 @@ It returns the answer with its headers, or one of three failures:
 A device keeps the libraries of one account, the edits that the server has not
 decided and the texts that it refused in one SQLite database.
 `client/src/core/schema.ts` holds the tables. `openDb` in `client/src/core/db.ts`
-creates them, or brings an older database to the present schema in one
-transaction. It refuses a database with a newer schema.
+creates them, or [migrates](#a-change-of-the-local-schema) an older database. It refuses
+a database with a newer schema.
 
 All writes go through `change`. It runs a synchronous function in one transaction
 and commits. If the function, a constraint or the commit fails, nothing of the
@@ -996,6 +996,27 @@ these functions in a browser.
 | `host/disk.ts`, `host/sqlite.ts` | The files of an account, and SQLite |
 
 `client/src/imports.test.ts` holds the table of the imports that each module may have.
+
+### A change of the local schema
+
+`steps` in `client/src/core/schema.ts` lists the SQL of each schema, and the length of the
+list is the number of the present one. The database stores its number in `user_version`.
+`migrate` runs the missing steps and writes the new number in one transaction. A browser that
+dies in the middle leaves the older database, and the next start runs the steps again. An
+older build then still opens it.
+
+A step carries over what only the device has: the edits with their texts, the uploads, the
+session, the local ids, the epochs and the `life` of the database. A step may drop the copies of
+the libraries. The device then loads them from the server again, and shows no records until a
+library is loaded.
+
+SQLite cannot change a check constraint, so a step that changes one makes the table again and
+copies the rows. `migrate` turns the foreign keys off for the steps, because other tables name
+the rows of the table that a step drops. Before the commit it looks for a row that names a
+missing one. If it finds one, nothing changes and the client does not start.
+
+The schema has one version so far. The [tests](TESTING.md#the-client-without-a-browser) run a
+second one that no build has.
 
 ### The log of edits
 
@@ -1066,6 +1087,12 @@ copy has reached the `head` and not its goal, the client asks for the changes af
 A `head` below that number means that the server went back, and it stops the library. The older
 copy is deleted in slices, so an edit waits for one slice at most.
 
+After a restore the second copy also has to reach the number of each edit that the server of the
+new epoch applied for this device. Otherwise it could lack the record of such an edit while the
+older copy shows it. A record that the backup lacks leaves the screen with the older copy. It
+comes back with the page that follows when the device that made it sends the creation again. An
+edit of such a record waits in the outbox during that time, and the server answers it like any other.
+
 A load that begins while the device shows no library leaves out `member` and the order by
 title until its end, and commits several pages at once. The transaction that shows the
 copy fills in both. Every other load writes the lists with each page.
@@ -1115,7 +1142,7 @@ uploads have one lane each.
 | `403` | It waits for a minute and asks for the list of the libraries |
 | `404` for commands or changes | The lanes of the library stop until the next list, and its screens are empty until then. The list opens the library again, or the device loses it and keeps the texts that the server did not take |
 | `409` | It asks for the list of the libraries, which names the new epoch |
-| `426` | All lanes stop, and `state` says that the client is too old |
+| `426` | All lanes stop, and `state` says that the client is too old. The user can go on editing, and the outbox goes out after the update |
 
 An edit put aside after `500` is tried again after a minute, and the wait doubles up to an
 hour. After `400` or `413` it is tried once a day. A new build of the client tries all of
@@ -1124,6 +1151,11 @@ them at once.
 The device asks for the list of the libraries at the start, when it comes online and 30
 seconds after the last answer. The list decides which epoch is new. `learn` therefore takes
 only the answer to the last request for the list, and takes it once.
+
+An answer from before a restore can arrive late. If the device knows the new epoch by then, the
+answer changes nothing and the same edits go out again. If it does not, the edits count as applied
+in the old epoch. The server acknowledged them after the backup, so they are lost with it, as
+[ADR 1002](adr/1002-commands-and-change-feed.md#consequences) says.
 
 The time of the server comes from `Date` of the three routes of a library.
 The device stores it again only when it is more than a second away from the stored
@@ -1155,10 +1187,15 @@ database up stops its requests. It waits only for the answer to a refresh, for a
 seconds, and stores it, because the old refresh token is used up. The next owner sends the
 outbox again.
 
-When tabs of two builds are open, the tab whose page began later wins. The older tab
-gives the database up, and its `state` says that it is too old. A save of the older tab
-that has no answer yet goes to the new owner. This owner looks for the ids of its edits and
-answers `saved` when it has them and `another build` when it does not.
+When tabs of two builds are open, the tab with the newer schema wins. If both have the same
+schema, the tab whose page began later wins. The other tab gives the database up, and its
+`state` says that it is too old. So a page of an older build that opens after a migration does not
+stop the tab that can open the database.
+
+A save of the older tab that has no answer yet goes to the new owner. This owner looks for the
+ids of its edits and answers `saved` when it has them and `another build` when it does not. An
+owner that could not open the database, because the disk is full, does not know. It gives
+the older tab no answer, and the tab asks again.
 
 Each message names the life of the database, a random id that is made with it. An
 edit that is repeated after the database was deleted does not reach the next one.
@@ -1187,11 +1224,10 @@ stays so until the owner has answered a later question.
 ### What the client does not do yet
 
 - **Files.** `attach` stores the bytes and then fails, and the lane of the uploads sends
-  nothing. `core/upload.ts` has the types only. This is task 1204.
+  nothing. `core/upload.ts` has the types only. This is task 1204. No trial has restored a
+  server under a client that holds files.
 - **Sign-out and the order to delete a copy.** `losses` and `leave` in `core/session.ts`
   throw. A device that gets `401` with `delete_copy` keeps its copy. This is task 1205.
-- **An older schema.** The database has one schema so far, so nothing has been migrated.
-  This is task 1206.
 
 [TASK.md](TASK.md#phase-2-client-core) has the order of these tasks. The
 [tests of the client](TESTING.md#the-client-without-a-browser) say what proves the rest.
