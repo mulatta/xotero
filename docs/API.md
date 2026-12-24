@@ -387,7 +387,7 @@ outcome repeats the `id` as the request wrote it.
 | `item.link` | `item`, `other`, `present`, `base` | Sets the link between the two items to `present`. |
 | `record.trash` | `record`, `trashed`, `base` | Sets the cell `trashed` of a record of any kind. |
 | `record.move` | `record`, `parent`, `base` | Sets the cell `parent` of a note, an attachment or a collection. |
-| `record.purge` | `record`, `base` | Deletes the cells of the record and sets its cell `purged` to `true`. |
+| `record.purge` | `record`, `base` | Deletes the cells of the record and of every record below it, and sets the cell `purged` of each to `true`. |
 | `tag.color` | `tag`, `color`, `base` | Sets the cell `color:<tag>` of the library. |
 
 - `item`, `note`, `attachment`, `annotation`, `collection`, `record` and
@@ -414,7 +414,8 @@ outcome repeats the `id` as the request wrote it.
 - `base` is the version of the cell that the user saw. It is the ID of the
   command that wrote the cell, or `null` when the user saw no such cell. A
   command that takes `base` must send the key, also for `null`. The `base`
-  of `record.purge` is the [digest of the record](#digest-of-a-purge).
+  of `record.purge` is the [digest of the record and of the records below
+  it](#digest-of-a-purge).
 - `item.link` writes one cell for both directions. The cell is on the item
   with the lower ID and has the name `link:<ID of the other item>`. IDs
   compare as their lowercase text.
@@ -422,6 +423,13 @@ outcome repeats the `id` as the request wrote it.
   collection or the other item to exist. With `false` they do not.
 - A purge is the only command that removes cells. The cell `purged` stays,
   and no later command can create a record with that ID.
+- A purge takes a record with every record below it, or nothing. A record is
+  below another when its cell `parent` holds the ID of that record or of a
+  record below it. The purge of an item takes its notes, its attachments and
+  their annotations. The purge of a collection takes the collections in it.
+  An item is not below its collection. Every record that the purge takes
+  gets the cell `purged` with the number of the command and its ID as the
+  version.
 
 #### Fields and values
 
@@ -460,7 +468,7 @@ Every outcome has `id` and `result`.
 | Result | Meaning |
 | --- | --- |
 | `applied` | The cell holds the value of the command. The outcome also has `number` and `version`. |
-| `conflict` | The cell has another version than `base` and another value, or `base` names a version and no such cell exists. For a creation, the record exists. For a purge, the digest differs or the record has a child. |
+| `conflict` | The cell has another version than `base` and another value, or `base` names a version and no such cell exists. For a creation, the record exists. For a purge, the digest differs, and the purge deletes no record. |
 | `gone` | The record does not exist in this library or was purged. The same holds for a parent, a collection or another item that the command names. |
 | `denied` | The credential may not write to the library, or the command is `attachment.set_file` and the credential may not change the files of the library. [Permissions](#permissions) has the rules. |
 | `file_missing` | The command is `attachment.set_file`, and the server holds neither a file with that SHA-256 nor a finished upload of it by this account in this library. |
@@ -561,14 +569,17 @@ With `now` as the time of the library, the bounds are these.
 A command builds on an `early` command that comes before it in the request
 in three cases. Its `base` is the `id` of that command. Or that command
 creates the record that it changes or names as parent, collection or other
-item. Or it purges a record that the `early` command creates, changes or
-purges.
+item. Or it is a purge, and the `early` command changes a record that the
+purge takes, creates or moves a record below one of them, or is a purge
+that takes one of them.
 
 #### Digest of a purge
 
-`record.purge` sends in `base` a digest of every cell of the record as the
-client saw it. The server computes the digest of the cells that it holds
-and answers `conflict` when the two differ.
+`record.purge` sends in `base` a digest of every cell of the record and of
+every record below it, as the client saw them. The server computes the
+digest of the records and cells that it holds and answers `conflict` when
+the two differ. A cell with another version changes the digest. So does a
+cell more or less, and a record that came below the record or left it.
 
 1. Take every cell of the record: `purged`, `parent`, `trashed`, the
    fields, and the cells named `tag:<tag>`, `collection:<ID>` and
@@ -578,7 +589,14 @@ and answers `conflict` when the two differ.
    `DOI` comes before `abstract`.
 3. Feed SHA-256, for each cell in that order, the UTF-8 bytes of the name,
    one zero byte and the 16 bytes of the version.
-4. Write the 32 bytes of the result as 64 lowercase hexadecimal digits.
+4. Sort the records below the record by the 16 bytes of their IDs in
+   ascending order. For each of them, feed one zero byte and the 16 bytes
+   of its ID, and then its cells as in steps 1 to 3.
+5. Write the 32 bytes of the result as 64 lowercase hexadecimal digits.
+
+The name of a cell is never empty, so a zero byte in the place of a name
+begins the next record. A record with no record below it has the digest of
+its own cells.
 
 A record with the cells `purged` and `type` at the version
 `01a28dbe-7901-7b6e-a3d2-4c8e1f5a9b70`, `title` at
@@ -586,8 +604,19 @@ A record with the cells `purged` and `type` at the version
 `01a28dbf-63a9-7e20-b46c-1d8f3a5c7e92` has the digest
 `54e51999ee2ed2e4b58e7e025595771f402bc166946d38b8e56df84521621457`.
 
-A purge of a record that has a child is `conflict` whatever the digest. A
-child is a record whose cell `parent` holds the ID of the record.
+Give that record two records below it. One is an attachment with the ID
+`01a28dbf-9c2d-7b15-a8f4-3e6d1c9b5a72` and the cells `purged` and `parent`
+at the version `01a28dbf-9c2e-7d40-b7a5-4f8e2d0c6b93`. The other is a note
+with the ID `01a28dc0-1f4e-7c3a-9d52-6b8e0a7f4c19` and the cells `purged`,
+`parent` and `text` at the version `01a28dc0-1f4f-7a81-8e63-2c9d5b7a1f04`.
+The attachment comes first, because its ID is lower. The digest is
+`94db7f048a0c1524e2ade354ff1abc3deca554c9d2f84c379c35ebb3e2ae960a`.
+
+A record with more cells below it than [a request may purge](#limits)
+cannot be purged with one command. The client first purges records below
+it, each with a command of its own. The server decides each of these
+commands alone. What one of them deleted stays deleted when a later purge
+is refused.
 
 #### Limits
 
@@ -596,7 +625,7 @@ child is a record whose cell `parent` holds the ID of the record.
 | Request body, after decoding when it is sent with gzip | 16 MiB | `413` |
 | Commands in a request | 100 | `413` |
 | Commands, entries of `values` and creators in a request, counted together | 20,000 | `413` |
-| Cells of the records that the commands of a request purge | 10,000 | `413` |
+| Cells of the records that the commands of a request purge, the records below them included | 10,000 | `413` |
 | Records above the records that the commands of a request move or create | 10,000 | `413` |
 | A text value | 64 KiB | `invalid` with the rule `limit` |
 | The text of a note | 2 MiB | `invalid` with the rule `limit` |
@@ -608,6 +637,13 @@ child is a record whose cell `parent` holds the ID of the record.
 
 The limits on values count the bytes of the decoded text in UTF-8, not the
 bytes of its JSON form.
+
+The records below a purged record include a record that another command of
+the request creates or moves below it, with the records below that one. The
+server counts them whether or not it applies that command. A record that
+the request moves does not count by that alone. A record that is below a
+purged record before the request counts also when the request moves it
+away.
 
 #### Answers to a whole request
 
@@ -675,10 +711,13 @@ The page has these keys.
 | `head` | The last number of the library, read in the same snapshot as the cells. |
 | `changes` | The entries, in ascending order of `number`. |
 
-An entry holds the cells that have one number. They are the cells that one
-command wrote and that no later command wrote again. The feed holds the
-present cells only, so a cell that changed twice appears once, at its last
-number. In the example the title is no longer in the entry of the creation.
+An entry holds the cells of one record that have one number. They are the
+cells that one command wrote to the record and that no later command wrote
+again. The feed holds the present cells only, so a cell that changed twice
+appears once, at its last number. In the example the title is no longer in
+the entry of the creation. A purge writes to its record and to every record
+below it, so these records have an entry each with the number of the purge.
+No other command gives two entries one number.
 
 | Key | Value |
 | --- | --- |
@@ -710,11 +749,14 @@ UTF-8 bytes and lists the cell `text` under `large`. The version of that
 text is the `command` of the entry. The client reads the text from the
 [route for the text of a note](#text-of-a-note).
 
-A page ends before the entry that would be its 1,001st, and before an entry
-that would take the encoded entries past 4 MiB. It always holds whole
-entries and at least one, so one large entry can pass 4 MiB. `through` is
-the number of the last entry when the page ended at a limit, and `head`
-when no entry is left. The client has the whole library when `through`
+A page holds every entry of a number or none of them. It ends before the
+entry that would be its 1,001st, and before an entry that would take the
+encoded entries past 4 MiB. When that entry is not the first of its number,
+the page ends before the first entry of that number. A page holds at least
+one number, so its first number can pass a limit: one large entry can pass
+4 MiB, and the purge of a record with many records below it can pass 1,000
+entries. `through` is the number of the last entry when the page ended at a
+limit, and `head` when no entry is left. The client has the whole library when `through`
 equals `head`. An `after` at or above `head` returns no entry and `head`
 as `through`. The server does not refuse an `after` above `head`.
 

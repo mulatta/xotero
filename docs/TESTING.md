@@ -134,10 +134,12 @@ and reloads, and compares the lists after each step with lists that it computes 
 nothing. It and `read.test.ts` read the query plans and fail on a scan that they do not expect.
 
 **Schedules against a model server.** `client/test/server.ts` is a small server in memory
-that decides commands as [API.md](API.md#how-a-command-is-decided) says. `server.test.ts`
+that decides commands as [API.md](API.md#how-a-command-is-decided) says, with one exception.
+It refuses the purge of a record that has a record below it, where the server takes the
+records below with it. Nothing in the client sends such a purge yet. `server.test.ts`
 plays traces of `integration/tests/traces.rs` on it, so a difference between the two servers
-shows. `client/test/schedule.ts` runs two devices of two accounts against it, in a random
-order that a seed fixes. It loses, repeats and reorders messages, kills a device at any
+shows. It plays no trace of a purge with records below. `client/test/schedule.ts` runs two
+devices of two accounts against it, in a random order that a seed fixes. It loses, repeats and reorders messages, kills a device at any
 statement, cuts pages short, moves the clocks and restores the server. It also brings a device
 to the schema of `next.ts`, with kills inside the migration. After each step it
 checks these points:
@@ -415,6 +417,12 @@ in `xotero/src/limits.rs`, so a raised limit makes a larger request. A test in
 limit that costs no memory. A kind of work without a worst request fails a
 test too, and so does a route above `Small` that no worst request of its kind calls.
 
+A purge reads the record with every record below it, and one limit counts
+the cells of all of them. So the request that reads the most rows purges
+records whose cells add up to that limit, beside a move below a chain of as
+many parents. A second request purges one item with 4,999 notes, which is
+the most records that one command deletes.
+
 The server of these tests runs on one processor. The kernel counts resident
 pages for each processor and adds them up later, so the peak that it reports is
 several MiB off when many processors take part.
@@ -458,7 +466,7 @@ the model can switch one rule off. `rules.rs` holds a table with every field.
 A rule of the server names the integration tests that are there to fail when
 the server drops the rule. A rule of the client names tests of
 `client/src/core` in the same way, by their file, their group and their title. The
-table has 21 rules of the server and 31 of the client.
+table has 23 rules of the server and 31 of the client.
 
 A test in `rules.rs` reads the type `Rules` from the spec. It fails when the
 spec has a rule that the table lacks, when the table has a rule that the spec
@@ -472,13 +480,38 @@ prove that the named tests fail.
 `traces.rs` replays the traces of
 [`spec/sync_test.qnt`](../spec/sync_test.qnt) against the server. Each test
 is one trace, translated by hand, with a call for each step of the model.
-`purgeThenChildTest` and `childThenPurgeTest` have two tests each, one where
-the child is created and one where it is moved. A small scripted client in
+`purgeThenChildTest`, `childThenPurgeTest` and
+`lateAnswerAfterFamilyPurgeTest` have two tests each, one where the child is
+created and one where it is moved. A small scripted client in
 `support/play.rs` plays the steps. Its `Play` holds two clients with an
 outbox, a cursor and a copy each, and the requests, the answers and the
 texts of notes that are on their way. So a test can deliver a request twice,
 lose an answer, deliver answers out of order and put a command aside, as a
 trace does.
+
+Three rules of the table say that a purge takes a record with every record
+below it, or nothing.
+
+| Rule | What the server does | Tests of the server |
+| --- | --- | --- |
+| `purgeTakesFamily` | A purge deletes the records below with the record, under one number | `a_purge_takes_the_records_below_under_one_number`, `a_purge_of_a_record_below_leaves_the_records_above_and_beside_it`, `family_purge` |
+| `digestNamesFamily` | The digest names the cells of the records below too | `the_digest_of_a_purge_names_the_cells_of_the_records_below`, `a_purge_and_a_child_refuse_each_other`, `child_then_purge_created`, `child_then_purge_moved` |
+| `familyOneFate` | A purge that is refused deletes no record | `a_purge_that_is_refused_deletes_no_record_below`, `change_then_family_purge` |
+
+`files.rs` has the case that these rules are for, in
+`a_late_deletion_takes_an_item_with_its_note_its_file_and_the_bytes_or_nothing`.
+One device deletes an item for good, with its note and its file, while another
+device changes the title, takes the item out of the trash or edits the note.
+The test runs each change in both orders of arrival. Either the item is there
+with its note, its file row and the object in the bucket, or the three records
+are purged, the file row is gone and the garbage collection deletes the object.
+
+`commands.rs` has two more cases. A record that a command moves below an item
+goes with the item when the same request purges it. A family of 5,000 notes
+does not fit one request and is refused with 413. It is then deleted in 18
+posts, the last of which takes the item with 3,264 notes. The test sends the
+first 10 posts, drops the answer to the tenth, and sends the tenth again with
+the 8 posts after it from a new session.
 
 A second table in `rules.rs` lists every `run` of `spec/sync_test.qnt` with
 the tests that replay it. `secondTabTest` is left to the client, because

@@ -266,7 +266,8 @@ rows whose field is `parent` and finds the children of a record.
   values does not exist.
 - A record has no table. Its life is the cell `purged`. A creation writes it
   with `false`. A purge deletes the other cells of the record and writes it
-  with `true`. That row is the tombstone of the record.
+  with `true`. That row is the tombstone of the record. A purge does this to
+  the record and to every record below it, under one number.
 - Every row of `cells` carries the kind of its record as a number from 0 to 5,
   so the feed reads one index and joins nothing. The kind of a record never
   changes.
@@ -328,30 +329,54 @@ earlier one. `into_writes` returns the rows to write.
    Another epoch than the request named is 409. Both leave the transaction
    without a write.
 6. It takes the time as the later of `time_ms` and the clock.
-7. When a command sets a file or purges a record, it reads what
+7. When a command purges a record, it reads the IDs of that record and of
+   every record below it, with one recursive statement over
+   `cells_children_idx`. The statement also follows the parents that the
+   moves and the creations of the request name, because an earlier command
+   of the request can put a record below the purged one. It reads the
+   records as they are before the request, so a record that the same
+   request moves out from below a purged record still counts. More than
+   10,000 IDs end the request with 413.
+8. When a command sets a file or purges a record, it reads what
    [a file command](#a-file-command-in-the-request-for-commands) needs and
    locks the keys of the objects.
-8. It reads all rows that the commands need, in at most five statements.
+9. It reads all rows that the commands need, in at most four statements.
    These are the outcomes of the command IDs, the cells that the commands
    name with the cell `purged` of every record they name, the parents above
-   each new parent, and for a purge all cells of the record and its
-   children. A value comes back only where the decision compares it. That
-   is when the cell has another version than the base and as many bytes as
-   the value of the command, and always for `purged` and `parent`. A request
-   that would read more than 10,000 parents, or more than 10,000 cells of
-   purged records, ends with 413 and writes nothing.
-9. `decide` runs in memory. Each command that writes takes the next number
-   above `head`, under the lock.
-10. The transaction writes the file rows, deletes the cells of purged
+   each new parent, and all cells of the records of step 7. A value comes
+   back only where the decision compares it. That is when the cell has
+   another version than the base and as many bytes as the value of the
+   command, and always for `purged` and `parent`. A request that would read
+   more than 10,000 parents, or more than 10,000 cells of the records of
+   step 7, ends with 413 and writes nothing.
+10. `decide` runs in memory. Each command that writes takes the next number
+    above `head`, under the lock.
+11. The transaction writes the file rows, deletes the cells of purged
     records except `purged`, upserts the written cells, upserts the
     outcomes, writes `head` and `time_ms` to the library row, runs the
     cleanup of outcomes and commits.
-11. The handler answers with the epoch and the outcomes in the order of the
+12. The handler answers with the epoch and the outcomes in the order of the
     commands.
 
 One command decides in this order: a remembered outcome, the kind of ID,
 `early`, `expired`, the form and the limits, the permission, the state of
 the records, the base and, for a file, whether the file is stored.
+
+A purge is decided for the record and every record below it, as the cells in
+memory hold them after the earlier commands of the request. The decision
+computes the [digest](API.md#digest-of-a-purge) of all their cells. When it
+is the digest that the command names, every one of these records gets its
+tombstone under one number. When it differs, the purge is `conflict` and
+deletes none of them. So a permanent deletion on one device cannot delete
+the notes and files of an item that another device changed in the meantime:
+the change gives the item another digest, and the item keeps everything
+below it. The decision also refuses a purge when it has not read every cell
+of a record below. Step 7 reads them all, and the check keeps a later change
+of that read from deleting a record unseen.
+
+A record with more than 10,000 cells below it does not fit one request. The
+client then purges parts of it with commands of their own, and each part is
+decided alone. A part stays deleted when the purge of the rest is refused.
 
 ### Time of a library
 
@@ -384,10 +409,12 @@ then declares a cursor over the cells of the library above `after` in the
 order of their numbers, which `cells_feed_idx` gives, and fetches 512 rows
 at a time. The builder in `feed.rs` writes each row into the answer when it
 arrives, so the server holds one row beside the answer. It groups the rows
-of one number into an entry and says when the page is full, at 1,000
-entries or 4 MiB. It then drops the rows that are left of the 512, and the
-transaction fetches no further. A page holds whole numbers only, and at
-least one.
+of one record and one number into an entry. A purge writes one row to each
+record that it deletes, so its number has an entry for each of them. The
+builder says when the page is full, at 1,000 entries or 4 MiB, and takes
+back the entries of a number that passes either. It then drops the rows that
+are left of the 512, and the transaction fetches no further. A page holds
+whole numbers only, and at least one.
 
 The query returns no value for the text of a note above 64 KiB decoded, and
 the builder lists that cell under `large`. The route for the text of a note
@@ -679,7 +706,8 @@ Under the lock of the library row, and only when a command of the request
 sets a file or purges a record:
 
 1. The transaction reads the file rows of the attachments that those
-   commands name. Nobody else changes them while the library is locked.
+   commands name, and of every record below a record that they purge. Nobody
+   else changes them while the library is locked.
 2. It locks the keys that the commands name and the keys of those rows, in
    the order of their lock IDs.
 3. It reads which of the named keys a file row of any other attachment
@@ -1125,6 +1153,13 @@ The table `need` names the edits without an outcome that a new edit builds on: i
 the versions that a purge names, and the creations of the records in the command. When
 an edit goes aside, all waiting edits that need it go with it. An edit that takes the place
 of another one gets rows of its own, because it can name another parent.
+
+A draft of a purge names the cells of its record as the user saw them, and in `below` the
+cells of each record below it. `core/command.ts` makes the digest of all of them, and the
+purge builds on every waiting edit whose version it names in either. The edit itself writes
+the cell `purged` of its own record only. The tombstones of the records below come with the
+page. No screen sends `below` yet: the reader purges annotations, which have nothing below
+them.
 
 An edit becomes `applied` through its own outcome, through a page that names it as the
 version of a cell, or through a later edit that has it as its base and wrote. An applied

@@ -167,7 +167,7 @@ Authorization: Bearer <access token>
 | `record.move` | Gives a note, attachment or collection another parent | The cell |
 | `item.link` | Links two items, or removes the link | The cell |
 | `tag.color` | Sets the colour of a tag in the library | The cell |
-| `record.purge` | Deletes a record that has no children | A digest of the names and versions of all cells of the record as the user saw them |
+| `record.purge` | Deletes a record with every record below it | A digest of the names and versions of all cells of these records as the user saw them |
 
 A change of the item type removes nothing. A field that the new type does not
 use stays stored and is not shown.
@@ -183,11 +183,25 @@ a membership to true needs its collection or its other item to live in the libra
 and is `gone` otherwise. A command that removes a membership checks only the item
 that holds the cell. For a link that is the item with the smaller id.
 
-A purge is the only command that destroys data. Its digest is SHA-256 over the name
-and the version of every cell of the record, the cell `purged` among them, in
-ascending order of the names. [API.md](API.md#digest-of-a-purge) gives the bytes. The
-server computes the same digest and answers `conflict` when it differs. A purge of a
-record that has a child is `conflict` too.
+A purge is the only command that destroys data. It deletes a record with every record
+below it: the notes and files of an item, the annotations of a file, the collections in
+a collection. An item is not below its collection. The digest is SHA-256 over the name
+and the version of every cell of all these records, the cells `purged` among them.
+[API.md](API.md#digest-of-a-purge) gives the bytes. The server computes the same digest
+over the records that it holds and answers `conflict` when it differs. It deletes
+nothing then. So a change that another device made to the record, or to any record
+below it, keeps all of them, and so does a record that came below it or left it since.
+An applied purge writes the cell `purged` of every one of these records under one
+number.
+
+A note or a file can still be purged alone, because nothing is below a note, and only
+its annotations are below a file.
+
+A request purges at most 10,000 cells, as the [limits](#limits) say. A record that another
+command of the request moves below a purged record counts with it. For a record with
+more cells below it, the client purges records below it first, each with a command of
+its own. The server decides each command alone. What an earlier one deleted stays
+deleted when the last one is refused.
 
 A command builds on another when it names it as its base or in its digest, or when the
 other one creates the record that it changes or the parent that it names.
@@ -211,8 +225,8 @@ other one creates the record that it changes or the parent that it names.
    day still gets its answer the day after.
 
    The server cannot read the versions out of the digest of a purge. So a purge is
-   `early` when an `early` command of the request creates, changes or purges its
-   record. A command that names the record of an `early` creation as its collection, or
+   `early` when an `early` command of the request changes or purges a record that it
+   deletes, or creates or moves a record below one of them. A command that names the record of an `early` creation as its collection, or
    as the other item of a link, is `early` too.
    [ADR 1002](adr/1002-commands-and-change-feed.md#verification) says where this is
    stricter than the model.
@@ -359,7 +373,7 @@ new ids.
 | `filename` of a file | 1,024 bytes |
 | `content_type` of a file | 255 bytes |
 | Names and cells in a request | 20,000 |
-| Cells of the records that a request purges | 10,000 |
+| Cells of the records that a request purges, the records below them included | 10,000 |
 | Records above the records that a request moves or creates | 10,000 |
 
 Limits on values count decoded bytes. One byte can take six in JSON, so a
@@ -401,8 +415,8 @@ GET /v1/libraries/{library}/changes?epoch=5f0c…&after=1007
   between the two reads would be skipped for good.
 - A page holds whole numbers. `through` is the last number of the page. When no
   entry is left, `through` is `head`. A page ends at 1,000 entries or 4 MiB. It holds
-  at least one whole number, so it can be as large as one encoded command. The
-  server reads cells until the page is full and not beyond.
+  at least one whole number, so it can be as large as one encoded command, or as the
+  entries of one purge. The server reads cells until the page is full and not beyond.
 - Every entry names the account whose command wrote its cells. The entry that holds the
   cell `purged` also names a time. With the value `false` it is the first entry of the
   record, and its account and time are those of the creation. With `true` they are
@@ -410,7 +424,9 @@ GET /v1/libraries/{library}/changes?epoch=5f0c…&after=1007
 - A purged record appears as one cell, `purged`. The client drops its other cells, its own
   applied values among them, and shows no waiting edit of the record, which stays in the
   outbox until its answer. An answer that arrives later for another cell of that
-  record adds no value.
+  record adds no value, also when it answers the creation of the record. A purge gives
+  an entry for each record that it deleted, all with its number, so a page delivers all
+  of them or none.
 - The client applies a page and moves its cursor to `through` in one local
   transaction. It ignores a page with another epoch, or whose `after` is not its
   cursor.

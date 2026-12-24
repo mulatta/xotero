@@ -130,7 +130,7 @@ whole-item documents do not allow.
 loses and repeats messages. A user may edit from any value that their client ever
 showed, which stands for editors left open. The model has the rule of the ticket with
 the clocks of both sides, a restore, commands put aside, a second record with a parent,
-and a note whose text the feed leaves out. It states thirteen properties.
+and a note whose text the feed leaves out. It states fourteen properties.
 
 - No command is decided twice in one history of the server.
 - A command whose outcome the server holds is never called expired.
@@ -152,6 +152,7 @@ and a note whose text the feed leaves out. It states thirteen properties.
 - A client that knows of a purge shows nothing else of the record, and no waiting edit
   of it.
 - No live record is inside a purged one.
+- A child is purged only with the record that it was in.
 
 The base check makes the first and the fourth true where time plays no part. The others
 depend on how the rules work together. One more property says that the copies become
@@ -159,7 +160,7 @@ equal once edits stop.
 
 Each of [the instances](../../spec/sync_instances.qnt) allows one case, because TLC
 cannot search the model with every case at once. The Nix check searches every state of
-these twenty-three and finds no violation.
+these twenty-five and finds no violation.
 
 | Instance | Case | States |
 | --- | --- | --- |
@@ -180,10 +181,11 @@ these twenty-three and finds no violation.
 | `syncExpired` | an expired command and an edit that builds on it | 392,045 |
 | `syncLateAnswer` | an answer that comes after `expired` | 6,638 |
 | `syncEarly` | an `early` command and an edit on it that sets the old value back | 94,924 |
-| `syncFamily` | a child created against the purge of its parent | 139,524 |
-| `syncFamilyMoved` | a child moved against the purge | 131,332 |
+| `syncFamily` | a child created against the purge of its parent | 164,356 |
+| `syncFamilyMoved` | a child moved against the purge | 154,820 |
+| `syncFamilyWhole` | a purge of a record and its child against an edit of the record or a move of the child | 262,340 |
 | `syncFamilyCreation` | a child created in a record whose creation was put aside | 184,362 |
-| `syncMoveReplaced` | a move that another one replaces, with a creation put aside | 623,510 |
+| `syncMoveReplaced` | a move that another one replaces, with a creation put aside | 658,219 |
 | `syncNote` | the text of a large note after an edit | 98,308 |
 | `syncNotePurge` | the text after a purge | 173,764 |
 | `syncNoteRestore` | the text after a restore | 22,390 |
@@ -213,7 +215,7 @@ It found no violation.
 For each searched instance the check also shows that it reaches its case, with a trace
 or with a sample.
 
-[Fifty-one more instances](../../spec/sync_variants.qnt) and two tests each drop a
+[Fifty-five more instances](../../spec/sync_variants.qnt) and two tests each drop a
 rule, and the check expects each to break a property.
 One rule of the model has no such instance: that the text of a note is stored only when
 its answer has the epoch of the copy. A version is the id of one command, and a command
@@ -239,7 +241,7 @@ that creates its record or the parent that it names. Commands that were put asid
 out oldest first, and one that builds on another waits for its outcome. A client that
 learns of a purge shows no waiting edit of the record. A client keeps the text of a
 large note of its own when the feed delivers the entry without it. A creation or a move
-into a purged record is refused, and so is the purge of a record that has a child. After
+into a purged record is refused, and a purge takes a record with its child or nothing. After
 a restore the first copy is shown until a page of the second ends at the `head` that it
 names. An edit that replaces another waits for what it builds on itself, and not for what
 the replaced one built on. A command put aside waits also for one in the outbox.
@@ -251,8 +253,9 @@ The server is stricter than the model in one place, on purpose. In the model a p
 builds on an `early` command when its digest names the id of that command as a
 version, and the model reads the versions out of the digest. The digest that a client
 sends is a hash and does not show them. So the server answers a purge with `early`
-when an `early` command of the same request creates, changes or purges its record. The
-model has no collections and no links. The server also answers `early` to a command
+when an `early` command of the same request changes or purges a record that it deletes,
+or creates or moves a record below one of them. The model has no collections and no
+links. The server also answers `early` to a command
 that names the record of an `early` creation as its collection or as the other item of
 a link. An `early` answer decides nothing, and the client sends the command again, so
 the wider rule can only delay a command. The third property holds on the server with
@@ -260,7 +263,7 @@ this wider meaning of building on. The model stays as it is.
 
 The model does not show that the API as a whole is right. It leaves out permissions,
 limits, a command on several cells other than a creation and a purge, more than two
-records, the purge of a child, the trash, an id that is used for two commands, and time
+records, the purge of a child alone, the trash, an id that is used for two commands, and time
 together with convergence. It counts three units of time where the API has 90 days and
 one where the API has a day.
 [The file protocol](../../spec/uploads.qnt) has a model of its own. The prototype has
@@ -282,5 +285,8 @@ to test these points.
   so the batch limit also bounds the wait.
 - Deletions take space forever. Removing them needs a rule for clients that
   return after it.
+- A purge deletes a record with every record below it, and its digest names
+  the cells of all of them. [API-NEXT.md](../API-NEXT.md#commands) has the
+  rule.
 - Every cell carries a version of 16 bytes. 100,000 items give millions of
   cells. The size and the write cost have to be measured in the prototype.
