@@ -53,6 +53,7 @@ const names = [
   "a late deletion",
   "quick hands",
   "a file in the reader",
+  "a press while the page changes",
   "pictures",
 ] as const;
 type Name = (typeof names)[number];
@@ -1949,6 +1950,32 @@ async function inReader(at: Trial): Promise<void> {
   }
 }
 
+async function slowPress(at: Trial): Promise<void> {
+  const tab = await at.device(0).open(at.user);
+  await create(tab, "Book", "Alpha");
+  await synced(tab);
+  const relate = tab.getByRole("button", { name: "Relate an item" });
+  await until("a press on the button", async () => {
+    const { x, y } = await relate.evaluate((button) => {
+      button.scrollIntoView({ block: "center" });
+      const { left, top, width, height } = button.getBoundingClientRect();
+      return { x: left + width / 2, y: top + height / 2 };
+    });
+    await tab.mouse.up();
+    await tab.mouse.move(x, y);
+    await tab.mouse.down();
+    return relate.evaluate((button) => button.matches(":active"));
+  });
+  await drop(tab, '.pane section:has-text("Files, links and notes")', "One.txt");
+  await tab.getByText("1 file added").waitFor();
+  await sleep(11_000);
+  await tab.mouse.up();
+  await tab.getByRole("dialog", { name: "Relate an item" }).waitFor();
+  await press(tab, "Cancel");
+  await paneOf(tab).getByRole("button", { name: "Show One.txt" }).waitFor();
+  await tab.getByText("The browser may delete the copy on this device").waitFor();
+}
+
 const scenarios: Record<Name, (at: Trial) => Promise<void>> = {
   "the scope, online": scope(true),
   "the scope, offline": scope(false),
@@ -1962,6 +1989,7 @@ const scenarios: Record<Name, (at: Trial) => Promise<void>> = {
   "a late deletion": lateDeletion,
   "quick hands": quickHands,
   "a file in the reader": inReader,
+  "a press while the page changes": slowPress,
   pictures,
 };
 const waiting = names.filter(
