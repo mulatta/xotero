@@ -210,9 +210,16 @@ in Node has a document, so the focus, the dialogs and the real service worker ar
 **The library.** The tests in `client/src/library` cover what needs no document: the text of a
 field from the first key until it is stored, the selection, the edits of many records, the fields of
 each type, and what is left of a text from somebody else. `search.test.ts` in `client/src/host`
-holds the four answers of a search in files. Lists and dialogs are left to the [trial of the
-library](#the-library-in-a-browser). `styles.test.ts` in `client/trial` fails when the style sheets
-of the library and of the reader use one class for two things.
+holds the four answers of a search in files. `translation.test.ts` beside it covers each reason why
+the translation service gave nothing, a session that was refreshed, and a device without a
+connection, which sends nothing. `adding.test.ts` has a test for each field, type and form of a
+creator that a [found item](API.md#items-of-an-answer) can have, the hostile parts of a note, the
+forms of an identifier, the lines that stay after an add, the files that the device refuses, and the
+layouts of BibTeX in which an entry names a file. `incoming.test.tsx` renders the names that the
+client does not know. `exporting.test.ts` covers an export of several requests. Lists and dialogs
+are left to the [trial of the library](#the-library-in-a-browser). `styles.test.ts` in
+`client/trial` fails when the style sheets of the library and of the reader use one class for two
+things.
 
 **Notes.** The tests in `client/src/note` need no document either, because the client reads the
 text of a note itself. `tree.test.ts` has a test for each rule of the parser, the attacks of
@@ -1205,6 +1212,60 @@ To run it by hand, set the variables of the trials above and add `openssl` to `P
 node trial/library.ts --browser=firefox --only="by keyboard" --pictures=/tmp/pictures
 ```
 
+#### Identifiers, files and export in a browser
+
+`checks.x86_64-linux.client-lookup-chromium` and `client-lookup-firefox` run
+[`lookup.ts`](../client/trial/lookup.ts) in the same way, with two devices for each scenario. The
+process for files is the real translation server, because a conversion and an export need no
+network. [`translator.ts`](../client/trial/translator.ts) starts it on a Unix socket. It also has a
+fake process for lookups, because the real one asks services on the internet. The trial starts
+xotero three times: with both processes, without any, and with a wait of 2 seconds for a slot and 8
+seconds for an answer.
+
+- **By identifier.** Seven lines give two items, nothing, a refused answer and three texts that the
+  server does not take. One of them is a DOI with a `#`, and one is longer than a request may be.
+  Before the click the server gets no command and the list stays empty. The items are in the open
+  collection afterwards, and the five other lines are still in the field. One item is edited without
+  a connection, and a second device has all of it.
+- **From a file.** 130 entries of RIS from a chosen file and one of BibTeX from a dropped one, with
+  creators, tags, a note and the name of an attached file.
+- **An export.** The library, a collection and the selection, in both formats. The trash and a note
+  are not in the file. A selection without an item makes no file, and a change that was not sent is
+  named. An entry that is too large by itself is named too.
+- **A large export.** 620 items with equal titles become one BibTeX file with 620 different keys.
+  The service is slow after the first of two parts, and one click asks only for the second. When the
+  user changes the format instead, the file begins anew and has entries of the new format only.
+- **What can go wrong.** Offline, no answer, no service, a busy one, a slow one and an ended session
+  each show their own line, and the identifiers or the file stay. The trial counts the requests:
+  none is sent offline or afterwards by itself, and a service that is missing is asked once and not
+  for each line. The connection is lost after the first of three lines, its item is added, and the
+  other two lines stay. A file that is too large, empty, no UTF-8 or no RIS or BibTeX is not sent,
+  and neither are two files at once. The tab objects to being closed while a dialog holds work.
+- **While it adds.** 5,000 entries are added and the dialog is cancelled. The add goes on, and at its
+  end the selection and the focus are still in the field where the user went. A line that is typed
+  during an add stays.
+- **A full disk.** The space of the site ends in the middle of 3,000 entries. The dialog says how
+  many are stored, and after there is room again "Add" stores the rest, none of them twice. This runs
+  in Chromium only, because Firefox lets no trial set the space of a site.
+- **A library to read.** The right to add goes away while the dialog is open, and "Add" does
+  nothing. A reader may export.
+- **Hostile answers.** A title, a tag and a note with HTML and scripts, an address with
+  `javascript:`, and names of 60,000 letters without a space. Nothing runs, nothing gets wider than
+  its place, no link is made and no request leaves for another site, in the preview and after the
+  sync on both devices.
+- **The largest file.** 1.04 MB of short entries, 29,198 of them, reach the server whole.
+- **By keyboard alone.** The keys add from identifiers and a file and export. The focus is never
+  lost.
+
+The trial looks for controls without a name in each dialog. Not covered are the services on the
+internet, a screen reader, and a file that is dragged from the desktop, for which the trial makes
+the event itself. To run it by hand, set `TRANSLATION_SERVER` to the program of the package
+`translation-server` beside the variables of the library trial.
+
+```sh
+node trial/lookup.ts --browser=firefox --only="hostile,an export"
+```
+
 #### The PDF reader in a browser
 
 `checks.x86_64-linux.client-reader-chromium` and `client-reader-firefox` run
@@ -1552,6 +1613,8 @@ The flake registers these checks on x86_64-linux:
 - `checks.x86_64-linux.client-frame-firefox`
 - `checks.x86_64-linux.client-library-chromium`
 - `checks.x86_64-linux.client-library-firefox`
+- `checks.x86_64-linux.client-lookup-chromium`
+- `checks.x86_64-linux.client-lookup-firefox`
 - `checks.x86_64-linux.client-notes-chromium`
 - `checks.x86_64-linux.client-notes-firefox`
 - `checks.x86_64-linux.client-reader-chromium`

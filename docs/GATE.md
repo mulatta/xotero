@@ -1446,3 +1446,27 @@ first note would take this back. It is not built.
 
 Not measured: the laptop, a person who types, an input method, a note with many images and the
 memory of the tab.
+
+## 1307: the largest file of references
+
+The [trial](TESTING.md#identifiers-files-and-export-in-a-browser) adds a RIS file of 1.04 MB with
+29,198 entries that have a title and nothing else. The server converts at most 1 MiB. The times are
+in seconds, as median and range.
+
+| | Chromium 156, 5 runs | Firefox 157, 4 runs |
+| --- | --- | --- |
+| From the choice of the file to the preview | 5.5, 4.5 to 6.0 | 5.9, 5.0 to 9.3 |
+| From "Add" until all items are on the device | 46, 16 to 128 | 49, 34 to 76 |
+| From then until the server has all of them | 52, 14 to 115 | 78, 51 to 166 |
+
+The items go into the database in 146 edits, one transaction each, and to the server in at least 292
+requests of 100 commands. The sync works during both rows. Other builds ran on the machine, which has
+48 cores. Its load average over one minute, read at the end of each run, was between 5.5 and 119. In
+each browser the shortest times are from the run that ended with the lowest load, which was 18 in
+Chromium and 5.5 in Firefox. The one in Chromium also had its database in memory. The load during the
+file itself was not recorded. So the trial does not tell how much of the range comes from the other
+builds, and it does not tell the disk, the processor and the browser apart. One more run in Firefox
+was cut off after 4 minutes and is not counted.
+
+Not measured: a quiet machine, the laptop, and the time of a real lookup, which depends on the
+services on the internet.

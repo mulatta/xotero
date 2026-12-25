@@ -99,6 +99,12 @@ only.
 annotation. A [trial](TESTING.md#the-pdf-reader-in-a-browser) plays each sentence of the row in Chromium and
 Firefox.
 
+1307 is done. [DESIGN.md](DESIGN.md#identifiers-files-of-references-and-export) describes the
+dialogs and what each says when the service or the connection is missing. A
+[trial](TESTING.md#identifiers-files-and-export-in-a-browser) plays both sentences of the row in
+Chromium and Firefox, and [GATE.md](GATE.md#1307-the-largest-file-of-references) has the time of the
+largest file.
+
 ### Repairs before the candidate
 
 A review of the code and the tests after 1305 found no fault in the structure of the server and

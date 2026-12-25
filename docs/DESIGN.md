@@ -1091,6 +1091,7 @@ these functions in a browser.
 | `core/sync.ts`, `core/session.ts` | The next request, what an answer changes, and the tokens |
 | `host/owner.ts`, `host/tab.ts` | The worker that owns the database, and the tab that asks it |
 | `host/disk.ts`, `host/sqlite.ts` | The files of an account, and SQLite |
+| `host/translation.ts` | The reasons why a [lookup, a conversion or an export](#identifiers-files-of-references-and-export) brought nothing |
 | `host/text.ts`, `host/pdf.ts` | The text of a PDF. `pdf.ts` is a worker of its own with PDF.js. It also serves the reader |
 | `host/book.ts`, `host/desk.ts`, `host/ranges.ts` | A PDF that is open: the tab that asks for pages, the worker that answers, and the reads by range |
 | `host/paper.ts`, `host/glyphs.ts`, `host/shipped.ts` | Each use of PDF.js by the reader, the place of each letter, and the fonts and maps of the client |
@@ -1731,6 +1732,73 @@ a new tab without `opener`.
 **Rights.** Without the right to write, the screen has no field, button, menu or key that edits.
 Without the right to files it does not offer to add one or to download one.
 
+### Identifiers, files of references and export
+
+The menu "New" adds items from identifiers and from a RIS or BibTeX file. The button "Export" writes
+such a file. All three need the server and its [translation service](#translation). The worker that
+owns the database sends the request, because only it has the tokens. It stores nothing of the answer
+and queues nothing for later.
+
+**Identifiers.** The field takes one DOI, ISBN, PMID or arXiv id on each line. `identifiersOf` in
+`library/adding.ts` removes the prefixes, the addresses of doi.org, PubMed and arXiv, and the
+hyphens that [the server refuses](API.md#lookup). The client asks for one line after the other. A
+line that has no form of an identifier, finds nothing, takes too long or gets a refused answer says
+so, and the next line follows. The server also refuses some real identifiers, such as a DOI with a
+`#`, so the text for a wrong form tells the user to add the item by hand. A reason that would hold
+for every line stops the row. "Try again" then asks only for the lines without a final answer.
+
+**A file.** The client reads the file before it sends it. It refuses a file above 1 MiB, an empty
+one, one that is not UTF-8, and one without the start of a RIS or BibTeX entry.
+
+**The preview.** The dialog shows what was found, at most 100 entries of a file, and stores nothing
+until the user clicks "Add". It names what is left out:
+
+- The parts of notes that the [parser of notes](#notes) removes. A note is stored in its cleaned
+  form.
+- Fields and types that this version of the client does not know. An unknown type becomes
+  `document`.
+- The number of places in the file that name an attached file. The server drops these files and does
+  not say so, so the client counts the lines `L1`, `L2` and `L4` of RIS and the fields `file`, `pdf`,
+  `path` and `sentelink` of BibTeX, from which the translation server makes files. It reads the
+  brackets and quotes of a BibTeX entry, so the layout of the file does not matter.
+- Fields without a counterpart in xotero. The server drops them too, so the dialog can only say that
+  this happens.
+
+**Adding.** Each item becomes an `item.create`, one `item.tag` for each tag, one `note.create` for
+each note, and an `item.collect` when a collection is open. They go into the log of edits like the
+item that a user makes by hand, so this step works without a connection. The items go in edits of
+about 200 commands, and an item is never split. When the disk is full, the dialog keeps the items
+that are not stored, and "Add" goes on with them. "Cancel" closes the dialog and does not stop an
+add that has begun. A line then says how many items were added, and the selection stays where it is.
+
+**Export.** The user chooses the selection, the open collection or the library without its trash.
+The browser saves the file. The server writes at most [500 records](API.md#export) for a request, so
+the client sends several and joins the answers. After a `413` it asks for half as many records, and
+it names an entry that is too large by itself. "Try again" goes on after the last part that arrived.
+The library can change between two parts. The translation server makes the keys of a BibTeX file
+unique in one answer only, so the client adds `-1`, `-2` and so on to a key that the file has
+already. The file lacks changes that have not reached the server, and the dialog gives their number.
+
+**What can go wrong.** `troubleOf` in `host/translation.ts` turns each failure into one reason, and
+`library/trouble.ts` has the words for it.
+
+| Reason | When | What the client does |
+| --- | --- | --- |
+| Offline | The browser has no connection | Says so at once and sends nothing |
+| No answer | The request failed, or something else than the server answered | Offers "Try again" |
+| No service | `translation_missing` | Offers "Try again" |
+| Busy | `translation_busy`, or another `503` with `Retry-After` | "Try again" waits for the seconds that the server names |
+| Too slow | `504` | Offers "Try again" |
+| Refused answer | `translation_refused` | Says that the file could not be read for the rule `status` of a file, and else names the rule |
+| Signed out | The session has ended, or `401` after a refresh | Says so at once, and sends nothing once the device knows |
+| No right to add | The account may not change the records | Says so in the open dialog, and "Add" does nothing. Without the right the menu "New" is not there |
+
+The client never asks again by itself. The identifiers and the chosen file stay after each of these.
+The identifiers also stay when the dialog is closed, until their items are added. "Add" removes only
+the lines whose items are stored. A line that was not looked up, failed or found nothing stays for
+the next time. While the dialog holds work, the tab objects to being closed. A login loads the page
+again, so the line for an ended session tells the user to copy the identifiers.
+
 ### The PDF reader
 
 `Reader` in `client/src/reader/reader.tsx` shows the PDF of one attachment over the whole window.
@@ -2078,6 +2146,9 @@ session this way.
 - **The names of accounts and groups.** No answer of the server that the client reads holds
   them. The page shows the last six digits of the id of the library, and of the account that added
   an entry or made an annotation. For the account of the user it says "you".
+- **References.** The client does not notice that a found item is in the library already. It reads
+  and writes no other format than RIS and BibTeX, and it adds no file that a file of references
+  names.
 - **Notes.** The editor has no tables, rules or colours. A note that has them is shown, and an
   edit removes them. Two people cannot write one note at once, and the client merges no texts.
 - **Images of a note.** The item of the note lists each image as a file, and a note that is deleted
