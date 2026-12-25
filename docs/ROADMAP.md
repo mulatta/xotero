@@ -423,6 +423,31 @@ Decided on 2026-12-24:
 - Without "Remember this device" there is no offline use, and each start loads the whole
   library.
 
+Decided on 2026-12-25:
+
+- The server names the role of the user in each library, lists the members of a group with
+  their names to its members, and lets a member leave. Invitations into a group come after
+  alpha.
+- The client chooses the id of a new group, so a request that is repeated makes one group.
+- A group with more than 5,000 different files is not deleted as a whole. More key locks than
+  that do not fit every PostgreSQL with default settings.
+- The answer of a lookup or a conversion names the fields and the number of files that were left
+  out, and a file that cannot be read has another code than a service that fails.
+- The client does not look for duplicates before alpha.
+- The permanent deletion of an item with more than 10,000 cells stays in parts, and the screen
+  says that a part can remain.
+- `xotero restored` stops when the mark in the bucket names another database, unless the
+  operator confirms it.
+- The default name of the bucket is `xotero`.
+- After a delete of the bucket without an answer, an upload of the same bytes is refused only
+  until that delete can no longer take effect.
+- Disabling an account deletes its copies on the devices.
+- A sign-out in a tab without "Remember this device" keeps the stored copy of the account, and
+  the screen says so. A sign-out warns of a file that is still being stored. The screen says so
+  while the device cannot start offline yet.
+- A refused note that the user goes on writing stays one change to decide, with its latest text.
+- An image of a note belongs to the note and is deleted with it.
+
 ## Technical debt
 
 - **P0** can lose data or break isolation. **P1** blocks alpha. **P2** comes before

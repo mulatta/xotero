@@ -139,6 +139,21 @@ more. [DESIGN.md](DESIGN.md#files) says what each of them bounds.
 Tasks of one stage that need nothing from each other run at the same time. 1311,
 1312 and 1315 do not wait for 1306 and 1307. The others change files that those two change.
 
+### Decisions of 2026-12-25
+
+The owner decided the points that the tasks before had left open. The
+[roadmap](ROADMAP.md#decisions-the-owner-has-to-make) lists them. They change what the server
+answers, so they come before the candidate as well.
+
+| Task | Work | Needs | Done when |
+| --- | --- | --- | --- |
+| 1322 | Groups: the role in the list of libraries, the members with their names, leaving, the id of a new group from the client, 5,000 files for a deletion | 1306 | The row of 1306 holds for every role and each pair of rules. One press makes one group when the answer is lost. A group at the limit is deleted on a PostgreSQL with default settings |
+| 1323 | Lookup and conversion: what was left out, and a broken file apart from a failing service | 1307 | The preview names each field that was dropped, and each of the two failures has its own line |
+| 1324 | `xotero restored` stops at the bucket of another database, and the bucket is called `xotero` by default | 1119 | A restore with a wrong bucket queues nothing for deletion. The README says what an installation without the setting has to do |
+| 1325 | An upload after a delete without an answer | 1207 | The model of the uploads holds with the smaller rule and fails without each part of it, and the refusal ends after 51 seconds without a run of the collector |
+| 1326 | Copies and sign-out: a disabled account, the stored copy that stays, a file that is being stored, a device that is not ready | 1205, 1313 | A trial plays each case in Chromium and Firefox, and the two device rules of ADR 1005 hold |
+| 1327 | Notes: one change to decide, images below their note, and the line about a deletion in parts | 1304, 1313 | No text that the user saw as saved is lost without a choice, and a note that is deleted for good takes its images |
+
 ## Phase 4: alpha candidate
 
 | Task | Work | Needs | Done when |
@@ -167,6 +182,7 @@ Tasks of one stage that need nothing from each other run at the same time. 1311,
 | 1510 | Recognizing a PDF in the installation, first by the DOI, arXiv id or ISBN in its text | 1402 |
 | 1511 | Other export formats, split view, popups for references | 1402 |
 | 1512 | Safari, online. The tabs and the storage are tried in Safari itself | 1402 |
+| 1513 | Invitations into a group for accounts that exist | 1402 |
 
 ## After beta
 
