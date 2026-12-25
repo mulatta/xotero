@@ -225,6 +225,7 @@ export interface Port {
 
 const BEAT = 5_000;
 const ORDER_AGAIN = 500;
+const REPEATS = 60_000;
 const LISTS = 4;
 
 const text = (failure: unknown) => (failure instanceof Error ? failure.message : String(failure));
@@ -488,6 +489,7 @@ function own(place: Place, setting: Setting): Owner {
   };
 
   const busy = new Set<string>();
+  const given = new Map<string, Body>();
   const isKnown = (id: string, ask: Ask) =>
     db.look((look) =>
       ask.do === "edit"
@@ -514,19 +516,31 @@ function own(place: Place, setting: Setting): Owner {
       }
       return;
     }
+    const before = given.get(id);
+    if (before !== undefined) {
+      post(before);
+      return;
+    }
     if (busy.has(id)) {
       return;
     }
     busy.add(id);
+    const give = (body: Body) => {
+      post(body);
+      if (ask.do !== "ask") {
+        given.set(id, body);
+        setTimeout(() => given.delete(id), REPEATS);
+      }
+    };
     try {
       const reply = await answered(id, ask);
       if (reply !== undefined) {
-        post({ is: "answered", id, life: db.life, reply });
+        give({ is: "answered", id, life: db.life, reply });
       }
     } catch (failure) {
       if (!exit.released) {
         noteFull(failure);
-        post({ is: "failed", id, why: text(failure) });
+        give({ is: "failed", id, why: text(failure) });
       }
     } finally {
       busy.delete(id);
