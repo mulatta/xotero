@@ -227,7 +227,7 @@ test("a change that failed is named once in the console, and the user hears of i
   const said = vi.spyOn(console, "error").mockImplementation(() => {});
   const failure = new Error("a read failed");
   expect(await heard(Promise.reject(failure))).toEqual({
-    why: "This was not saved. Reload the page and try again.",
+    why: "This is not saved, because something went wrong. Try again.",
     fates: [],
   });
   expect(said.mock.calls).toEqual([[failure]]);

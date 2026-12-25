@@ -3,12 +3,13 @@ import type { RecordId } from "../api/generated.ts";
 import type { Opened } from "../host/tab.ts";
 import { fileOf } from "../reader/opening.ts";
 import { Reader } from "../reader/reader.tsx";
+import { sizeOf } from "../ui/format.ts";
 import { useAnswer } from "../ui/live.ts";
 import { shared } from "../ui/texts.ts";
 import { useDesk } from "./desk.ts";
 import { attachFile, notDone, store } from "./edits.ts";
 import { About, Field } from "./field.tsx";
-import { download, plain, sizeOf } from "./plain.ts";
+import { download, plain } from "./plain.ts";
 import { AddFiles, OpenAddress, type Shown, textOf } from "./shown.tsx";
 import { texts } from "./texts.ts";
 
@@ -30,8 +31,10 @@ function whyClosed(opened: Opened): string | null {
   if (opened.file !== null) {
     return null;
   }
-  const { why } = texts.file;
-  return opened.why in why ? why[opened.why as keyof typeof why] : shared.unsaved.over;
+  const known: Readonly<Record<string, string>> = shared.notOpened;
+  return opened.why === "not reached"
+    ? texts.file.notReached
+    : (known[opened.why] ?? shared.notOpened.over);
 }
 
 const PDF = "application/pdf";

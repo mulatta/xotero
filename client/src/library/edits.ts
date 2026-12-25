@@ -13,6 +13,7 @@ import type { CollectionRow } from "../core/scope.ts";
 import { type Client, type NotDone, type Saved, unset } from "../host/tab.ts";
 import type { Stored as StoredText } from "../note/saving.ts";
 import { shared } from "../ui/texts.ts";
+import { whyNot } from "../ui/unsaved.ts";
 import { ask } from "./ask.ts";
 import { addressOf } from "./plain.ts";
 import { texts } from "./texts.ts";
@@ -28,23 +29,6 @@ export interface At {
 export interface Changed {
   readonly count: number;
   readonly why: string | null;
-}
-
-export function whyNot(answer: Saved): string | null {
-  const { unsaved } = shared;
-  if (answer.saved) {
-    return null;
-  }
-  switch (answer.why) {
-    case "broken":
-      return answer.rule === "limit" || answer.rule === "field"
-        ? unsaved[answer.rule]
-        : unsaved.value;
-    case "disk full":
-      return unsaved["disk full"];
-    default:
-      return unsaved.over;
-  }
 }
 
 export async function store({ client, library }: At, ...drafts: Many<Draft>): Promise<Stored> {

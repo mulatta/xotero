@@ -6,6 +6,7 @@ import type { CollectionRow, Scope } from "../core/scope.ts";
 import { unset } from "../host/tab.ts";
 import { useAnswer } from "../ui/live.ts";
 import { type Choice, isMenuKey, belowOf as underOf } from "../ui/menu.tsx";
+import { shared } from "../ui/texts.ts";
 import { ask, useLast } from "./ask.ts";
 import { useDesk } from "./desk.ts";
 import { NameDialog, PickCollection } from "./dialogs.tsx";
@@ -440,7 +441,7 @@ function Tags({
   };
   const showColours = (row: TagRow, at: Element) =>
     desk.menu(underOf(at), side.colour(plain(row.tag, 60)), [
-      ...Object.entries(side.colours).map(([colour, label]) => ({
+      ...Object.entries(shared.tagColours).map(([colour, label]) => ({
         label,
         mark: <Swatch colour={colour} />,
         run: () => void paint(row, colour as `#${string}`),

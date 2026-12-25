@@ -2,7 +2,7 @@ import { expect, test } from "vitest";
 import type { StoredFile } from "../api/generated.ts";
 import type { Base } from "../core/command.ts";
 import { whereOf } from "./file.tsx";
-import { addressOf, dayOf, plain, sizeOf } from "./plain.ts";
+import { addressOf, plain } from "./plain.ts";
 
 test("a text from somebody else is one short line that turns nothing round", () => {
   expect(plain("invoice‮fdp.exe")).toBe("invoicefdp.exe");
@@ -26,18 +26,6 @@ test("only http and https are web addresses", () => {
   ]) {
     expect(addressOf(text), text).toBeNull();
   }
-});
-
-test("a day and a size are short", () => {
-  expect(dayOf("2026-03-04T12:00:00.000Z")).toBe("2026-03-04");
-  expect(dayOf("not a day")).toBe("");
-  expect([0, 7, 1_500, 482_113, 4_294_967_295].map(sizeOf)).toEqual([
-    "0 B",
-    "7 B",
-    "1.5 kB",
-    "482 kB",
-    "4.3 GB",
-  ]);
 });
 
 test("a file is on its way, on the device, only at the server or nowhere", () => {

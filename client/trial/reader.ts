@@ -900,7 +900,7 @@ async function theKeyboard(at: Trial): Promise<void> {
   at.holds((await device.use("kept")).length === 0, "no step is refused", await device.use("kept"));
   await press("Delete");
   await until("a deleted note", async () => isDeleted(await note()));
-  await tab.getByText("Deleted, 1").click();
+  await tab.getByText("In the trash, 1").click();
   await rowOf(device, (await note()).record)
     .getByRole("button", { name: "Restore" })
     .click();
@@ -1060,7 +1060,7 @@ async function aComment(at: Trial): Promise<void> {
   await tab.mouse.up();
   await until("the other annotation", async () => (await field(typed).count()) === 1);
   await rowOf(device, long)
-    .getByText(/^This text is too long, so it was not saved\. The text is still in the field/)
+    .getByText(/^This is too long\. The server does not take it\. The text is still in the field/)
     .waitFor();
   await device.picture("a-text-that-is-not-saved");
   await rowOf(device, long).getByRole("button").first().click();
@@ -1077,7 +1077,7 @@ async function aComment(at: Trial): Promise<void> {
   await field(long).fill("A short one");
   await until("the short text", async () => (await commentOf(long)) === "A short one");
   await at.becomesEqual(
-    () => tab.getByText(/^This text is too long/).count(),
+    () => tab.getByText(/^This is too long\. The server/).count(),
     0,
     "a text that is saved needs no notice",
   );
@@ -1162,7 +1162,7 @@ async function twoDevices(at: Trial): Promise<void> {
   await comment(one, first, "One, offline");
   await comment(two, first, "Two, offline");
   await rowOf(one, second).getByRole("button").first().click();
-  await rowOf(one, second).getByRole("button", { name: "Delete" }).click();
+  await rowOf(one, second).getByRole("button", { name: "Move to the trash" }).click();
   await comment(two, second, "Two wrote this under a mark that One deletes");
   await one.setOffline(false);
   await until(
@@ -1191,7 +1191,7 @@ async function twoDevices(at: Trial): Promise<void> {
     b,
   );
   await two.picture("a-refused-change");
-  await one.tab.getByText("Deleted, 1").click();
+  await one.tab.getByText("In the trash, 1").click();
   await one.tab.getByText("Two wrote this under a mark that One deletes").waitFor();
   await one.picture("a-deleted-mark");
   await rowOf(one, second).getByRole("button", { name: "Delete for good" }).click();
@@ -1205,8 +1205,8 @@ async function twoDevices(at: Trial): Promise<void> {
     ),
   );
   await rowOf(one, first).getByRole("button").first().click();
-  await rowOf(one, first).getByRole("button", { name: "Delete" }).click();
-  await one.tab.getByText("Deleted, 1").click();
+  await rowOf(one, first).getByRole("button", { name: "Move to the trash" }).click();
+  await one.tab.getByText("In the trash, 1").click();
   await rowOf(one, first).getByRole("button", { name: "Delete for good" }).click();
   await until("the deletion at the server", async () => {
     const { waiting } = await one.use("state");
@@ -1258,7 +1258,7 @@ async function aGroup(at: Trial): Promise<void> {
   await other.open(attachment);
   await rowOf(other, theirs).getByText("From the owner").waitFor({ timeout: limits.sync });
   await rowOf(other, theirs)
-    .getByText(/^Account [0-9a-f]{6}$/)
+    .getByText(/^By member [0-9a-f]{6}$/)
     .waitFor();
   await rowOf(other, theirs).getByRole("button").first().click();
   await sleep(300);
@@ -1267,7 +1267,7 @@ async function aGroup(at: Trial): Promise<void> {
     "nobody edits the mark of somebody else",
   );
   at.holds(
-    (await rowOf(other, theirs).getByRole("button", { name: "Delete" }).count()) === 0,
+    (await rowOf(other, theirs).getByRole("button", { name: "Move to the trash" }).count()) === 0,
     "nobody deletes it either",
   );
   await other.tab.locator(".pages").press("Delete");
@@ -1290,7 +1290,7 @@ async function aGroup(at: Trial): Promise<void> {
   await at.becomesEqual(
     () =>
       rowOf(fresh, mine)
-        .getByText(/^Account [0-9a-f]{6}$/)
+        .getByText(/^By member [0-9a-f]{6}$/)
         .count(),
     0,
     "a new device knows the marks of its user",
@@ -1462,7 +1462,7 @@ async function aLargeFile(at: Trial): Promise<void> {
   await two.goTo("30");
   await tab.getByText(/^The rest of this file cannot be read any more/).waitFor();
   await tab.getByRole("button", { name: "Try again" }).click();
-  await tab.getByText(/^The server has lost the bytes of this file/).waitFor();
+  await tab.getByText(/^The server has lost this file/).waitFor();
   await isLost(false);
   await tab.getByRole("button", { name: "Try again" }).click();
   await two.drawn();
@@ -1476,7 +1476,7 @@ async function aLargeFile(at: Trial): Promise<void> {
   await two.picture("not-on-this-device");
   await two.setOffline(false);
   await tab.locator(".page[data-drawn]").first().waitFor();
-  await tab.getByRole("button", { name: "Keep it on this device" }).click();
+  await tab.getByRole("button", { name: "Keep offline" }).click();
   await until(
     "the whole file on the device",
     async () => (await two.use("isHere", attachment)) === true,
@@ -2031,7 +2031,7 @@ async function theNumbers(at: Trial): Promise<void> {
     await open("100 MB with a flat page tree, by range", flat, 0);
     server.files.meet = () => false;
     await device.use("open", large);
-    await tab.getByRole("button", { name: "Keep it on this device" }).click({});
+    await tab.getByRole("button", { name: "Keep offline" }).click({});
     await until(
       "the whole file on the device",
       async () => (await device.use("isHere", large)) === true,

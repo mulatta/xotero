@@ -14,11 +14,12 @@ import type { LibraryId, RecordId } from "../api/generated.ts";
 import type { ItemRow, ListQuestion } from "../core/read/list.ts";
 import type { Scope } from "../core/scope.ts";
 import type { Client } from "../host/tab.ts";
+import { dayOf } from "../ui/format.ts";
 import { useAnswer } from "../ui/live.ts";
 import { belowOf, isMenuKey, type Point } from "../ui/menu.tsx";
 import { shared } from "../ui/texts.ts";
 import { ask, newest, useLast } from "./ask.ts";
-import { dayOf, plain } from "./plain.ts";
+import { plain } from "./plain.ts";
 import {
   extended,
   moved,

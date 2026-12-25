@@ -9,21 +9,6 @@ export function addressOf(text: string): URL | null {
   return address !== null && /^https?:$/.test(address.protocol) ? address : null;
 }
 
-export function dayOf(at: string): string {
-  const day = new Date(at);
-  const parts = [day.getFullYear(), day.getMonth() + 1, day.getDate()];
-  return Number.isNaN(day.getTime())
-    ? ""
-    : parts.map((part) => String(part).padStart(2, "0")).join("-");
-}
-
-export function sizeOf(bytes: number): string {
-  const units = ["B", "kB", "MB", "GB"];
-  const power = Math.min(units.length - 1, Math.floor(Math.log10(Math.max(1, bytes)) / 3));
-  const size = bytes / 1000 ** power;
-  return `${size.toLocaleString("en", { maximumFractionDigits: power === 0 || size >= 100 ? 0 : 1 })} ${units[power]}`;
-}
-
 export function download(file: File, name: string): void {
   const bytes = new Blob([file], { type: "application/octet-stream" });
   const address = URL.createObjectURL(bytes);

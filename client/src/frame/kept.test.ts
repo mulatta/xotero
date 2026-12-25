@@ -4,7 +4,7 @@ import type { Cell } from "../core/cells.ts";
 import type { Base } from "../core/command.ts";
 import type { KeptEdit } from "../core/read/kept.ts";
 import type { ServerMs } from "../core/time.ts";
-import { again, fileOf, lineOf, namedIn, retaken, whenOf, whyOf } from "./kept.ts";
+import { again, fileOf, lineOf, namedIn, retaken, whyOf } from "./kept.ts";
 
 const id = "01a28dc0-1f4b-7d63-9a27-3e5c8b1f6d04" as CommandId;
 const [item, other, shelf] = ["a", "b", "c"].map(
@@ -77,7 +77,7 @@ describe("the line of a kept change", () => {
     ]);
     expect(
       line({ type: "item.link", item, other, present: true }, { server: here(false) }),
-    ).toEqual(["Link between “A paper” and “Other paper”", "added", "not there"]);
+    ).toEqual(["Relation between “A paper” and “Other paper”", "added", "not there"]);
   });
 
   test("names the field of a file and a collection", () => {
@@ -168,13 +168,16 @@ describe("the line of a kept change", () => {
       line({ type: "record.move", record: item, parent: other }, { server: here(null) }),
     ).toEqual(["Place of “A paper”", "below “Other paper”", "below nothing"]);
     expect(line({ type: "record.purge", record: item })).toEqual([
-      "Permanent deletion of “A paper”",
+      "Deletion for good of “A paper”",
       "deleted for good",
       null,
     ]);
     expect(
       line({ type: "tag.color", tag: "soil", color: "#112233" }, { server: here(null) }),
     ).toEqual(["Colour of the tag “soil”", "#112233", "no colour"]);
+    expect(
+      line({ type: "tag.color", tag: "soil", color: null }, { server: here("#D92D20") }),
+    ).toEqual(["Colour of the tag “soil”", "no colour", "Red"]);
   });
 
   test("names a new entry by what the user gave it", () => {
@@ -319,11 +322,6 @@ describe("the version of the user is sent again", () => {
     const file = { type: "attachment.set_file", attachment: item, filename: "a.pdf" };
     expect(again(kept(file, { server: here("b.pdf") }), true)).toBeNull();
   });
-});
-
-test("the time of a change is a day and a minute", () => {
-  expect(whenOf(new Date(2026, 11, 24, 9, 5).getTime())).toBe("2026-12-24 09:05");
-  expect(whenOf(Number.NaN)).toBe("");
 });
 
 describe("a change that the user takes again", () => {

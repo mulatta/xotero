@@ -296,9 +296,9 @@ describe("a device that cannot start offline yet", () => {
 });
 
 test("the content says what became of the library", () => {
-  expect(shown({}, [row({})])).toContain("All items");
+  expect(shown({}, [row({})])).toContain("All entries");
   expect(shown({}, [row({ shown: false })])).toContain("when the library is loaded");
-  expect(shown({}, [row({ shown: false })])).not.toContain("All items");
+  expect(shown({}, [row({ shown: false })])).not.toContain("All entries");
   expect(shown({}, [row({ state: "halted" })])).toContain("Ask the operator of the server");
 });
 

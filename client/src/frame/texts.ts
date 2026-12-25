@@ -8,8 +8,6 @@ export const texts = {
 
   starting: "Opening your libraries",
 
-  tryAgain: "Try again",
-
   notSetUp: {
     title: "This client is not set up",
     missing: "It found no address of a server. The operator writes it into the file config.json.",
@@ -107,7 +105,7 @@ export const texts = {
     noMembers: "The list of the members has not arrived.",
     you: (role: string) => `${role}, you`,
     nameless: "No name",
-    pick: "Pick a person to change their role, to remove them or to make them the owner.",
+    pick: "Pick a member to change their role, to remove them or to make them the owner.",
     roleOf: (name: string) => `Role of ${name}`,
     setRole: "Change the role",
     addTitle: "Add a person",
@@ -135,7 +133,7 @@ export const texts = {
     ownerStays: "The owner cannot leave. Make another member the owner first, or delete the group.",
     delete: "Delete the group",
     deleteAbout: (name: string) =>
-      `This deletes the group ${name} with every entry, note and file of its library, for all members. It cannot be undone.`,
+      `This deletes the group ${name} with every item, note and file of its library, for all members. It cannot be undone.`,
     deleteCheck: "I want to delete this group and its library",
     deleteConfirm: "Delete for good",
     create: {
@@ -170,16 +168,16 @@ export const texts = {
       invalid: "The server does not take these values.",
       tooLarge: `The group has more than ${limits.filesDeleted.toLocaleString("en")} different files, and the server deletes no group with more. Delete some of its files for good first.`,
       failed: "The server failed. Try again later.",
-      over: "This tab no longer works with the server. Load the page again.",
+      over: "This tab no longer works with the server. Reload the page.",
     },
   },
 
   content: {
-    loading: "The items appear when the library is loaded.",
+    loading: "The entries appear when the library is loaded.",
     halted:
       "The server knows less about this library than this device does. xotero stopped its sync to protect your data. Ask the operator of the server.",
     decide: {
-      none: "No change waits for a decision.",
+      none: "No change needs your decision.",
       some: (kept: Work) => `${work(kept)} ${verb(kept, "needs", "need")} your decision.`,
       why: "The text that the server did not take stays on this device until you decide.",
     },
@@ -187,8 +185,6 @@ export const texts = {
 
   decide: {
     lostLibrary: "A library that you no longer reach",
-    edits: (n: number) => count(n, "change"),
-    files: (n: number) => count(n, "file"),
     made: (when: string) => `Made on ${when}`,
     mine: "Your version",
     now: "On the server now",
@@ -213,8 +209,8 @@ export const texts = {
     cancel: "Cancel",
     save: "Save the file to the disk",
     giveUpFile: "Give up this file",
-    sureFile: "This removes the file from xotero. Save it first if you have no other copy.",
-    confirmFile: "Remove the file",
+    sureFile: "This deletes the file for good. Save it first if you have no other copy.",
+    confirmFile: "Delete the file",
     fileOf: (name: string, entry: string) => `File ${name} for ${entry}`,
     noFile: "xotero could not read this file from the device.",
     failed: (why: string) => `Your version was not saved. ${why}`,
@@ -229,10 +225,10 @@ export const texts = {
       text: (entry: string) => `Text of the note ${entry}`,
       tag: (tag: string, entry: string) => `Tag “${tag}” on ${entry}`,
       collect: (entry: string, collection: string) => `${entry} in the collection ${collection}`,
-      link: (entry: string, other: string) => `Link between ${entry} and ${other}`,
+      link: (entry: string, other: string) => `Relation between ${entry} and ${other}`,
       trash: (entry: string) => `Trash state of ${entry}`,
       move: (entry: string) => `Place of ${entry}`,
-      purge: (entry: string) => `Permanent deletion of ${entry}`,
+      purge: (entry: string) => `Deletion for good of ${entry}`,
       color: (tag: string) => `Colour of the tag “${tag}”`,
       file: (entry: string) => `File of ${entry}`,
       create: (kind: string, entry: string) => `New ${kind} ${entry}`,

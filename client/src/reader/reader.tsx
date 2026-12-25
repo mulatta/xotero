@@ -129,12 +129,12 @@ function Tool({
 
 function Failed({ why, onAgain }: { why: string; onAgain: () => void }) {
   const { failed } = texts;
-  const known = failed as Readonly<Record<string, string>>;
+  const known: Readonly<Record<string, string>> = { ...shared.notOpened, ...failed };
   return (
     <>
       <h2>{failed.title}</h2>
-      <p role="alert">{known[why] ?? failed.ended}</p>
-      <Button onClick={onAgain}>{texts.tryAgain}</Button>
+      <p role="alert">{known[why] ?? shared.notOpened.over}</p>
+      <Button onClick={onAgain}>{shared.tryAgain}</Button>
     </>
   );
 }
@@ -691,7 +691,7 @@ function Said({
         <p role="alert">
           {said.lost}
           <Button variant="outline" onClick={onReopen}>
-            {texts.tryAgain}
+            {shared.tryAgain}
           </Button>
         </p>
       )}

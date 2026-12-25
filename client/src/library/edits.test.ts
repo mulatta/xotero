@@ -331,7 +331,7 @@ test("files are added one by one, and one that cannot be read leaves no entry", 
   const files = [file("a.pdf"), folder, file("empty.pdf", ""), large, file("b.pdf")];
   const { count, last, why } = await addFiles(at, recordId(1), files);
   expect([count, last]).toEqual([2, recordId(902)]);
-  expect(why).toMatch(/folder is empty or a folder.*empty\.pdf.*large\.pdf is larger than 4 GB/);
+  expect(why).toMatch(/folder is empty or a folder.*empty\.pdf.*large\.pdf is larger than 4\.3 GB/);
   expect(attached).toEqual(["901 a.pdf", "902 b.pdf"]);
   expect(batches.flat()).toMatchObject([
     { type: "attachment.create", parent: recordId(1), values: { title: "a.pdf" } },

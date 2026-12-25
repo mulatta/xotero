@@ -206,7 +206,7 @@ const Row = memo(
             <span>{name}</span>
             {mark.page !== "" && <span className="about">{texts.page(mark.page)}</span>}
           </span>
-          {!row.mine && <span className="about">{texts.person(row.by)}</span>}
+          {!row.mine && <span className="about">{texts.by(shared.member(row.by))}</span>}
           {mark.text !== "" && <span className="mark-quote">{mark.text}</span>}
           {mark.comment !== "" && !isEdited && <span className="mark-comment">{mark.comment}</span>}
         </button>

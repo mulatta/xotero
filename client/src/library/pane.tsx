@@ -6,6 +6,7 @@ import type { Draft } from "../core/command.ts";
 import type { ChildRow, RecordAnswer } from "../core/read/record.ts";
 import type { CollectionRow } from "../core/scope.ts";
 import { Button } from "../ui/button.tsx";
+import { dayOf } from "../ui/format.ts";
 import { useAnswer } from "../ui/live.ts";
 import { shared } from "../ui/texts.ts";
 import { useLast } from "./ask.ts";
@@ -19,7 +20,7 @@ import { FilePart, FileRow } from "./file.tsx";
 import { useKeptFocus } from "./focus.ts";
 import { orderOf } from "./list.tsx";
 import { NotePart } from "./note.tsx";
-import { dayOf, plain } from "./plain.ts";
+import { plain } from "./plain.ts";
 import type { Selection } from "./selection.ts";
 import { AddFiles, OpenAddress, type Shown, textOf } from "./shown.tsx";
 import { Tags } from "./tags.tsx";
@@ -164,7 +165,7 @@ function titleOf(answer: RecordAnswer | null | undefined): string {
 
 function Added({ answer: { added } }: { answer: RecordAnswer }) {
   const { item } = texts;
-  const who = added.mine || added.by === null ? item.you : item.member(added.by);
+  const who = added.mine || added.by === null ? item.you : shared.member(added.by);
   return (
     <p className="quiet added">
       {added.at === null ? item.addedHere : item.added(dayOf(added.at), who)}

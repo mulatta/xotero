@@ -13,7 +13,7 @@ export const texts = {
   },
 
   list: {
-    label: (scope: string) => `Items in ${scope}`,
+    label: (scope: string) => `Entries in ${scope}`,
     title: "Title",
     creators: "Creator",
     year: "Year",
@@ -49,7 +49,7 @@ export const texts = {
     more: "More files match than the server names. Add a word.",
     close: "Back to the list",
     offline: "Searching in files needs a connection. This device has none.",
-    "signed out": "Searching in files needs a login. Sign in first.",
+    "signed out": "Searching in files needs a sign-in. Sign in first.",
     "too old": "This version is too old for the server, so nothing was searched. Update it first.",
     "not reached": "The server did not answer. Searching in files needs a connection.",
     slow: "The search took too long or the server is busy. Try again, or use rarer words.",
@@ -60,7 +60,7 @@ export const texts = {
   },
 
   side: {
-    all: "All items",
+    all: "All entries",
     unfiled: "Unfiled",
     trash: "Trash",
     collections: "Collections",
@@ -79,28 +79,18 @@ export const texts = {
     tag: (tag: string, items: number) => `${tag}, ${count(items, "item")}`,
     colour: (tag: string) => `Colour of ${tag}`,
     noColour: "No colour",
-    colours: {
-      "#d92d20": "Red",
-      "#dc6803": "Orange",
-      "#ca8a04": "Yellow",
-      "#16a34a": "Green",
-      "#0891b2": "Teal",
-      "#2563eb": "Blue",
-      "#9333ea": "Purple",
-      "#db2777": "Pink",
-    },
   },
 
   act: {
     create: "New",
     createLabel: "New item or file",
     file: "File",
-    link: "Web address",
+    link: "Link",
     collect: "Add to collection",
     uncollect: "Remove from this collection",
     trash: "Move to the trash",
     restore: "Restore",
-    purge: "Delete permanently",
+    purge: "Delete for good",
     tooMany: (n: number) => `Delete at most ${n.toLocaleString("en")} entries at once.`,
     onlyItems: "A file or a note without an item cannot be in a collection.",
     actions: "Actions for the selection",
@@ -109,7 +99,7 @@ export const texts = {
       restore: (n: number) => `${count(n, "entry", "entries")} restored`,
       collect: (n: number, name: string) => `${count(n, "item")} added to ${name}`,
       uncollect: (n: number) => `${count(n, "item")} removed from the collection`,
-      purge: (n: number) => `${count(n, "entry", "entries")} deleted permanently`,
+      purge: (n: number) => `${count(n, "entry", "entries")} deleted for good`,
       colour: (tag: string) => `The colour of ${tag} is changed`,
       files: (n: number) => `${count(n, "file")} added`,
     },
@@ -127,11 +117,10 @@ export const texts = {
     added: (day: string, who: string) => `Added on ${day} by ${who}`,
     addedHere: "Added on this device. The server has not confirmed it yet.",
     you: "you",
-    member: (id: string) => `member ${id.slice(-6)}`,
     waits: "waits",
     waitsLong: "This change is on this device and waits for the server",
     kept: (n: number) =>
-      n === 1 ? "A change of yours was not taken" : `${n} changes of yours were not taken`,
+      n === 1 ? "A change of yours was not taken" : `${count(n, "change")} of yours were not taken`,
     decide: "Decide",
     openUrl: "Open",
     openUrlLong: (address: string) => `Open ${address} in a new tab`,
@@ -180,7 +169,7 @@ export const texts = {
   below: {
     title: "Files, links and notes",
     addFile: "Add files",
-    addLink: "Add a web address",
+    addLink: "Add a link",
     open: (title: string) => `Show ${title}`,
     trash: (title: string) => `Move ${title} to the trash`,
   },
@@ -189,7 +178,6 @@ export const texts = {
     title: "Note",
     label: "Text of the note",
     loading: "The text of this note is on its way from the server.",
-    saving: "Saving",
     saved: "Saved on this device",
     unsaved: "Not saved yet",
     nearLimit: (share: number) =>
@@ -225,14 +213,12 @@ export const texts = {
 
   file: {
     title: "File",
-    name: "Name",
-    size: "Size",
     here: "On this device",
     pinned: "On this device, kept for offline use",
-    waits: "On its way to the server",
+    waits: "Waits for the server",
     away: "Only at the server",
     none: "No file",
-    opening: "Fetching the file",
+    opening: "Loading the file",
     open: "Open",
     openOf: (name: string) => `Open ${name}`,
     download: "Download",
@@ -242,18 +228,8 @@ export const texts = {
     unpin: "Do not keep",
     unpinOf: (name: string) => `Do not keep: ${name}`,
     choose: "Choose a file",
-    why: {
-      "no file": "This entry has no file.",
-      missing: "The server has lost this file. Add it again.",
-      denied: "You may not read the files of this library.",
-      "too old":
-        "The file is not on this device, and this version is too old for the server to send it. Update it first.",
-      "not reached":
-        "The file is not on this device, and the server did not send it. Check the connection.",
-      damaged: "The file arrived damaged and was not kept. Try again.",
-      "disk full": "There is no room on this device for the file.",
-      failed: "Something went wrong on this device. Try again.",
-    },
+    notReached:
+      "This file is not on this device, and the server did not send it. Check the connection.",
   },
 
   collections: {
@@ -272,8 +248,8 @@ export const texts = {
     top: "Not inside another collection",
     noChoice: "Nothing matches.",
     link: {
-      title: "Add a web address",
-      address: "Address",
+      title: "Add a link",
+      address: "Web address",
       name: "Title",
       wrong: "Type an address that begins with http:// or https://.",
     },
@@ -284,7 +260,9 @@ export const texts = {
     },
     purge: {
       title: (n: number, title: string) =>
-        n === 1 ? `Delete “${title}” permanently?` : `Delete ${n} entries permanently?`,
+        n === 1
+          ? `Delete “${title}” for good?`
+          : `Delete ${count(n, "entry", "entries")} for good?`,
       asking: "Looking for what belongs to it",
       gone: "This is no longer in the trash.",
       also: "This goes with it:",
@@ -299,7 +277,7 @@ export const texts = {
       inParts:
         "This is too large to delete at once, so a part can remain if another device changes something meanwhile.",
       final: "Nobody can bring it back, on any device.",
-      confirm: "Delete permanently",
+      confirm: "Delete for good",
     },
   },
 
@@ -351,7 +329,7 @@ export const texts = {
 
   outgoing: {
     open: "Export",
-    title: "Export references",
+    title: "Export items",
     what: "Entries",
     chosen: (n: number) => `The selection (${count(n, "entry", "entries")})`,
     collection: (name: string) => `The collection ${name}`,
@@ -371,7 +349,6 @@ export const texts = {
   },
 
   trouble: {
-    again: "Try again",
     offline: "You are offline. This needs the server, and nothing is sent later by itself.",
     "not reached": "The server did not answer. Check the connection.",
     missing:

@@ -49,7 +49,7 @@ export const texts = {
     loading: "Image is loading",
     none: {
       "no file": "This image has no file yet",
-      missing: "The file of this image is lost on the server",
+      missing: "The server has lost the file of this image",
       denied: "You may not read the files of this library",
       "too old": "This version is too old for the server to send this image. Update it first",
       "not reached": "This image is not on this device, and the server did not answer",

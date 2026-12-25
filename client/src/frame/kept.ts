@@ -99,8 +99,10 @@ export function lineOf({ command, server, entry }: KeptEdit, names: Names): Line
       shownOf(name, value),
       present === undefined ? null : shownOf(name, present),
     );
-  const colour = (value: unknown) =>
-    typeof value === "string" ? (shared.colours[value.toLowerCase()] ?? value) : decide.empty;
+  const colour = (value: unknown, known: Readonly<Record<string, string>>, none: string) =>
+    typeof value === "string" ? (known[value.toLowerCase()] ?? value) : none;
+  const ofMark = (value: unknown) => colour(value, shared.colours, decide.empty);
+  const ofTag = (value: unknown) => colour(value, shared.tagColours, values.noColor);
   switch (command.type) {
     case "item.set":
     case "attachment.set":
@@ -112,7 +114,7 @@ export function lineOf({ command, server, entry }: KeptEdit, names: Names): Line
         return plainLine(about, values.place, present === undefined ? null : values.placeNow);
       }
       return command.field === "color"
-        ? plainLine(about, colour(command.value), present === undefined ? null : colour(present))
+        ? plainLine(about, ofMark(command.value), present === undefined ? null : ofMark(present))
         : field(command.field, command.value);
     }
     case "note.set_text": {
@@ -162,8 +164,8 @@ export function lineOf({ command, server, entry }: KeptEdit, names: Names): Line
     case "tag.color":
       return plainLine(
         what.color(plain(command.tag, TITLE)),
-        command.color ?? values.noColor,
-        present === undefined ? null : typeof present === "string" ? present : values.noColor,
+        ofTag(command.color),
+        present === undefined ? null : ofTag(present),
       );
     case "attachment.set_file":
       return plainLine(what.file(named), command.filename, null);
@@ -231,12 +233,4 @@ export async function retaken(
   const isRestore = draft.type === "record.trash" && !draft.trashed;
   const [first, ...rest] = [...(isRestore ? await below(draft.record) : []), draft];
   return [first ?? draft, ...rest];
-}
-
-export function whenOf(ms: number): string {
-  const day = new Date(ms);
-  const two = (part: number) => String(part).padStart(2, "0");
-  return Number.isNaN(day.getTime())
-    ? ""
-    : `${day.getFullYear()}-${two(day.getMonth() + 1)}-${two(day.getDate())} ${two(day.getHours())}:${two(day.getMinutes())}`;
 }
