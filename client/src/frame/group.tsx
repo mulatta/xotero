@@ -1,36 +1,63 @@
-import { type FormEvent, type ReactNode, type RefObject, useId, useRef, useState } from "react";
-import type { FileEditing, LibraryEditing, LibraryId, MemberRole } from "../api/generated.ts";
+import {
+  type FormEvent,
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
+import type {
+  FileEditing,
+  GroupId,
+  LibraryEditing,
+  LibraryId,
+  Member,
+  MemberRole,
+  UserId,
+} from "../api/generated.ts";
+import type { Creation } from "../core/copy.ts";
 import type { LibraryRow, StateAnswer } from "../core/read.ts";
 import type { Team } from "../core/rights.ts";
-import type { Client, GroupAsk } from "../host/tab.ts";
+import type { Client, GroupAsk, GroupDone } from "../host/tab.ts";
 import { useKeptFocus } from "../library/focus.ts";
 import { Button } from "../ui/button.tsx";
 import { Dialog } from "../ui/dialog.tsx";
 import { useAnswer } from "../ui/live.ts";
-import { changeOf, type Draft, nameOf, saidOf, unsaved, userOf, wrongIn } from "./groups.ts";
+import { MemberList, useMembers } from "./group-members.tsx";
+import {
+  changeOf,
+  type Draft,
+  nameOf,
+  personOf,
+  saidOf,
+  unsaved,
+  userOf,
+  wrongIn,
+} from "./groups.ts";
 import { texts } from "./texts.ts";
 
-type Send = (ask: GroupAsk) => Promise<LibraryId | null | false>;
+type Send = (ask: GroupAsk) => Promise<GroupDone | null>;
 
-function useServer(client: Client, { online, session }: StateAnswer) {
+function useServer(client: Client, { online, session }: StateAnswer, first: string | null = null) {
   const said = texts.groups;
-  const [told, setTold] = useState<string | null>(null);
+  const [told, setTold] = useState(first);
   const [isBusy, setIsBusy] = useState(false);
   const unreached = session !== "live" ? said.signedOut : online ? null : said.offline;
   const send: Send = async (ask) => {
     if (isBusy) {
-      return false;
+      return null;
     }
     if (unreached !== null) {
       setTold(null);
-      return false;
+      return null;
     }
     setIsBusy(true);
     setTold(said.working);
     const done = await client.group(ask);
     setIsBusy(false);
-    setTold(saidOf(done) ?? said.done);
-    return done.done ? done.made : false;
+    setTold(saidOf(done, ask.do) ?? said.done);
+    return done;
   };
   return { told, setTold, isBusy, unreached, send };
 }
@@ -91,21 +118,35 @@ function YourId({ client }: { client: Client }) {
 const closeIt = ({ currentTarget }: { currentTarget: Element }) =>
   currentTarget.closest("dialog")?.close();
 
+const newId = () => crypto.randomUUID() as string as GroupId;
+
 export function NewGroup({
   client,
   state,
+  rows,
+  kept,
   onMade,
   onClose,
 }: {
   client: Client;
   state: StateAnswer;
+  rows: readonly LibraryRow[];
+  kept: Creation | null;
   onMade: (library: LibraryId) => void;
   onClose: () => void;
 }) {
   const said = texts.groups;
   const form = useId();
-  const [name, setName] = useState("");
-  const { told, setTold, isBusy, unreached, send } = useServer(client, state);
+  const [id, setId] = useState(() => kept?.group ?? newId());
+  const [name, setName] = useState(kept?.name ?? "");
+  const first = kept === null ? null : said.create.again;
+  const { told, setTold, isBusy, unreached, send } = useServer(client, state, first);
+  const made = rows.find(({ group, state }) => group === id && state !== "lost")?.library;
+  useEffect(() => {
+    if (made !== undefined && !isBusy) {
+      onMade(made);
+    }
+  }, [made, isBusy, onMade]);
   const create = async (event: FormEvent) => {
     event.preventDefault();
     const wrong = wrongIn({ name });
@@ -113,9 +154,11 @@ export function NewGroup({
       setTold(wrong);
       return;
     }
-    const made = await send({ do: "create", name: name.trim() });
-    if (made !== false && made !== null) {
-      onMade(made);
+    const done = await send({ do: "create", group: id, name: name.trim() });
+    if (done?.done && done.made !== null) {
+      onMade(done.made);
+    } else if (done?.done === false && done.why === "made before") {
+      setId(newId());
     }
   };
   return (
@@ -153,7 +196,10 @@ export function NewGroup({
   );
 }
 
-type Question = "remove" | "hand over" | "delete";
+type Question =
+  | { readonly what: "remove" | "hand over"; readonly person: Member }
+  | { readonly what: "leave"; readonly user: UserId }
+  | { readonly what: "delete" };
 
 interface Shown {
   client: Client;
@@ -180,12 +226,63 @@ export function GroupDialog(shown: Shown) {
   );
 }
 
+function Waiting({
+  client,
+  library,
+  isStored,
+}: {
+  client: Client;
+  library: LibraryId;
+  isStored: boolean;
+}) {
+  const waiting = useAnswer(client, { ask: "losses", library });
+  if (waiting === undefined) {
+    return null;
+  }
+  const work = { changes: waiting.edits.length, files: waiting.files.length };
+  const said = texts.groups;
+  return (
+    <p>{work.changes + work.files === 0 ? said.leaveClean : said.leaveWaiting(work, isStored)}</p>
+  );
+}
+
+const isRole = (role: string): role is MemberRole => role === "member" || role === "admin";
+
+function RoleChoice({
+  label,
+  role,
+  onChoose,
+}: {
+  label: string;
+  role: MemberRole;
+  onChoose: (role: MemberRole) => void;
+}) {
+  const { roles } = texts.sidebar;
+  return (
+    <Labelled label={label}>
+      {(id) => (
+        <select
+          id={id}
+          value={role}
+          onChange={({ target: { value } }) => isRole(value) && onChoose(value)}
+        >
+          <option value="member">{roles.member}</option>
+          <option value="admin">{roles.admin}</option>
+        </select>
+      )}
+    </Labelled>
+  );
+}
+
 function Details({ client, row, state, onClose, team }: Shown & { team: Team }) {
   const said = texts.groups;
   const { rights } = row;
+  const account = useAnswer(client, { ask: "account" }) ?? null;
   const [draft, setDraft] = useState<Draft>({});
-  const [person, setPerson] = useState("");
+  const [newcomer, setNewcomer] = useState("");
   const [role, setRole] = useState<MemberRole>("member");
+  const [picked, setPicked] = useState<UserId | null>(null);
+  const [newRole, setNewRole] = useState<MemberRole | null>(null);
   const [question, setQuestion] = useState<Question | null>(null);
   const [isSure, setIsSure] = useState(false);
   const asker = useRef<HTMLElement | null>(null);
@@ -193,9 +290,19 @@ function Details({ client, row, state, onClose, team }: Shown & { team: Team }) 
   const line = useRef<HTMLParagraphElement>(null);
   useKeptFocus(place, line);
   const { told, setTold, isBusy, unreached, send } = useServer(client, state);
+  const members = useMembers(client, team, unreached === null);
   const { group, version } = team;
   const shown = { ...team, ...draft };
-  if (question !== null && !(question === "delete" ? rights.remove : rights.members)) {
+  const person = members.list?.find(({ userID }) => userID === picked);
+  const personRole = person !== undefined && isRole(person.role) ? person.role : null;
+  const canLeave = rights.role === "admin" || rights.role === "member";
+  const mayAsk: Record<Question["what"], boolean> = {
+    remove: rights.members,
+    "hand over": rights.members,
+    leave: canLeave,
+    delete: rights.remove,
+  };
+  if (question !== null && !mayAsk[question.what]) {
     setQuestion(null);
   }
 
@@ -207,58 +314,71 @@ function Details({ client, row, state, onClose, team }: Shown & { team: Team }) 
       setTold(wrong ?? said.same);
       return;
     }
-    if ((await send({ do: "change", group, version, change })) !== false) {
+    if ((await send({ do: "change", group, version, change }))?.done) {
       setDraft((now) => unsaved(now, draft));
     }
   };
-  const named = () => {
-    const user = userOf(person);
+  const add = async (event: FormEvent) => {
+    event.preventDefault();
+    const user = userOf(newcomer);
     if (user === null) {
       setTold(said.wrong.user);
-    }
-    return user;
-  };
-  const setMember = async (event: FormEvent) => {
-    event.preventDefault();
-    const user = named();
-    if (user !== null && (await send({ do: "member", group, version, user, role })) !== false) {
-      setPerson((now) => (now === person ? "" : now));
+    } else if ((await send({ do: "member", group, version, user, role }))?.done) {
+      setNewcomer((now) => (now === newcomer ? "" : now));
     }
   };
-  const ask = (what: Question, button: HTMLElement) => {
-    if (what === "delete" || named() !== null) {
-      asker.current = button;
-      setIsSure(false);
-      setTold(null);
-      setQuestion(what);
+  const changeRole = async (user: UserId) => {
+    if (newRole === null || newRole === personRole) {
+      setTold(said.same);
+    } else {
+      await send({ do: "member", group, version, user, role: newRole });
     }
+  };
+  const ask = (asked: Question, button: HTMLElement) => {
+    asker.current = button;
+    setIsSure(false);
+    setTold(null);
+    setQuestion(asked);
   };
   const giveUp = () => {
     setQuestion(null);
     asker.current?.focus();
   };
-  const confirm = async () => {
-    const user = userOf(person);
-    const asked = question;
-    if (asked === "delete") {
-      if ((await send({ do: "delete", group, version })) !== false) {
+  const confirm = async (asked: Question) => {
+    if (asked.what === "delete" || asked.what === "leave") {
+      const change =
+        asked.what === "delete"
+          ? ({ do: "delete", group, version } as const)
+          : ({ do: "leave", group, version, user: asked.user } as const);
+      if ((await send(change))?.done) {
         onClose();
       }
-    } else if (asked !== null && user !== null) {
-      if ((await send({ do: asked, group, version, user })) !== false) {
-        setPerson((now) => (now === person ? "" : now));
-      }
+    } else {
+      await send({ do: asked.what, group, version, user: asked.person.userID });
       giveUp();
     }
   };
-  const roleName = rights.role === null ? said.roleUnknown : texts.sidebar.roles[rights.role];
+  const asks = (asked: Question): string => {
+    switch (asked.what) {
+      case "delete":
+        return said.deleteAbout(nameOf(row));
+      case "leave":
+        return said.leaveAbout(nameOf(row));
+      case "remove":
+        return said.removeAsk(personOf(asked.person.displayName), asked.person.userID);
+      case "hand over":
+        return said.handOverAsk(personOf(asked.person.displayName), asked.person.userID);
+    }
+  };
 
   return (
     <div className="group" ref={place}>
-      <dl className="group-about">
-        <dt>{said.role}</dt>
-        <dd>{roleName}</dd>
-      </dl>
+      {rights.role !== null && (
+        <dl className="group-about">
+          <dt>{said.role}</dt>
+          <dd>{texts.sidebar.roles[rights.role]}</dd>
+        </dl>
+      )}
       <YourId client={client} />
       <Part title={said.settings}>
         {rights.settings ? (
@@ -340,60 +460,96 @@ function Details({ client, row, state, onClose, team }: Shown & { team: Team }) 
         )}
       </Part>
       <Part title={said.members}>
-        {rights.members ? (
-          <form className="ask" onSubmit={(event) => void setMember(event)}>
-            <p className="quiet">{said.noList}</p>
-            <Labelled label={said.user}>
-              {(id) => (
-                <input
-                  id={id}
-                  className="group-id"
-                  value={person}
-                  spellCheck={false}
-                  autoComplete="off"
-                  onChange={({ target }) => setPerson(target.value)}
-                />
-              )}
-            </Labelled>
-            <Labelled label={said.memberRole}>
-              {(id) => (
-                <select
-                  id={id}
-                  value={role}
-                  onChange={({ target }) => setRole(target.value as MemberRole)}
-                >
-                  <option value="member">{texts.sidebar.roles.member}</option>
-                  <option value="admin">{texts.sidebar.roles.admin}</option>
-                </select>
-              )}
-            </Labelled>
+        <MemberList
+          members={members}
+          account={account}
+          picked={picked}
+          onPick={
+            rights.members
+              ? (user) => {
+                  setPicked(user);
+                  setNewRole(null);
+                }
+              : null
+          }
+        />
+        {!rights.members && <p className="quiet">{said.onlyOwner}</p>}
+        {rights.members && personRole === null && <p className="quiet">{said.pick}</p>}
+        {rights.members && person !== undefined && personRole !== null && (
+          <>
+            <RoleChoice
+              label={said.roleOf(personOf(person.displayName))}
+              role={newRole ?? personRole}
+              onChoose={setNewRole}
+            />
             <div className="group-actions">
-              <Button type="submit" aria-disabled={isBusy}>
-                {said.set}
+              <Button aria-disabled={isBusy} onClick={() => void changeRole(person.userID)}>
+                {said.setRole}
               </Button>
               <Button
                 variant="outline"
-                onClick={({ currentTarget }) => ask("remove", currentTarget)}
+                onClick={({ currentTarget }) => ask({ what: "remove", person }, currentTarget)}
               >
                 {said.remove}
               </Button>
               <Button
                 variant="outline"
-                onClick={({ currentTarget }) => ask("hand over", currentTarget)}
+                onClick={({ currentTarget }) => ask({ what: "hand over", person }, currentTarget)}
               >
                 {said.handOver}
               </Button>
             </div>
-            <p className="quiet">{said.ownerStays}</p>
+          </>
+        )}
+      </Part>
+      {rights.members && (
+        <Part title={said.addTitle}>
+          <form className="ask" onSubmit={(event) => void add(event)}>
+            <p className="quiet">{said.addAbout}</p>
+            <Labelled label={said.user}>
+              {(id) => (
+                <input
+                  id={id}
+                  className="group-id"
+                  value={newcomer}
+                  spellCheck={false}
+                  autoComplete="off"
+                  onChange={({ target }) => setNewcomer(target.value)}
+                />
+              )}
+            </Labelled>
+            <RoleChoice label={said.memberRole} role={role} onChoose={setRole} />
+            <div className="group-actions">
+              <Button type="submit" aria-disabled={isBusy}>
+                {said.add}
+              </Button>
+            </div>
           </form>
+        </Part>
+      )}
+      <Part title={said.leave}>
+        {canLeave ? (
+          <div className="group-actions">
+            <Button
+              variant="outline"
+              onClick={({ currentTarget }) =>
+                account !== null && ask({ what: "leave", user: account }, currentTarget)
+              }
+            >
+              {said.leave}
+            </Button>
+          </div>
         ) : (
-          <p className="quiet">{said.onlyOwner}</p>
+          <p className="quiet">{said.ownerStays}</p>
         )}
       </Part>
       {rights.remove && (
         <Part title={said.delete}>
           <div className="group-actions">
-            <Button variant="outline" onClick={({ currentTarget }) => ask("delete", currentTarget)}>
+            <Button
+              variant="outline"
+              onClick={({ currentTarget }) => ask({ what: "delete" }, currentTarget)}
+            >
               {said.delete}
             </Button>
           </div>
@@ -401,14 +557,11 @@ function Details({ client, row, state, onClose, team }: Shown & { team: Team }) 
       )}
       {question !== null && (
         <fieldset className="group-question">
-          <legend>
-            {question === "delete"
-              ? said.deleteAbout(nameOf(row))
-              : question === "remove"
-                ? said.removeAsk(userOf(person) ?? "")
-                : said.handOverAsk(userOf(person) ?? "")}
-          </legend>
-          {question === "delete" && (
+          <legend>{asks(question)}</legend>
+          {question.what === "leave" && (
+            <Waiting client={client} library={row.library} isStored={state.stored} />
+          )}
+          {question.what === "delete" && (
             <label className="group-check">
               <input
                 type="checkbox"
@@ -423,12 +576,16 @@ function Details({ client, row, state, onClose, team }: Shown & { team: Team }) 
               {said.cancel}
             </Button>
             <Button
-              variant={question === "hand over" ? "default" : "destructive"}
-              disabled={question === "delete" && !isSure}
+              variant={question.what === "hand over" ? "default" : "destructive"}
+              disabled={question.what === "delete" && !isSure}
               aria-disabled={isBusy}
-              onClick={() => void confirm()}
+              onClick={() => void confirm(question)}
             >
-              {question === "delete" ? said.deleteConfirm : said.confirm}
+              {question.what === "delete"
+                ? said.deleteConfirm
+                : question.what === "leave"
+                  ? said.leaveConfirm
+                  : said.confirm}
             </Button>
           </div>
         </fieldset>

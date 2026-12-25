@@ -48,8 +48,8 @@ function paneWith(list: typeof related | undefined): string {
   const answers = (question: Question) =>
     question.ask === "record" ? item : question.ask === "list" ? list : undefined;
   const client = { watch: (question: Question) => live(answers(question)) } as unknown as Client;
-  const listed = { kind: "personal", state: "open", write: false, files: true } as const;
-  const rights = rightsOf({ ...listed, writeFiles: false }, null, null);
+  const listed = { kind: "personal", state: "open", role: "owner", write: false } as const;
+  const rights = rightsOf({ ...listed, files: true, writeFiles: false });
   const desk = { client, row: { library, rights } } as Desk;
   return renderToStaticMarkup(
     <DeskProvider value={desk}>

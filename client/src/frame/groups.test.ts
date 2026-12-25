@@ -1,39 +1,50 @@
 import { describe, expect, test } from "vitest";
-import type { GroupId, LibraryId, UserId } from "../api/generated.ts";
+import type { GroupId, LibraryId, Role, UserId } from "../api/generated.ts";
 import type { LibraryRow } from "../core/read.ts";
 import { rightsOf, type Team } from "../core/rights.ts";
 import type { GroupDone } from "../host/tab.ts";
-import { aboutOf, changeOf, goneOf, nameOf, saidOf, unsaved, userOf, wrongIn } from "./groups.ts";
+import {
+  aboutOf,
+  changeOf,
+  goneOf,
+  nameOf,
+  personOf,
+  saidOf,
+  unsaved,
+  userOf,
+  wrongIn,
+} from "./groups.ts";
 import { texts } from "./texts.ts";
 
-const me = "6f2a9c14-3b58-4e07-a1d6-9c4e2f7b5a83" as UserId;
 const other = "2f6b1d8c-5a3e-4907-b1c4-8d0e7a9f3b61" as UserId;
 const home = "8d4b6f0a-2c1e-4a39-b7f5-1e3c5a7d9b02" as LibraryId;
 const shared = "5a0c8e2f-9d6b-4b17-a3c4-e6f8a0b2d4c6" as LibraryId;
 const said = texts.groups;
 
-const rules = { libraryEditing: "members", fileEditing: "members" } as const;
 const team = (more: Partial<Team> = {}): Team => ({
   group: "b1e7c3a9-4f2d-4c68-8e0b-7a9d1c3e5f24" as GroupId,
   library: shared,
-  owner: me,
   version: 4,
   name: "Rivers",
   description: "What flows",
-  ...rules,
-  rulesOfFlags: { ...rules, ...more },
+  libraryEditing: "members",
+  fileEditing: "members",
   ...more,
 });
 
-const row = (given: Team | null, more: Partial<LibraryRow> = {}, write = true): LibraryRow => {
-  const listed = { kind: "group", state: "open", write, files: true, writeFiles: write } as const;
+const row = (
+  given: Team | null,
+  more: Partial<LibraryRow> = {},
+  { role = "owner", write = true }: { role?: Role; write?: boolean } = {},
+): LibraryRow => {
+  const listed = { kind: "group", role, write, files: true, writeFiles: write } as const;
   return {
     library: shared,
     kind: "group",
     group: team().group,
     state: "open",
     team: given,
-    rights: rightsOf({ ...listed, state: more.state ?? "open" }, me, given),
+    rights: rightsOf({ ...listed, state: more.state ?? "open" }),
     skew: 0,
     shown: true,
     loading: null,
@@ -58,10 +69,10 @@ describe("the name of a library", () => {
 describe("what the list says about a library", () => {
   test("is the role in a group and what the user may not do", () => {
     expect(aboutOf(row(team()))).toBe("Owner");
-    expect(aboutOf(row(team({ owner: other, libraryEditing: "admins" })))).toBe("Admin");
-    const member = row(team({ owner: other, libraryEditing: "admins" }), {}, false);
-    expect(aboutOf(member)).toBe("Member, read only");
-    expect(aboutOf(row(team({ owner: other })))).toBeNull();
+    expect(aboutOf(row(team(), {}, { role: "admin" }))).toBe("Admin");
+    expect(aboutOf(row(team(), {}, { role: "member" }))).toBe("Member");
+    const reader = row(team(), {}, { role: "member", write: false });
+    expect(aboutOf(reader)).toBe("Member, read only");
     expect(aboutOf(own)).toBeNull();
   });
 
@@ -122,19 +133,45 @@ test("each answer to a change has words of its own", () => {
     "changed",
     "unknown",
     "conflict",
+    "made before",
     "invalid",
     "too large",
     "too old",
     "failed",
   ];
-  const words = every.map((why) => saidOf({ done: false, why }));
+  const saidOfChange = (done: GroupDone) => saidOf(done, "change");
+  const words = every.map((why) => saidOfChange({ done: false, why }));
   expect(new Set(words).size).toBe(every.length - 1);
-  expect(saidOf({ done: false, why: "not reached" })).toBe(
-    saidOf({ done: false, why: "unanswered" }),
+  expect(saidOfChange({ done: false, why: "not reached" })).toBe(
+    saidOfChange({ done: false, why: "unanswered" }),
   );
-  expect(saidOf({ done: false, why: "too old" })).toContain("Update it first");
-  expect(saidOf({ done: false, why: "another build" })).toBe(said.why.over);
-  expect(saidOf({ done: true, made: null })).toBeNull();
+  expect(saidOfChange({ done: false, why: "too old" })).toContain("Update it first");
+  expect(saidOfChange({ done: false, why: "another build" })).toBe(said.why.over);
+  expect(saidOfChange({ done: true, made: null })).toBeNull();
+});
+
+test("a new group without an answer may be asked for again, and only that", () => {
+  for (const why of ["not reached", "unanswered"] as const) {
+    expect(saidOf({ done: false, why }, "create")).toBe(said.create.again);
+    expect(saidOf({ done: false, why }, "delete")).toBe(said.why.unanswered);
+  }
+  expect(saidOf({ done: false, why: "denied" }, "create")).toBe(said.why.denied);
+});
+
+test("a group that is too large to delete says the limit of the server", () => {
+  const { why } = { why: "too large" } as const;
+  expect(saidOf({ done: false, why }, "delete")).toContain("more than 5,000 different files");
+});
+
+describe("the name of a person", () => {
+  test("is short, and has nothing that turns or breaks the line", () => {
+    expect(personOf("Ada‮ \n King")).toBe("Ada King");
+    expect(personOf("a".repeat(5_000))).toHaveLength(100);
+  });
+
+  test("is said to be missing when nothing of it can be seen", () => {
+    expect(personOf(" ‮ ")).toBe(said.nameless);
+  });
 });
 
 describe("a library that the user no longer reaches", () => {

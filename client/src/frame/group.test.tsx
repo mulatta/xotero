@@ -1,25 +1,23 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, test } from "vitest";
 import { live, stateWith } from "../../test/situations.ts";
-import type { GroupId, LibraryId, UserId } from "../api/generated.ts";
+import type { GroupId, LibraryId, Role } from "../api/generated.ts";
+import type { Creation } from "../core/copy.ts";
 import type { LibraryRow, StateAnswer } from "../core/read.ts";
-import { rightsOf } from "../core/rights.ts";
+import { rightsOf, type Team } from "../core/rights.ts";
 import type { Client } from "../host/tab.ts";
 import { GroupDialog, NewGroup } from "./group.tsx";
 import { texts } from "./texts.ts";
 
-const me = "6f2a9c14-3b58-4e07-a1d6-9c4e2f7b5a83" as UserId;
 const library = "5a0c8e2f-9d6b-4b17-a3c4-e6f8a0b2d4c6" as LibraryId;
-const rules = { libraryEditing: "members", fileEditing: "members" } as const;
-const team = {
+const team: Team = {
   group: "b1e7c3a9-4f2d-4c68-8e0b-7a9d1c3e5f24" as GroupId,
   library,
-  owner: me,
   version: 1,
   name: "Rivers",
   description: "",
-  rulesOfFlags: rules,
-  ...rules,
+  libraryEditing: "members",
+  fileEditing: "members",
 };
 const listed = {
   kind: "group",
@@ -28,7 +26,14 @@ const listed = {
   files: true,
   writeFiles: true,
 } as const;
-const row = { library, kind: "group", team, rights: rightsOf(listed, me, team) } as LibraryRow;
+const rowOf = (role: Role) =>
+  ({
+    library,
+    kind: "group",
+    team,
+    rights: rightsOf({ ...listed, role }),
+  }) as LibraryRow;
+const row = rowOf("owner");
 const client = { watch: () => live() } as unknown as Client;
 const nothing = () => {};
 
@@ -39,7 +44,9 @@ describe.each([
   ],
   [
     "the dialog for a new group",
-    (state: StateAnswer) => <NewGroup {...{ client, state }} onMade={nothing} onClose={nothing} />,
+    (state: StateAnswer) => (
+      <NewGroup {...{ client, state }} rows={[]} kept={null} onMade={nothing} onClose={nothing} />
+    ),
   ],
 ])("%s", (_, dialog) => {
   test("says why a change cannot reach the server", () => {
@@ -52,5 +59,54 @@ describe.each([
     expect(said({ online: false })).toEqual([offline]);
     expect(said({ session: "ended" })).toEqual([signedOut]);
     expect(said({ session: "ended", online: false })).toEqual([signedOut]);
+  });
+});
+
+describe("the dialog of a group", () => {
+  const said = texts.groups;
+  const shown = (role: Role) =>
+    renderToStaticMarkup(
+      <GroupDialog {...{ client, state: stateWith({}), row: rowOf(role) }} onClose={nothing} />,
+    );
+  const has = (html: string) => ({
+    role: /<dd>(.*?)<\/dd>/.exec(html)?.[1],
+    save: html.includes(`>${said.save}<`),
+    add: html.includes(`>${said.add}<`),
+    leave: html.includes(`>${said.leave}</button>`),
+    stays: html.includes(said.ownerStays),
+    remove: html.includes(`>${said.delete}</button>`),
+  });
+
+  test("offers each role what the server lets it do", () => {
+    const no = { save: false, add: false, leave: false, stays: false, remove: false };
+    expect(has(shown("owner"))).toEqual({
+      ...no,
+      role: "Owner",
+      save: true,
+      add: true,
+      stays: true,
+      remove: true,
+    });
+    expect(has(shown("admin"))).toEqual({ ...no, role: "Admin", save: true, leave: true });
+    expect(has(shown("member"))).toEqual({ ...no, role: "Member", leave: true });
+  });
+});
+
+describe("the dialog for a new group", () => {
+  const shown = (kept: Creation | null) =>
+    renderToStaticMarkup(
+      <NewGroup
+        {...{ client, state: stateWith({}), kept }}
+        rows={[]}
+        onMade={nothing}
+        onClose={nothing}
+      />,
+    );
+
+  test("begins with a press that got no answer, and says what another press does", () => {
+    const html = shown({ group: team.group, name: "Lakes" });
+    expect(html).toContain('value="Lakes"');
+    expect(html).toContain(texts.groups.create.again);
+    expect(shown(null)).not.toContain(texts.groups.create.again);
   });
 });

@@ -45,6 +45,7 @@ export const limits = {
   searchBytes: 256,
   searchResults: 1000,
   exportRecords: 500,
+  filesDeleted: 5000,
 } as const;
 
 export const itemTypes = [

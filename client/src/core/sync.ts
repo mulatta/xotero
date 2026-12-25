@@ -105,7 +105,6 @@ const asides: Partial<Record<number, Aside>> = { 400: "400", 413: "413", 500: "5
 
 const listUnderWay = new WeakMap<Db, Call>();
 const groupsUnderWay = new WeakMap<Db, Call>();
-const askedBeforeGroups = new WeakSet<Call>();
 
 export function lanes(db: Db): Lane[] {
   const [open, hasGroupsDue] = db.look(
@@ -250,15 +249,11 @@ export function learn(db: Db, exchange: Exchange, before: Memory, now: Moment): 
       return refused(tx, exchange, exchange.reply, memory, now);
     }
     if (exchange.to === "libraries") {
-      learnLibraries(tx, exchange.reply.answer, !askedBeforeGroups.has(exchange.call));
+      learnLibraries(tx, exchange.reply.answer);
       groupsUnderWay.delete(db);
       return done({ until: (now.steady + LISTS_EVERY) as SteadyMs });
     }
     if (exchange.to === "groups") {
-      const list = listUnderWay.get(db);
-      if (list !== undefined) {
-        askedBeforeGroups.add(list);
-      }
       const isNewest = groupsUnderWay.get(db) === exchange.call;
       const isChanged = learnGroups(tx, exchange.reply.answer, isNewest);
       return { ...done(), signal: isChanged ? "ask libraries" : null };

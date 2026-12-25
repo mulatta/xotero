@@ -1,22 +1,23 @@
-import type { GroupId, LibraryId, LibraryKind, UserId } from "../api/generated.ts";
-
-export type Role = "owner" | "admin" | "member";
+import type {
+  FileEditing,
+  GroupId,
+  LibraryEditing,
+  LibraryId,
+  LibraryKind,
+  Role,
+} from "../api/generated.ts";
 
 export interface Rules {
-  readonly libraryEditing: "members" | "admins";
-  readonly fileEditing: "members" | "admins" | "none";
+  readonly libraryEditing: LibraryEditing;
+  readonly fileEditing: FileEditing;
 }
-
-export type RulesOfFlags = Readonly<Record<LibraryId, Rules>>;
 
 export interface Team extends Rules {
   readonly group: GroupId;
   readonly library: LibraryId;
-  readonly owner: UserId;
   readonly version: number;
   readonly name: string;
   readonly description: string;
-  readonly rulesOfFlags: Rules | null;
 }
 
 export interface Rights {
@@ -33,6 +34,7 @@ export interface Rights {
 export interface Listed {
   readonly kind: LibraryKind;
   readonly state: "open" | "hidden" | "lost" | "halted";
+  readonly role: Role | null;
   readonly write: boolean;
   readonly files: boolean;
   readonly writeFiles: boolean;
@@ -49,38 +51,11 @@ const nothing: Rights = {
   role: null,
 };
 
-function fits(role: "admin" | "member", { write, writeFiles }: Listed, rules: Rules): boolean {
-  const isManager = role === "admin";
-  const records = isManager || rules.libraryEditing === "members";
-  const files =
-    records && (rules.fileEditing === "members" || (isManager && rules.fileEditing === "admins"));
-  return write === records && writeFiles === files;
-}
-
-function roleUnder(rules: Rules, library: Listed): "admin" | "member" | null {
-  const isAdmin = fits("admin", library, rules);
-  if (isAdmin === fits("member", library, rules)) {
-    return null;
-  }
-  return isAdmin ? "admin" : "member";
-}
-
-function roleOf(library: Listed, account: UserId | null, team: Team | null): Role | null {
-  if (library.kind !== "group" || team === null || account === null) {
-    return null;
-  }
-  if (team.owner === account) {
-    return "owner";
-  }
-  const role = team.rulesOfFlags && roleUnder(team.rulesOfFlags, library);
-  return role === roleUnder(team, library) ? role : null;
-}
-
-export function rightsOf(library: Listed, account: UserId | null, team: Team | null): Rights {
+export function rightsOf(library: Listed): Rights {
   if (library.state !== "open" && library.state !== "halted") {
     return nothing;
   }
-  const role = roleOf(library, account, team);
+  const role = library.kind === "group" ? library.role : null;
   return {
     read: true,
     readFiles: library.files,

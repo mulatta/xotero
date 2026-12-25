@@ -5,6 +5,7 @@ import {
   type GroupId,
   type LibraryId,
   type Matches,
+  type Member,
   type MemberRole,
   type RecordId,
   type Rule,
@@ -13,6 +14,7 @@ import {
   type UserId,
 } from "../api/generated.ts";
 import type { Base, Drafted, Many } from "../core/command.ts";
+import type { Creation } from "../core/copy.ts";
 import { type Committed, type Db, type Life, type Look, type Notice, openDb } from "../core/db.ts";
 import { bytes, type LocalUpload } from "../core/ids.ts";
 import { add, BrokenDraft, dismiss, type Fate, retryAside } from "../core/log.ts";
@@ -120,10 +122,10 @@ export type Found =
 type OfGroup = { readonly group: GroupId; readonly version: number };
 
 export type GroupAsk =
-  | { readonly do: "create"; readonly name: string }
+  | ({ readonly do: "create" } & Creation)
   | ({ readonly do: "change"; readonly change: GroupChange } & OfGroup)
   | ({ readonly do: "member"; readonly user: UserId; readonly role: MemberRole } & OfGroup)
-  | ({ readonly do: "remove" | "hand over"; readonly user: UserId } & OfGroup)
+  | ({ readonly do: "remove" | "hand over" | "leave"; readonly user: UserId } & OfGroup)
   | ({ readonly do: "delete" } & OfGroup);
 
 export type GroupDone =
@@ -139,6 +141,7 @@ export type GroupDone =
         | "changed"
         | "unknown"
         | "conflict"
+        | "made before"
         | "invalid"
         | "too large"
         | "failed"
@@ -155,6 +158,7 @@ export interface Asks {
   search: { library: LibraryId; words: string };
   translate: { [R in Translation]: { route: R; request: Calls[R]["request"] } }[Translation];
   group: { change: GroupAsk };
+  members: { group: GroupId };
   dismiss: { kept: Kept };
   losses: Record<never, never>;
   leave: { accepted: Parting };
@@ -171,6 +175,7 @@ export interface Replies {
   search: Found;
   translate: Translated;
   group: GroupDone;
+  members: readonly Member[] | null;
   dismiss: null;
   losses: Parting;
   leave: Parting;
@@ -438,6 +443,7 @@ function own(place: Place, setting: Setting): Owner {
     stop: stop.signal,
     sessions,
     sync,
+    complain,
     isOnline: () => online,
   });
 
@@ -472,6 +478,8 @@ function own(place: Place, setting: Setting): Owner {
         return remote.translated(ask);
       case "group":
         return remote.grouped(ask.change);
+      case "members":
+        return remote.members(ask);
       case "dismiss":
         kept(
           db.change((tx) => {

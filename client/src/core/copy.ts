@@ -4,8 +4,8 @@ import type {
   CommandId,
   Epoch,
   Group,
+  GroupId,
   Libraries,
-  LibraryId,
   NoteText,
   Outcome,
   Page,
@@ -26,7 +26,6 @@ import {
   uuid,
 } from "./ids.ts";
 import { prove, prune } from "./log.ts";
-import type { Rules, RulesOfFlags } from "./rights.ts";
 import { finish, leaveLists, projectEdited, projectOn } from "./view.ts";
 
 export interface Copy {
@@ -149,63 +148,60 @@ function keep(tx: Tx, key: string, value: Uint8Array | string | number): void {
   );
 }
 
+export interface Creation {
+  readonly group: GroupId;
+  readonly name: string;
+}
+
+export function creation(look: Look): Creation | null {
+  return keptJson<Creation>(look, "creation") ?? null;
+}
+
+export function holdCreation(tx: Tx, asked: Creation): void {
+  keep(tx, "creation", JSON.stringify(asked));
+  tx.tell();
+}
+
+export function endCreation(tx: Tx, group: GroupId): void {
+  tx.run("delete from meta where key = 'creation' and value ->> 'group' = ?", group);
+  tx.tell();
+}
+
 export function groupsDue(look: Look): boolean {
   return look.one("select 1 from meta where key = 'groups due'") !== undefined;
 }
 
 export function learnGroups(tx: Tx, groups: readonly Group[], isNewest: boolean): boolean {
   const before = keptJson<readonly Group[]>(tx, "groups") ?? [];
-  const rules = keptJson<RulesOfFlags>(tx, "rules") ?? {};
   const missing = before.filter((old) => !groups.some(({ groupID }) => groupID === old.groupID));
   keep(tx, "groups", JSON.stringify([...groups, ...missing]));
   if (isNewest) {
     tx.run("delete from meta where key = 'groups due'");
   }
   tx.tell();
-  const listed = tx.all<{ uid: Uint8Array }>("select uid from library where state <> 'lost'");
-  const unproven = listed.map(({ uid }) => uuid(uid)).filter((id) => !(id in rules));
-  return groups.some(
-    ({ groupID, libraryID, version }) =>
-      before.some((old) => old.groupID === groupID && old.version !== version) ||
-      unproven.includes(libraryID),
+  return groups.some(({ groupID, version }) =>
+    before.some((old) => old.groupID === groupID && old.version !== version),
   );
 }
 
-export function learnLibraries(
-  tx: Tx,
-  { epoch, account, libraries }: Libraries,
-  isAfterGroups = true,
-): void {
+export function learnLibraries(tx: Tx, { epoch, account, libraries }: Libraries): void {
   const rank = rankOf(tx, epoch);
   if (tx.one("select 1 from epoch where rank > ?", rank) !== undefined) {
     return;
   }
   keep(tx, "account", bytes(account));
-  const groups = keptJson<readonly Group[]>(tx, "groups") ?? [];
-  const rules = keptJson<RulesOfFlags>(tx, "rules") ?? {};
-  const isBetween = isAfterGroups && !groupsDue(tx);
-  const rulesOfFlags: Record<LibraryId, Rules> = {};
-  for (const { id, kind, group, head, write, files, write_files } of libraries) {
-    const before = tx.one<{ state: string; flags: string }>(
-      `select state, json_array(can_write, can_read_files, can_write_files) as flags
-       from library where uid = ?`,
-      bytes(id),
-    );
-    const known = isBetween ? groups.find(({ libraryID }) => libraryID === id) : rules[id];
-    const flags = JSON.stringify([write, files, write_files].map(Number));
-    if (known !== undefined && before?.state !== "lost" && before?.flags === flags) {
-      const { libraryEditing, fileEditing } = known;
-      rulesOfFlags[id] = { libraryEditing, fileEditing };
-    }
+  for (const { id, kind, group, role, head, write, files, write_files } of libraries) {
+    const before = tx.one<{ state: string }>("select state from library where uid = ?", bytes(id));
     tx.run(
-      `insert into library(uid, kind, team, head, can_write, can_read_files, can_write_files)
-       values(?, ?, ?, ?, ?, ?, ?)
-       on conflict do update set state = iif(state = 'halted', state, 'open'), head = excluded.head,
-         can_write = excluded.can_write, can_read_files = excluded.can_read_files,
+      `insert into library(uid, kind, team, role, head, can_write, can_read_files, can_write_files)
+       values(?, ?, ?, ?, ?, ?, ?, ?)
+       on conflict do update set state = iif(state = 'halted', state, 'open'), role = excluded.role,
+         head = excluded.head, can_write = excluded.can_write, can_read_files = excluded.can_read_files,
          can_write_files = excluded.can_write_files`,
       bytes(id),
       kind,
       group === null ? null : bytes(group),
+      role,
       head,
       Number(write),
       Number(files),
@@ -226,13 +222,17 @@ export function learnLibraries(
       tx.turn(library);
     }
   }
+  const asked = creation(tx);
+  if (asked !== null && libraries.some(({ group }) => group === asked.group)) {
+    endCreation(tx, asked.group);
+  }
   if (libraries.some(({ kind }) => kind === "group")) {
+    const groups = keptJson<readonly Group[]>(tx, "groups") ?? [];
     const listed = groups.filter(({ libraryID }) => libraries.some(({ id }) => id === libraryID));
     keep(tx, "groups due", 1);
     tx.run("update meta set value = ? where key = 'groups'", JSON.stringify(listed));
-    keep(tx, "rules", JSON.stringify(rulesOfFlags));
   } else {
-    tx.run("delete from meta where key in ('groups', 'groups due', 'rules')");
+    tx.run("delete from meta where key in ('groups', 'groups due')");
   }
   const gone = tx.all<{ id: LocalLibrary }>(
     `select id from library where state <> 'lost'

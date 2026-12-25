@@ -156,6 +156,7 @@ export class Way {
   #server: http.Server | null = null;
   #hold: Hold | null = null;
   cut: RegExp | null = null;
+  loses: RegExp | null = null;
   lowest = 1;
   refuses: { readonly what: RegExp; readonly status: number; readonly code?: string } | null = null;
   edits: { readonly what: RegExp; readonly edit: (answer: string) => string } | null = null;
@@ -209,6 +210,11 @@ export class Way {
     const edits = method === "GET" && this.edits?.what.test(url) ? this.edits : null;
     const sent = edits === null ? headers : { ...headers, "accept-encoding": "identity" };
     const passed = http.request(this.#upstream + url, { method, headers: sent }, (answer) => {
+      if (this.loses?.test(what)) {
+        answer.resume();
+        request.socket.destroy();
+        return;
+      }
       const { "content-length": length, ...others } = answer.headers;
       response.writeHead(answer.statusCode ?? 502, edits === null ? answer.headers : others);
       if (edits === null) {

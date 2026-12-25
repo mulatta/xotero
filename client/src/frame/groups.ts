@@ -1,12 +1,13 @@
 import type { GroupChange, LibraryId, UserId } from "../api/generated.ts";
 import type { LibraryRow } from "../core/read.ts";
 import type { Team } from "../core/rights.ts";
-import type { GroupDone } from "../host/tab.ts";
+import type { GroupAsk, GroupDone } from "../host/tab.ts";
 import { plain } from "../library/plain.ts";
 import { texts } from "./texts.ts";
 
 const NAME_BYTES = 255;
 const DESCRIPTION_CHARACTERS = 1024;
+const PERSON_CHARACTERS = 100;
 
 export type Draft = Pick<GroupChange, "name" | "description" | "libraryEditing" | "fileEditing">;
 
@@ -16,6 +17,9 @@ export function nameOf({ kind, library, team }: LibraryRow): string {
   }
   return plain(team?.name ?? "") || texts.sidebar.group(library.slice(-6));
 }
+
+export const personOf = (name: string): string =>
+  plain(name, PERSON_CHARACTERS) || texts.groups.nameless;
 
 export function aboutOf({ kind, state, shown, loading, rights }: LibraryRow): string | null {
   const { halted, readOnly, roles } = texts.sidebar;
@@ -69,8 +73,8 @@ export function userOf(text: string): UserId | null {
   return /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id) ? (id as UserId) : null;
 }
 
-export function saidOf(done: GroupDone): string | null {
-  const { why } = texts.groups;
+export function saidOf(done: GroupDone, what: GroupAsk["do"]): string | null {
+  const { why, create } = texts.groups;
   if (done.done) {
     return null;
   }
@@ -81,6 +85,7 @@ export function saidOf(done: GroupDone): string | null {
     case "changed":
     case "unknown":
     case "conflict":
+    case "made before":
     case "invalid":
     case "failed":
       return why[done.why];
@@ -88,7 +93,7 @@ export function saidOf(done: GroupDone): string | null {
       return why.tooLarge;
     case "not reached":
     case "unanswered":
-      return why.unanswered;
+      return what === "create" ? create.again : why.unanswered;
     default:
       return why.over;
   }

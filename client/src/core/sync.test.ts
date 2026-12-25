@@ -28,7 +28,6 @@ import type {
 } from "../api/generated.ts";
 import { type Db, openDb } from "./db.ts";
 import { bytes, type LocalLibrary, type Seq } from "./ids.ts";
-import { answer as read } from "./read.ts";
 import { keepSession, type Session } from "./session.ts";
 import {
   type Call,
@@ -113,7 +112,6 @@ function waitingEdit(db: Db, home: LocalLibrary, n: number, { time = T, sent = 1
 }
 
 const account = "2f6b1d8c-5a3e-4907-b1c4-8d0e7a9f3b61" as UserId;
-const otherAccount = "9c4e7a02-6d1b-4f58-a3e9-0b7d5c2f8e14" as UserId;
 const params = { library: homeId };
 const times = { sent: T as DeviceMs, received: T as DeviceMs };
 
@@ -592,23 +590,20 @@ describe("the list of the libraries", () => {
 
 describe("the groups", () => {
   const teamId = "b1e7c3a9-4f2d-4c68-8e0b-7a9d1c3e5f24" as GroupId;
-  const withGroup = (
-    flags: Partial<Record<"write" | "write_files", boolean>> = {},
-  ): ReplyTo<"libraries"> => {
+  const withGroup = (): ReplyTo<"libraries"> => {
     const reply = list(0) as Extract<ReplyTo<"libraries">, { kind: "answer" }>;
     const shared = {
       ...known(reply.answer.libraries[0]),
       id: groupId,
       kind: "group" as const,
       group: teamId,
-      ...flags,
     };
     return {
       ...reply,
       answer: { ...reply.answer, libraries: [...reply.answer.libraries, shared] },
     };
   };
-  const group = (version: number, more: Partial<Group> = {}): Group => ({
+  const group = (version: number): Group => ({
     groupID: teamId,
     libraryID: groupId,
     ownerUserID: account,
@@ -618,7 +613,6 @@ describe("the groups", () => {
     url: "",
     libraryEditing: "members",
     fileEditing: "members",
-    ...more,
   });
   type GroupsCall = Extract<Call, { route: "groups" }>;
   const askGroups = (db: Db): GroupsCall => {
@@ -672,14 +666,14 @@ describe("the groups", () => {
     expect(isDue(db)).toBe(false);
   });
 
-  test("ask for the list again when a group is new or has another version than the stored one", () => {
+  test("ask for the list again when a group has another version than the stored one", () => {
     const { db } = open();
-    heard(db, listed(askList(db), withGroup()));
-    expect(heard(db, told(askGroups(db), [group(1)])).signal).toBe("ask libraries");
     heard(db, listed(askList(db), withGroup()));
     expect(heard(db, told(askGroups(db), [group(1)])).signal).toBeNull();
     heard(db, listed(askList(db), withGroup()));
     expect(heard(db, told(askGroups(db), [group(2)])).signal).toBe("ask libraries");
+    heard(db, listed(askList(db), withGroup()));
+    expect(heard(db, told(askGroups(db), [group(2)])).signal).toBeNull();
   });
 
   test("are forgotten with the last group of the list", () => {
@@ -706,95 +700,6 @@ describe("the groups", () => {
     const libraries = [known(answer.libraries[0]), other];
     heard(db, listed(askList(db), { ...reply, answer: { ...answer, libraries } }));
     expect(JSON.parse(known(kept(db)).value)).toEqual([]);
-  });
-
-  describe("tell a role only when the flags and the rules belong together", () => {
-    const [closed, all] = [
-      { write: false, write_files: false },
-      { write: true, write_files: true },
-    ];
-    const byAdmins = { libraryEditing: "admins", fileEditing: "members" } as const;
-    const byMembers = { libraryEditing: "members", fileEditing: "members" } as const;
-    const of = (version: number, rules: Partial<Group>) => [
-      group(version, { ownerUserID: otherAccount, ...rules }),
-    ];
-    const around = { now: 0, stored: true, persistent: true, online: true } as never;
-    const roleOf = (db: Db) => {
-      const rows = db.look((look) => read(look, { ask: "libraries" }, new Map() as never, around));
-      const rights = known(rows.find(({ kind }) => kind === "group")).rights;
-      expect(rights.settings).toBe(rights.role === "admin");
-      return rights.role;
-    };
-    const started = (flags: typeof all, rules: Partial<Group>) => {
-      const { db } = open();
-      const lists = (flags: typeof all) => {
-        heard(db, listed(askList(db), withGroup(flags)));
-        return roleOf(db);
-      };
-      const groups = (version: number, rules: Partial<Group>) => {
-        const { signal } = heard(db, told(askGroups(db), of(version, rules)));
-        return [roleOf(db), signal];
-      };
-      expect(lists(flags)).toBeNull();
-      expect(groups(1, rules)).toEqual([null, "ask libraries"]);
-      const role = lists(flags);
-      expect(groups(1, rules)).toEqual([role, null]);
-      return { db, role, lists, groups };
-    };
-
-    test("a member stays none when a rule opens the library", () => {
-      const { db, role, lists, groups } = started(closed, byAdmins);
-      expect(role).toBe("member");
-      expect(lists(all)).toBeNull();
-      heard(db, told(askGroups(db), refused(503)));
-      expect(lists(all)).toBeNull();
-      expect(groups(2, byMembers)).toEqual([null, "ask libraries"]);
-      expect(lists(all)).toBeNull();
-      expect(groups(2, byMembers)).toEqual([null, null]);
-    });
-
-    test("a member stays none when a rule closes the library after the list", () => {
-      const { lists, groups } = started(all, byMembers);
-      expect(lists(all)).toBeNull();
-      expect(groups(2, byAdmins)).toEqual([null, "ask libraries"]);
-      expect(lists(closed)).toBeNull();
-      expect(groups(2, byAdmins)).toEqual([null, "ask libraries"]);
-      expect(lists(closed)).toBe("member");
-    });
-
-    test("a rule that closes the library between the first list and the first groups", () => {
-      const { db } = open();
-      heard(db, listed(askList(db), withGroup(all)));
-      heard(db, told(askGroups(db), of(2, byAdmins)));
-      expect(roleOf(db)).toBeNull();
-    });
-
-    test("a list that was asked for before the groups came tells nothing about them", () => {
-      const { db } = started(all, byMembers);
-      heard(db, listed(askList(db), withGroup(all)));
-      const early = askList(db);
-      heard(db, told(askGroups(db), of(2, byAdmins)));
-      heard(db, listed(early, withGroup(all)));
-      expect(roleOf(db)).toBeNull();
-    });
-
-    test("an admin stays one while the rules change and both tell it", () => {
-      const { role, lists, groups } = started(all, byAdmins);
-      expect(role).toBe("admin");
-      expect(lists(all)).toBe("admin");
-      expect(groups(2, { libraryEditing: "admins", fileEditing: "admins" })).toEqual([
-        "admin",
-        "ask libraries",
-      ]);
-      expect(lists(all)).toBe("admin");
-    });
-
-    test("a member who becomes an admin is told so after the next list", () => {
-      const { lists, groups } = started(closed, byAdmins);
-      expect(lists(all)).toBeNull();
-      expect(groups(2, byAdmins)).toEqual([null, "ask libraries"]);
-      expect(lists(all)).toBe("admin");
-    });
   });
 
   test("stay due and wait after a refusal and after no answer", () => {

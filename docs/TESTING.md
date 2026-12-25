@@ -1571,29 +1571,41 @@ node trial/notes.ts --browser=firefox --only="no text is lost" --seed=3
   screens offers with the table of
   [ADR 1005](adr/1005-accounts-and-devices.md#decision): a new item, a file, the settings, the
   members and the deletion. It then sends a request for each of the five as the same account, and
-  compares the answer of the server with the same table. The screens differ from the table in two
-  of the 18 cases, where [the role is not known](DESIGN.md#groups-and-rights). The trial fails when
-  this number changes. A person outside sees no library of the group, and the server refuses their
-  requests.
+  compares the answer of the server with the same table. All 18 cases are equal. Each screen also
+  names the role and the three people, and offers to leave to everybody but the owner. A person
+  outside sees no library of the group, and the server refuses their requests.
 - **A group by keyboard.** The keys create a group and reach each control of its dialog. They rename
-  it, change a rule, add a member, change a role, remove a member, hand the group over and delete
-  it. An id that is none, an unknown account and the removal of the owner each say what is wrong.
-  The questions before a removal and a deletion have the focus on "Cancel".
+  it, change a rule, add a member, pick them in the list, change their role, remove a member, hand the
+  group over and delete it. An id that is none and an unknown account each say what is wrong. The owner
+  cannot be picked. The questions before a removal and a deletion have the focus on "Cancel".
 - **A rule and a role that change.** A member types a title while the owner closes the library to
   members, and changes a date without a connection before the same change. The screens
   become read only without a reload. Both texts wait under the changes to decide, and the server
   has neither. The member then becomes an admin and can write again.
 - **A rule that opens the library.** The owner opens a library to a member and closes it again, and the
-  list of the groups first gets no answer. The dialog never calls the member an admin.
+  list of the groups first gets no answer. The dialog calls the member a member all the time.
 - **Typing while a change is under way.** The trial holds a change on its way to the server. A second
   press sends nothing, and a description and an account id that are typed meanwhile stay.
+- **The people of a group.** One name has markup, a line break and a mark that turns the text, one
+  has 5,000 letters, and one has nothing to see. Each is a short text of one line, with the account id
+  beside it. The first request for the list fails, and "Try again" brings it.
+- **A member who leaves.** An edit waits because the server refuses the outbox. The question counts it.
+  "Cancel" and a press without a connection change nothing. After the next press the server has the
+  member no longer, the library goes, and the edit waits under the changes to decide. The owner reads
+  why they cannot leave.
+- **A new group without an answer.** The server makes the group, and the trial cuts the connection
+  before the answer. A second press, a page that opens again and a third press leave one group. A list
+  that has the group closes the dialog. A press with another name says that the earlier one made the
+  group, and the press after it makes a second one.
+- **A group with too many files.** The group has 5,001 different files, and the screen says the limit.
 - **An owner no more.** The question before the deletion is open and its box is ticked when another
   session hands the group over. The question goes, and the focus stays in the dialog.
 - **A removed member, and a deleted group.** The member has an edit from offline and a text in a
   field when the access ends. The library goes, the page says so, the focus is on the page, and both
   texts are kept. After the removal the browser is killed, and the next start shows the same.
 - **Without a connection.** Each change of a group says that it needs the server. None is sent when
-  the connection is back. A name that was typed stays in the open dialog and can be saved then.
+  the connection is back. The list of the members arrives with it. A name that was typed stays in
+  the open dialog and can be saved then.
 
 The trial `library.ts` compares every control of a library that may only be read, and
 [`reader.ts`](#the-pdf-reader-in-a-browser) has a group with two members.
