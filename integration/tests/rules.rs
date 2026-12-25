@@ -14,6 +14,7 @@ const LOG: &str = include_str!("../../client/src/core/log.test.ts");
 const READ: &str = include_str!("../../client/src/core/read.test.ts");
 const SYNC: &str = include_str!("../../client/src/core/sync.test.ts");
 const VIEW: &str = include_str!("../../client/src/core/view.test.ts");
+const MODEL_SERVER: &str = include_str!("../../client/test/server.test.ts");
 
 pub const RULES: &[(&str, Side)] = &[
     (
@@ -607,6 +608,11 @@ pub const TRACES: &[(&str, Replay)] = &[
     ),
 ];
 
+const WITHOUT_A_TWIN: &[(&str, &str)] = &[(
+    "replace",
+    "the client takes the first edit back before it sends one, so the server gets a single edit",
+)];
+
 fn rules_of_the_model() -> BTreeSet<&'static str> {
     let spec = include_str!("../../spec/sync.qnt");
     let (_, after) = spec.split_once("type Rules = {").expect("the type Rules");
@@ -625,11 +631,32 @@ fn traces_of_the_model() -> BTreeSet<&'static str> {
         .collect()
 }
 
+fn traces_on_the_server() -> BTreeSet<&'static str> {
+    include_str!("traces.rs")
+        .split("#[tokio::test")
+        .skip(1)
+        .filter_map(|test| test.split_once("async fn ")?.1.split_once('('))
+        .map(|(name, _)| name)
+        .collect()
+}
+
+fn traces_on_the_model_server() -> BTreeSet<&'static str> {
+    tests_of(MODEL_SERVER, "the traces that run on the real server")
+        .expect("the group of the traces")
+        .lines()
+        .filter_map(|line| line.strip_prefix("  test(\"")?.split_once("\", "))
+        .flat_map(|(title, _)| title.split([' ', ',']))
+        .filter(|word| !matches!(*word, "" | "and"))
+        .collect()
+}
+
+fn tests_of<'a>(source: &'a str, group: &str) -> Option<&'a str> {
+    let (_, after) = source.split_once(&format!("\ndescribe(\"{group}\", "))?;
+    Some(after.split_once("\n});")?.0)
+}
+
 fn is_there((source, group, test): &TestOfTheClient) -> bool {
-    source
-        .split_once(&format!("\ndescribe(\"{group}\", "))
-        .and_then(|(_, after)| after.split_once("\n});"))
-        .is_some_and(|(tests, _)| tests.contains(&format!("\n  test(\"{test}\", ")))
+    tests_of(source, group).is_some_and(|tests| tests.contains(&format!("\n  test(\"{test}\", ")))
 }
 
 #[test]
@@ -682,4 +709,22 @@ fn every_trace_of_the_model_is_replayed_or_left_to_the_client() {
         .iter()
         .filter(|(_, replay)| matches!(replay, Replay::Client));
     assert_eq!(left.count(), 1);
+}
+
+#[test]
+fn every_trace_has_a_twin_on_the_model_server_or_a_reason() {
+    let played = traces_on_the_model_server();
+    let left: BTreeSet<&str> = WITHOUT_A_TWIN.iter().map(|(trace, _)| *trace).collect();
+    let both: Vec<&&str> = played.intersection(&left).collect();
+    assert_eq!(
+        both,
+        Vec::<&&str>::new(),
+        "a twin and a reason to have none"
+    );
+    let listed: BTreeSet<&str> = played.union(&left).copied().collect();
+    let traces = traces_on_the_server();
+    let missing: Vec<&&str> = traces.difference(&listed).collect();
+    assert_eq!(missing, Vec::<&&str>::new(), "no twin in server.test.ts");
+    let unknown: Vec<&&str> = listed.difference(&traces).collect();
+    assert_eq!(unknown, Vec::<&&str>::new(), "no trace in traces.rs");
 }

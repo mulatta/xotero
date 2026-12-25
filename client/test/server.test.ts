@@ -169,6 +169,55 @@ function withFamily() {
   return { ...stage, item, note, paper, mark, seen };
 }
 
+function purgeAndChild(moved: boolean, childFirst: boolean) {
+  const { a, b, record, made, held } = born("item");
+  const note = idAt<RecordId>(T);
+  const top = create("note", note);
+  if (moved) {
+    a.send(top);
+  }
+  const gone = purge(record, { purged: made });
+  const enters = moved ? move(note, record, top.id) : create("note", note, record);
+  if (childFirst) {
+    expect(b.send(enters)).toMatchObject([{ result: "applied" }]);
+    expect(a.send(gone)).toEqual([refused(gone, "conflict")]);
+    expect(held("parent", note)?.value).toBe(JSON.stringify(record));
+    expect(held("purged")?.value).toBe("false");
+  } else {
+    expect(a.send(gone)).toMatchObject([{ result: "applied" }]);
+    expect(b.send(enters)).toEqual([refused(enters, "gone")]);
+    expect(held("parent", note)?.value).toBe(moved ? "null" : undefined);
+    expect(held("purged")?.value).toBe("true");
+  }
+}
+
+function purgeOfAFamily(moved: boolean) {
+  const { server, a, b, record: item, made } = born("item");
+  const note = idAt<RecordId>(T);
+  const top = create("note", note);
+  if (moved) {
+    a.send(top);
+  }
+  const cursor = server.library(groupId).head;
+  const enters = moved ? move(note, item, top.id) : create("note", note, item);
+  expect(a.send(enters)).toEqual([wrote(enters, cursor + 1)]);
+  const seen = { purged: moved ? top.id : enters.id, parent: enters.id };
+  const gone = purge(item, { purged: made }, idAt(T), [[note, seen]]);
+  expect(b.send(gone)).toEqual([wrote(gone, cursor + 2)]);
+  const { changes } = a.page(cursor);
+  expect(changes.map(({ record, command, cells }) => [record, command, cells])).toEqual(
+    [item, note].map((record) => [record, gone.id, { purged: true }]),
+  );
+}
+
+function forgotten() {
+  const stage = born("item", { title: "x" });
+  const a1 = set(stage.record, stage.made, "y");
+  expect(stage.a.send(a1)).toEqual([wrote(a1, 2)]);
+  stage.server.clock = T + 91 * DAY;
+  return { ...stage, a1 };
+}
+
 describe("the traces that run on the real server", () => {
   test("repeated_command", () => {
     const { a, b, record, held } = born("item");
@@ -264,6 +313,41 @@ describe("the traces that run on the real server", () => {
     expect(held("title")).toMatchObject({ version: a1.id, number: 2 });
   });
 
+  test("second_copy_loses_nothing", () => {
+    const { server, a, b, record } = born("item");
+    const addTags = (name: string) => {
+      for (let request = 0; request < 10; request += 1) {
+        const tags = Array.from({ length: 100 }, (_, n): Command => {
+          const tag = `${name}${request}-${n}`;
+          return { id: idAt(T), type: "item.tag", item: record, tag, present: true, base: null };
+        });
+        expect(b.send(...tags).every(({ result }) => result === "applied")).toBe(true);
+      }
+    };
+    const titles = ({ changes }: Page) =>
+      changes.flatMap(({ command, cells }) => ("title" in cells ? [command] : []));
+    const a1 = set(record, null, "a1");
+    expect(a.send(a1)).toEqual([wrote(a1, 2)]);
+    server.save()();
+    a.login();
+    b.login();
+    addTags("s");
+    const b1 = set(record, a1.id, "b1");
+    expect(b.send(b1)).toEqual([wrote(b1, 1_003)]);
+    const first = a.page(0);
+    expect(first).toMatchObject({ through: 1_001, head: 1_003 });
+    expect(titles(first)).toEqual([]);
+    addTags("t");
+    const b2 = set(record, b1.id, "b2");
+    expect(b.send(b2)).toEqual([wrote(b2, 2_004)]);
+    const second = a.page(1_001);
+    expect(second).toMatchObject({ through: 2_002, head: 2_004 });
+    expect(titles(second)).toEqual([]);
+    const third = a.page(2_002);
+    expect(third).toMatchObject({ through: 2_004, head: 2_004 });
+    expect(titles(third)).toEqual([b2.id]);
+  });
+
   test("edit_on_equal", () => {
     const { a, b, record, held } = born("item");
     const b1 = set(record, null, "x");
@@ -302,6 +386,14 @@ describe("the traces that run on the real server", () => {
     expect(a.send(again)).toEqual([refused(again, "gone")]);
   });
 
+  test("aside_yet_applied", () => {
+    const { server, a, record } = born("item");
+    const a1 = set(record, null, "a1");
+    expect(a.send(a1)).toEqual([wrote(a1, 2)]);
+    expect(a.send(a1)).toEqual([wrote(a1, 2)]);
+    expect(server.library(groupId).head).toBe(2);
+  });
+
   test("aside_chain_goes_on and creation_put_aside", () => {
     const { a, server } = open();
     const item = idAt<RecordId>(T);
@@ -313,30 +405,41 @@ describe("the traces that run on the real server", () => {
     expect(server.held(groupId, item, "title")?.version).toBe(a2.id);
   });
 
-  test.each([
-    [false, false],
-    [false, true],
-    [true, false],
-    [true, true],
-  ])("a purge and a child, moved: %s, child first: %s", (moved, childFirst) => {
-    const { a, b, record, made, held } = born("item");
-    const note = idAt<RecordId>(T);
-    const top = create("note", note);
-    if (moved) {
-      a.send(top);
-    }
-    const gone = purge(record, { purged: made });
-    const enters = moved ? move(note, record, top.id) : create("note", note, record);
-    if (childFirst) {
-      expect(b.send(enters)).toMatchObject([{ result: "applied" }]);
-      expect(a.send(gone)).toEqual([refused(gone, "conflict")]);
-      expect(held("parent", note)?.value).toBe(JSON.stringify(record));
-    } else {
-      expect(a.send(gone)).toMatchObject([{ result: "applied" }]);
-      expect(b.send(enters)).toEqual([refused(enters, "gone")]);
-      expect(held("parent", note)?.value).toBe(moved ? "null" : undefined);
-    }
+  test("replaced_move_waits", () => {
+    const { a, record: note, made: top, held } = born("note");
+    const item = idAt<RecordId>(T);
+    const made = create("item", item);
+    const a3 = move(note, item, top);
+    expect(a.send(made)).toEqual([wrote(made, 2)]);
+    expect(a.send(a3)).toEqual([wrote(a3, 3)]);
+    expect(held("parent")?.value).toBe(JSON.stringify(item));
   });
+
+  test("replaced_move_goes_on", () => {
+    const { a, record: note, made: top } = born("note");
+    const a3 = move(note, null, top);
+    expect(a.send(a3)).toMatchObject([{ id: a3.id, result: "applied" }]);
+  });
+
+  test("held_waits_for_outbox", () => {
+    const { a, record: note, made: top, held } = born("note");
+    const item = idAt<RecordId>(T);
+    const made = create("item", item);
+    const a2 = move(note, null, top);
+    const a3 = move(note, item, a2.id);
+    for (const command of [made, a2, a3]) {
+      expect(a.send(command)).toMatchObject([{ id: command.id, result: "applied" }]);
+    }
+    expect(held("parent")).toMatchObject({ value: JSON.stringify(item), version: a3.id });
+  });
+
+  test("purge_then_child_created", () => purgeAndChild(false, false));
+  test("child_then_purge_created", () => purgeAndChild(false, true));
+  test("purge_then_child_moved", () => purgeAndChild(true, false));
+  test("child_then_purge_moved", () => purgeAndChild(true, true));
+
+  test("late_answer_after_family_purge_created", () => purgeOfAFamily(false));
+  test("late_answer_after_family_purge_moved", () => purgeOfAFamily(true));
 
   test("family_purge", () => {
     const { a, b, item, note, gone, held } = withNote();
@@ -418,28 +521,44 @@ describe("the traces that run on the real server", () => {
     expect(a.send(a1, a2)).toEqual([wrote(a1, 2), wrote(a2, 3)]);
   });
 
-  test("expired_then_feed, expired_then_base and clock_back", () => {
-    const { server, a, record, made } = born("item", { title: "x" });
-    const a1 = set(record, made, "y");
-    a.send(a1);
-    server.clock = T + 91 * DAY;
+  test("expired_then_feed, feed_then_expired and late_answer", () => {
+    const { a, a1 } = forgotten();
     expect(a.send(a1)).toEqual([refused(a1, "expired")]);
-    expect(a.page(1).changes).toMatchObject([{ command: a1.id }]);
-    server.clock = T;
+    expect(a.page(1)).toMatchObject({ head: 2, changes: [{ number: 2, command: a1.id }] });
+  });
+
+  test("expired_then_base", () => {
+    const { a, record, a1, held } = forgotten();
     expect(a.send(a1)).toEqual([refused(a1, "expired")]);
+    const a2 = set(record, a1.id, "x", { made: T + 91 * DAY });
+    expect(a.send(a2)).toEqual([wrote(a2, 3)]);
+    expect(held("title")?.version).toBe(a2.id);
+  });
+
+  test("base_then_expired", () => {
+    const { a, record, a1 } = forgotten();
     const a2 = set(record, a1.id, "x", { made: T + 91 * DAY });
     expect(a.send(a1, a2)).toEqual([refused(a1, "expired"), wrote(a2, 3)]);
   });
 
-  test("an outcome is repeated for 91 days", () => {
-    const { server, a, record, made } = born("item", { title: "x" });
-    const a1 = set(record, made, "y");
-    a.send(a1);
-    server.clock = T + 91 * DAY - 1;
-    expect(a.send(a1)).toEqual([wrote(a1, 2)]);
+  test("clock_back", () => {
+    const { server, a, a1 } = forgotten();
+    expect(a.send(a1)).toEqual([refused(a1, "expired")]);
+    server.clock = T;
+    expect(a.send(a1)).toEqual([refused(a1, "expired")]);
+    expect(server.library(groupId).head).toBe(2);
   });
 
-  test("equal_proves_nothing and equal_after_expired", () => {
+  test("equal_proves_nothing", () => {
+    const { server, a, record, made } = born("item", { title: "x" });
+    const a1 = set(record, made, "y");
+    const a2 = set(record, a1.id, "x");
+    server.clock = T + 90 * DAY;
+    expect(a.send(a1, a2)).toEqual([refused(a1, "expired"), refused(a2, "expired")]);
+    expect(a.page(0).head).toBe(1);
+  });
+
+  test("equal_after_expired", () => {
     const { server, a, record, made } = born("item", { title: "x" });
     const a1 = set(record, made, "y");
     const a2 = set(record, a1.id, "x", { made: T + 60 * DAY });
@@ -468,9 +587,31 @@ describe("the traces that run on the real server", () => {
     b.send(purge(record, { purged: made, parent: made, text: b2.id }));
     expect(a.text(record)).toBe(404);
   });
+
+  test("text_after_restore", () => {
+    const { server, a, b, record } = born("note");
+    const before = server.epoch;
+    const restore = server.save();
+    const b1 = write(record, null, large);
+    b.send(b1);
+    expect(a.text(record)).toMatchObject({ epoch: before, version: b1.id });
+    restore();
+    expect(server.epoch).not.toBe(before);
+    a.login();
+    expect(a.text(record)).toBe(404);
+    expect(a.page(0)).toMatchObject({ through: 1, head: 1, changes: [{ number: 1 }] });
+  });
 });
 
 describe("what API.md says beyond the traces", () => {
+  test("an outcome is repeated for 91 days", () => {
+    const { server, a, record, made } = born("item", { title: "x" });
+    const a1 = set(record, made, "y");
+    a.send(a1);
+    server.clock = T + 91 * DAY - 1;
+    expect(a.send(a1)).toEqual([wrote(a1, 2)]);
+  });
+
   test("a command names its record, its cell and its value for good", () => {
     const { a, b, record } = born("item");
     const a1 = set(record, null, "a1");
