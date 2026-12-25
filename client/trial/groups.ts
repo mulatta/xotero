@@ -519,10 +519,10 @@ async function byKeyboard(at: Trial): Promise<void> {
     );
   const person = dialog.getByLabel("Account id of the person");
   await press(other, "New group");
-  at.equal(
-    await dialogOf(other).getByLabel("Your account id").inputValue(),
-    memberId,
+  const shownId = () => dialogOf(other).getByLabel("Your account id").inputValue();
+  await until(
     "a person without a group finds the account id that the owner needs",
+    async () => (await shownId()) === memberId,
   );
   await press(other, "Cancel");
   const done = async (what: string, user: UserId, role: string) => {
@@ -840,7 +840,10 @@ async function typing(at: Trial): Promise<void> {
   await dialog.getByText("Asking the server").waitFor({ state: "detached" });
   at.equal(sent("PATCH"), 1, "a second press while the first is under way sends nothing");
   await dialog.getByText("The server took the change.").waitFor();
-  at.equal(await field("Name").inputValue(), "Firths", "the saved name is in its field");
+  await until(
+    "the saved name in its field",
+    async () => (await field("Name").inputValue()) === "Firths",
+  );
   at.equal(
     await field("Description").inputValue(),
     "Typed while the server was asked",

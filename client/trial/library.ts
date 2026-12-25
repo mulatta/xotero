@@ -1656,9 +1656,9 @@ async function lateDeletion(at: Trial): Promise<void> {
     await select(second, name);
     if (isFile) {
       await press(second, `Show ${name}.pdf`);
-      await paneOf(second)
-        .getByRole("button", { name: `Download ${name}.pdf` })
-        .waitFor();
+      const shown = paneOf(second).getByLabel("Title", { exact: true }).first();
+      const isThere = async () => (await shown.inputValue()) === `${name}.pdf`;
+      await until(`the file ${name}.pdf beside the list`, isThere);
     }
     await write(second, "Title", title);
     return title;
