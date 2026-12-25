@@ -93,6 +93,37 @@ in
   client-dependencies = import ./client-dependencies { inherit pkgs; };
 
   rust-dependencies = import ./rust-dependencies { inherit inputs pkgs xotero; };
+
+  links =
+    let
+      root = ../..;
+      documents = lib.fileset.toSource {
+        inherit root;
+        fileset = lib.fileset.unions [
+          ../../AGENTS.md
+          ../../README.md
+          (lib.fileset.fileFilter (file: file.hasExt "md") ../../docs)
+        ];
+      };
+      names = map (lib.path.removePrefix root) (lib.filesystem.listFilesRecursive root);
+    in
+    pkgs.runCommand "xotero-links"
+      {
+        nativeBuildInputs = [ pkgs.python3 ];
+        names = lib.concatLines names;
+        passAsFile = [ "names" ];
+      }
+      ''
+        cp -r ${documents} tree
+        chmod -R u+w tree
+        cd tree
+        while read -r name; do
+          mkdir -p "$(dirname "$name")"
+          touch "$name"
+        done < "$namesPath"
+        python3 ${./links.py} . README.md AGENTS.md docs
+        touch "$out"
+      '';
 }
 // import ./quint.nix { inherit pkgs; }
 // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
