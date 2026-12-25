@@ -1,6 +1,7 @@
 use reqwest::StatusCode;
 use serde_json::json;
 
+use crate::authorize::{authorized, exchanged, listed};
 use crate::support::fixtures::seed_listing;
 use crate::support::ids::ApiToken;
 use crate::support::server::{Server, ServerConfig, StatementLogging};
@@ -23,14 +24,35 @@ fn locks(statements: &[String]) -> Vec<(&str, &str)> {
     let mut locks = Vec::new();
     for statement in statements {
         let words: Vec<_> = statement.split_whitespace().collect();
-        if let [.., "for", mode @ ("share" | "update")] = words.as_slice() {
-            let table = words
-                .windows(2)
-                .position(|pair| pair[1] == "from" && !pair[0].ends_with("(epoch"))
-                .and_then(|index| words.get(index + 2))
-                .unwrap_or_else(|| panic!("missing table in {statement}"));
-            locks.push((*table, *mode));
+        let mut rest = words.as_slice();
+        let mut of_statement = Vec::new();
+        loop {
+            let (before, mode, alias) = match rest {
+                [before @ .., "for", "key", "share", "of", alias] => {
+                    (before, "key share", Some(alias))
+                }
+                [before @ .., "for", mode @ ("share" | "update"), "of", alias] => {
+                    (before, *mode, Some(alias))
+                }
+                [before @ .., "for", mode @ ("share" | "update")] => (before, *mode, None),
+                _ => break,
+            };
+            let table = match alias {
+                Some(alias) => words
+                    .windows(3)
+                    .find(|named| matches!(named[0], "from" | "join") && named[2] == *alias)
+                    .map(|named| named[1]),
+                None => words
+                    .windows(2)
+                    .position(|pair| pair[1] == "from" && !pair[0].ends_with("(epoch"))
+                    .and_then(|index| words.get(index + 2))
+                    .copied(),
+            };
+            let table = table.unwrap_or_else(|| panic!("missing table in {statement}"));
+            of_statement.push((table, mode));
+            rest = before;
         }
+        locks.extend(of_statement.into_iter().rev());
     }
     locks.dedup();
     locks
@@ -96,5 +118,24 @@ async fn key_revocation() {
             &grants[..],
         ]
         .concat()
+    );
+}
+
+#[tokio::test]
+async fn code_exchange() {
+    let server = listed().await;
+    let code = authorized(&server.api(), false).await;
+    let server = server
+        .log_statements(ServerConfig::new())
+        .await
+        .expect("server logs statements");
+
+    let (response, statements) = server
+        .statements_during(exchanged(&server.api(), &code))
+        .await;
+    assert_eq!(response.status, StatusCode::OK, "{response:?}");
+    assert_eq!(
+        locks(&statements),
+        [("users", "key share"), ("authorization_codes", "update")]
     );
 }

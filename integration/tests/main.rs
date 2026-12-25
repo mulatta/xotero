@@ -5,6 +5,7 @@ mod bucket_contract;
 mod bucket_mark;
 mod causes;
 mod changes;
+mod closing;
 mod commands;
 mod delete_copy;
 mod devices;
