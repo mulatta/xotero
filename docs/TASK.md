@@ -142,6 +142,8 @@ the VM check met.
 1313 is done. [DESIGN.md](DESIGN.md#what-happens-to-a-failure) says where a failure of the client
 goes.
 
+1314 is done. [DESIGN.md](DESIGN.md#one-owner-among-the-tabs) names the parts of the worker.
+
 1315 is done. Both jobs keep one file, because two would store PDF.js twice on each device, 1.8 MB
 more. [DESIGN.md](DESIGN.md#files) says what each of them bounds.
 

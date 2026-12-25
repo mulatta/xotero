@@ -5,7 +5,8 @@ import { type AccessToken, limits, type Sha256 } from "../api/generated.ts";
 import { type Committed, openDb } from "../core/db.ts";
 import type { Fate } from "../core/log.ts";
 import type { Call, Step } from "../core/sync.ts";
-import { type Line, saved, send } from "./owner.ts";
+import { saved } from "./owner.ts";
+import { type Line, send } from "./send.ts";
 
 const committed = <T>(value: T): Committed<T> =>
   openDb(testDriver(), () => {}).change(() => value as never);

@@ -1110,6 +1110,12 @@ these functions in a browser.
 | `core/read.ts` | The questions of the screens |
 | `core/sync.ts`, `core/session.ts` | The next request, what an answer changes, and the tokens |
 | `host/owner.ts`, `host/tab.ts` | The worker that owns the database, and the tab that asks it |
+| `host/session.ts` | The refresh of the tokens, a login, the question whether an ended session got an order to delete the copy, and whether the client is too old |
+| `host/sync.ts`, `host/send.ts` | When a lane sends, the deletion of the records of a copy that no library shows any more, and one request of a lane |
+| `host/room.ts` | Whether the disk is full, and which bytes go from it |
+| `host/leave.ts` | The end of an owner: it gives the database up, the user signs out, or an order deletes the copy |
+| `host/file.ts` | A file that is attached, opened, unpinned or linked |
+| `host/remote.ts` | What only the server answers: a search in the files, a translation and a change of a group |
 | `host/disk.ts`, `host/sqlite.ts` | The files of an account, and SQLite |
 | `host/translation.ts` | The reasons why a [lookup, a conversion or an export](#identifiers-files-of-references-and-export) brought nothing |
 | `host/text.ts`, `host/pdf.ts` | The text of a PDF. `pdf.ts` is a worker of its own with PDF.js. It also serves the reader |
@@ -1464,6 +1470,12 @@ Each tab starts a worker, `client/src/host/owner.ts`. The worker that holds the 
 edits to it over a `BroadcastChannel` with the name of the lock. A tab repeats each one every
 second, and at each new owner, until its answer comes. The id of an edit makes the
 repeat harmless.
+
+`owner.ts` announces the changes and gives each message to the part that answers it. The parts
+are the modules `session.ts`, `sync.ts`, `room.ts`, `leave.ts`, `file.ts` and `remote.ts` beside it.
+The first four hold state in memory. No part changes the state of another one. It calls a function of
+that part, or it reads a value. Only `leave.ts` stops the requests of an owner and releases the
+database.
 
 The owner counts the changes that it announces, and repeats the count every five
 seconds. A tab that sees another count than the last one asks its questions again. At each
