@@ -1,6 +1,6 @@
 /// <reference types="vite/client" />
 import "./reader.css";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { LibraryId, RecordId, StoredFile } from "../api/generated.ts";
 import type { Draft, Many } from "../core/command.ts";
 import type { AnnotationRow } from "../core/read/annotations.ts";
@@ -10,6 +10,8 @@ import type { Client } from "../host/tab.ts";
 import { Button } from "../ui/button.tsx";
 import { useAnswer } from "../ui/live.ts";
 import { shared } from "../ui/texts.ts";
+import { textsOf } from "../ui/typing.ts";
+import { heard, stored } from "../ui/unsaved.ts";
 import { Icon, type IconName } from "./icons.tsx";
 import { LEAST, MOST, type Zoom } from "./layout.ts";
 import { useLetters } from "./letters.ts";
@@ -29,10 +31,10 @@ import {
 import { useOpening } from "./opening.ts";
 import { type Made, Pages, type PagesHandle } from "./pages.tsx";
 import { boundsOn, drawn, type MarkType, type Point, pagesOf } from "./position.ts";
+import { Queue } from "./queue.ts";
 import { saidOf, useSearch } from "./search.ts";
 import { Side } from "./side.tsx";
 import { texts } from "./texts.ts";
-import { heard, Queue, type Unsaved, Writings } from "./writing.ts";
 
 export interface ReaderProps {
   readonly client: Client;
@@ -204,7 +206,8 @@ function Open({
   const [chosen, setChosen] = useState<RecordId | null>(null);
   const [fresh, setFresh] = useState<RecordId | null>(null);
   const [trouble, setTrouble] = useState<string | null>(null);
-  const [unsaved, setUnsaved] = useState<ReadonlyMap<RecordId, Unsaved>>(new Map());
+  const comments = textsOf(client, attachment);
+  const unsaved = useSyncExternalStore(comments.subscribe, comments.refused);
   const pages = useRef<PagesHandle>(null);
   const letters = useLetters(book);
   const search = useSearch(book, view.current);
@@ -244,50 +247,30 @@ function Open({
     [queue],
   );
   const isBehind = useCallback(
-    ({ record, row: { cells } }: Mark, field: "position" | "comment") => {
-      const cell = cells[field];
-      return cell.text === "here" && queue.isBehind(record, field, cell.base);
+    ({ record, row: { cells } }: Mark) => {
+      const { position } = cells;
+      return position.text === "here" && queue.isBehind(record, "position", position.base);
     },
     [queue],
   );
-  const writings = useMemo(
-    () =>
-      new Writings(async (annotation, value, base) => {
-        const draft: Draft = { type: "annotation.set", annotation, field: "comment", value, base };
-        const { why, fates } = await heard(queue.send([draft]));
-        if (why !== null) {
-          return { why };
-        }
-        const [fate] = fates;
-        return { base: fate?.fate === "saved" ? fate.base : null };
-      }, setUnsaved),
-    [queue],
-  );
-  useEffect(() => {
-    const warn = (event: Event) => {
-      if (!writings.isSaved) {
-        event.preventDefault();
-        void writings.flush();
-      }
-    };
-    window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
-  }, [writings]);
   const leave = async (go: () => void) => {
-    if ((await writings.flush()) || confirm(texts.notSaved.leave)) {
+    await comments.save();
+    if (!comments.isOpen || confirm(texts.notSaved.leave)) {
+      comments.cancel();
       go();
     }
   };
   const changes = useMemo<Changes>(() => {
     const change = (draft: Draft | null) => void save(draft === null ? null : [draft]);
     return {
-      writing: (record) => writings.of(record),
-      isBehind: (mark) => isBehind(mark, "comment"),
+      comments,
+      comment: (annotation) => (value, base) =>
+        stored(queue.send([{ type: "annotation.set", annotation, field: "comment", value, base }])),
       colour: (mark, colour) => change(changeOf(mark, "color", colour)),
       delete: (mark, isDeleted) => change(deletionOf(mark, isDeleted)),
       purge: (mark) => change(purgeOf(mark)),
     };
-  }, [writings, isBehind, save]);
+  }, [comments, queue, save]);
 
   const make = async ({ place, text, order }: Made): Promise<RecordId | null> => {
     const annotation = client.newRecord(library);
@@ -517,7 +500,7 @@ function Open({
           search={search}
           isOther={isOther}
           canChange={canChange}
-          isBehind={(mark) => isBehind(mark, "position")}
+          isBehind={isBehind}
           onView={setView}
           onMake={make}
           onMove={move}

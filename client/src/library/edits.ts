@@ -10,14 +10,13 @@ import {
 import type { Base, Draft, Many } from "../core/command.ts";
 import type { FamilyRow } from "../core/read/family.ts";
 import type { CollectionRow } from "../core/scope.ts";
-import { type Client, type NotDone, type Saved, unset } from "../host/tab.ts";
-import type { Stored as StoredText } from "../note/saving.ts";
+import { type Client, type NotDone, unset } from "../host/tab.ts";
 import { shared } from "../ui/texts.ts";
-import { whyNot } from "../ui/unsaved.ts";
+import type { Stored } from "../ui/typing.ts";
+import { stored, whyNot } from "../ui/unsaved.ts";
 import { ask } from "./ask.ts";
 import { addressOf } from "./plain.ts";
 import { texts } from "./texts.ts";
-import type { Stored } from "./typing.ts";
 
 export const SLICE = 200;
 
@@ -31,21 +30,8 @@ export interface Changed {
   readonly why: string | null;
 }
 
-export async function store({ client, library }: At, ...drafts: Many<Draft>): Promise<Stored> {
-  let answer: Saved;
-  try {
-    answer = await client.edit(library, drafts);
-  } catch (failure) {
-    console.error(failure);
-    return { why: shared.unsaved.failed };
-  }
-  const why = whyNot(answer);
-  if (why !== null) {
-    return { why };
-  }
-  const fate = answer.saved ? answer.fates.at(-1) : undefined;
-  return { base: fate?.fate === "saved" ? fate.base : unset };
-}
+export const store = ({ client, library }: At, ...drafts: Many<Draft>): Promise<Stored> =>
+  stored(client.edit(library, drafts));
 
 export const notDone = (why: NotDone | null): string | null =>
   why && shared.unsaved[why === "failed" ? why : "over"];
@@ -308,28 +294,19 @@ export async function addImage(
   return why;
 }
 
-export async function saveText(
+export function saveText(
   { client, library }: At,
   note: RecordId,
   text: string,
   base: Base,
   settles: readonly CommandId[],
-): Promise<StoredText> {
-  const { unsaved } = shared;
-  let answer: Saved;
-  try {
-    answer = await client.edit(library, [{ type: "note.set_text", note, text, base }], settles);
-  } catch (failure) {
-    console.error(failure);
-    return { why: unsaved.failed };
-  }
-  const why = whyNot(answer);
-  const fate = answer.saved ? answer.fates[0] : undefined;
-  if (why !== null || fate === undefined) {
-    const isTooLong = !answer.saved && answer.why === "broken" && answer.rule === "limit";
-    return { why: isTooLong ? texts.note.tooLong : (why ?? unsaved.failed) };
-  }
-  return { id: fate.id, base: fate.fate === "saved" ? fate.base : null };
+): Promise<Stored> {
+  const saving = client.edit(library, [{ type: "note.set_text", note, text, base }], settles);
+  return stored(saving, (answer) =>
+    !answer.saved && answer.why === "broken" && answer.rule === "limit"
+      ? texts.note.tooLong
+      : whyNot(answer),
+  );
 }
 
 const isReadable = (file: File) =>

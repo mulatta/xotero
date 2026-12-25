@@ -1070,6 +1070,11 @@ async function newer(at: Trial): Promise<void> {
     "a text that could not be saved stays in the editor when the newer version is asked for",
   );
   await editorOf(tab).press(`${MOD}+z`);
+  await at.becomesEqual(
+    () => paneOf(tab).getByText("This note is too long to be saved").count(),
+    0,
+    "a note that is back at the stored text has no reason any more",
+  );
   await show.click();
   await until("the newer version once the text of the user is gone", async () =>
     (await textOfEditor(tab)).endsWith("once more"),

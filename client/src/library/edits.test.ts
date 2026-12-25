@@ -392,13 +392,10 @@ describe("the text of a note", () => {
 
   test("is stored with the refused save that it takes the place of", async () => {
     const { edit, base, settles, stored } = save(fate({ id: "e2", fate: "saved", base: none }));
-    expect(await stored).toEqual({ id: "e2", base: none });
+    expect(await stored).toEqual({ base: none });
     const draft = { type: "note.set_text", note: recordId(5), text: "<p>x</p>", base };
     expect(edit).toHaveBeenCalledWith(homeId, [draft], settles);
-    expect(await save(fate({ id: "e2", fate: "refused" })).stored).toEqual({
-      id: "e2",
-      base: null,
-    });
+    expect(await save(fate({ id: "e2", fate: "refused" })).stored).toEqual({ away: ["e2"] });
   });
 
   test("that is not stored says why", async () => {

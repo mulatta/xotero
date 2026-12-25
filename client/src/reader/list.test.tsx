@@ -3,9 +3,9 @@ import { describe, expect, test } from "vitest";
 import type { Command, CommandId, Fields, LibraryId, RecordId, Sha256 } from "../api/generated.ts";
 import type { AnnotationRow } from "../core/read/annotations.ts";
 import type { KeptEdit } from "../core/read/kept.ts";
+import { type Refused, Texts } from "../ui/typing.ts";
 import { type Changes, List } from "./list.tsx";
 import { marksOf, moveOf } from "./marks.ts";
-import { Writing } from "./writing.ts";
 
 const [home, elsewhere] = ["home", "elsewhere"] as [LibraryId, LibraryId];
 const [paper, other] = ["paper", "other"] as [RecordId, RecordId];
@@ -33,7 +33,10 @@ const kept = (command: object, more: Partial<KeptEdit> = {}) =>
     ...more,
   }) as KeptEdit;
 
-const changes = { writing: () => new Writing(async () => ({ why: "" })) } as unknown as Changes;
+const changes = {
+  comments: new Texts(),
+  comment: () => async () => ({ why: "" }),
+} as unknown as Changes;
 const shown = ({
   rows = [],
   edits = [],
@@ -42,7 +45,7 @@ const shown = ({
   rows?: readonly AnnotationRow[];
   edits?: readonly KeptEdit[];
   chosen?: RecordId;
-  unsaved?: ReadonlyMap<RecordId, { text: string; why: string }>;
+  unsaved?: ReadonlyMap<string, Refused<string>>;
   onDecide?: () => void;
 }) => {
   const html = renderToStaticMarkup(
@@ -198,7 +201,7 @@ describe("the way to the place where the user decides", () => {
 });
 
 describe("a text that was not saved", () => {
-  const unsaved = new Map([["a" as RecordId, { text: "A long text", why: "It is too long." }]]);
+  const unsaved = new Map([["a", { value: "A long text", why: "It is too long." }]]);
 
   test("is named at its annotation, which has the text in its field", () => {
     const rows = [row("a", { type: "note" }), row("b", { type: "note" })];

@@ -21,6 +21,7 @@ import { addressOf, plain } from "./plain.ts";
 import { stepOf } from "./selection.ts";
 import { texts } from "./texts.ts";
 import type { TextField } from "./types.ts";
+import { useStay } from "./waiting.ts";
 
 type Done = string | null | undefined;
 
@@ -29,6 +30,7 @@ function FormDialog({
   confirm,
   isDanger = false,
   isReady = true,
+  isTyped = false,
   onConfirm,
   children,
 }: {
@@ -36,6 +38,7 @@ function FormDialog({
   confirm: string;
   isDanger?: boolean;
   isReady?: boolean;
+  isTyped?: boolean;
   onConfirm: () => Promise<Done> | Done;
   children: ReactNode;
 }) {
@@ -43,6 +46,7 @@ function FormDialog({
   const form = useId();
   const [why, setWhy] = useState<string | null>(null);
   const [isBusy, setIsBusy] = useState(false);
+  useStay(isTyped);
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (!isReady || isBusy) {
@@ -107,6 +111,7 @@ export function NameDialog({
       title={title}
       confirm={confirm}
       isReady={name.trim() !== ""}
+      isTyped={name !== first}
       onConfirm={() => onName(name.trim())}
     >
       <label className="ask-field">
@@ -130,7 +135,13 @@ export function LinkDialog({
     return found === null ? wrong : onAdd({ url: url.trim(), title: words.trim() });
   };
   return (
-    <FormDialog title={title} confirm={texts.ask.add} isReady={url.trim() !== ""} onConfirm={add}>
+    <FormDialog
+      title={title}
+      confirm={texts.ask.add}
+      isReady={url.trim() !== ""}
+      isTyped={url !== "" || words !== ""}
+      onConfirm={add}
+    >
       <label className="ask-field">
         {address}
         <input inputMode="url" value={url} onChange={({ target }) => setUrl(target.value)} />

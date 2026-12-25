@@ -110,7 +110,6 @@ const allowed: Record<string, readonly string[]> = {
   "note/tree": [],
   "note/diff": ["note/"],
   "note/doc": ["note/", "prosemirror-model"],
-  "note/saving": [],
   "note/images": [],
   "note/show": ["note/", "react"],
   "note/editor": [

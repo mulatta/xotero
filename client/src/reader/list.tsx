@@ -1,18 +1,25 @@
-import { Fragment, memo, useEffect, useId, useRef, useState } from "react";
+import { Fragment, memo, useEffect, useId, useRef } from "react";
 import type { LibraryId, RecordId } from "../api/generated.ts";
-import type { Base } from "../core/command.ts";
-import type { AnnotationRow } from "../core/read/annotations.ts";
 import type { KeptEdit } from "../core/read/kept.ts";
 import { Button } from "../ui/button.tsx";
 import { shared } from "../ui/texts.ts";
+import {
+  field,
+  type Here,
+  type Kind,
+  type Refused as Unsaved,
+  type Store,
+  type Texts,
+  useText,
+  useTyping,
+} from "../ui/typing.ts";
 import { Icon } from "./icons.tsx";
 import { colours, isOnPages, type Mark, refusedOf } from "./marks.ts";
 import { texts } from "./texts.ts";
-import type { Unsaved, Writing } from "./writing.ts";
 
 export interface Changes {
-  writing(record: RecordId): Writing;
-  isBehind(mark: Mark): boolean;
+  readonly comments: Texts;
+  comment(record: RecordId): Store<string>;
   colour(mark: Mark, colour: string): void;
   delete(mark: Mark, isDeleted: boolean): void;
   purge(mark: Mark): void;
@@ -21,7 +28,7 @@ export interface Changes {
 interface ListProps {
   readonly marks: readonly Mark[];
   readonly kept: readonly KeptEdit[];
-  readonly unsaved: ReadonlyMap<RecordId, Unsaved>;
+  readonly unsaved: ReadonlyMap<string, Unsaved<unknown>>;
   readonly library: LibraryId;
   readonly attachment: RecordId;
   readonly pages: number;
@@ -35,7 +42,7 @@ interface ListProps {
   readonly onDecide?: (() => void) | undefined;
 }
 
-const REST = 1_000;
+export const comment: Kind<string> = { ...field, isTimed: true };
 
 const fieldOf = ({ command }: KeptEdit) =>
   command.type === "annotation.set"
@@ -70,7 +77,7 @@ export function List({
     marks.reduce((sum, { record }) => sum + (refused.get(record)?.length ?? 0), 0);
   const alive = marks.filter(({ isDeleted }) => !isDeleted);
   const deleted = marks.filter(({ isDeleted }) => isDeleted);
-  const listed = new Set(alive.map(({ record }) => record));
+  const listed = new Set<string>(alive.map(({ record }) => record));
   const homeless = [...unsaved].filter(([record]) => !listed.has(record));
   const row = (mark: Mark) => (
     <Row
@@ -100,10 +107,10 @@ export function List({
           </Button>
         </p>
       )}
-      {homeless.map(([record, { text, why }]) => (
+      {homeless.map(([record, { value, why }]) => (
         <div key={record} className="mark-refused">
           <p role="alert">{why}</p>
-          <blockquote>{text}</blockquote>
+          <blockquote>{String(value)}</blockquote>
         </div>
       ))}
       {creations.map(({ id, texts, later }) => (
@@ -249,58 +256,42 @@ const Row = memo(
     idsOf(one.refused) === idsOf(other.refused),
 );
 
-const baseOf = ({ cells }: AnnotationRow): Base | null =>
-  cells.comment.text === "here" ? cells.comment.base : null;
-
-function Editor({ mark, isFresh, changes }: { mark: Mark; isFresh: boolean; changes: Changes }) {
+function Comment({
+  mark,
+  cell,
+  isFresh,
+  changes,
+}: {
+  mark: Mark;
+  cell: Here<string>;
+  isFresh: boolean;
+  changes: Changes;
+}) {
   const { list } = texts;
   const id = useId();
   const area = useRef<HTMLTextAreaElement>(null);
-  const writing = changes.writing(mark.record);
-  const [text, setText] = useState(writing.text);
-  const resting = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-
-  const save = async () => {
-    clearTimeout(resting.current);
-    await writing.flush();
-    setText(writing.text);
-  };
+  const { record, type } = mark;
+  const typing = useTyping(changes.comments, record, comment, cell, changes.comment(record));
+  const value = useText(typing);
   useEffect(() => {
     if (isFresh) {
       area.current?.focus();
     }
   }, [isFresh]);
-  useEffect(() => {
-    if (!changes.isBehind(mark)) {
-      writing.settle();
-    }
-    setText(writing.text);
-  }, [mark, writing, changes]);
-  useEffect(() => () => void writing.flush(), [writing]);
-
-  const isOnPage = mark.type === "text";
   return (
-    <div className="mark-editor">
-      <label htmlFor={id}>{isOnPage ? list.onPage : list.comment}</label>
+    <>
+      <label htmlFor={id}>{type === "text" ? list.onPage : list.comment}</label>
       <textarea
         ref={area}
         id={id}
         rows={3}
-        value={text ?? mark.comment}
-        onChange={({ target }) => {
-          const base = baseOf(mark.row);
-          if (base !== null) {
-            writing.type(target.value, mark.comment, base);
-            setText(writing.text);
-            clearTimeout(resting.current);
-            resting.current = setTimeout(() => void save(), REST);
-          }
-        }}
-        onBlur={() => void save()}
+        value={value}
+        onChange={({ target }) => typing.change(target.value)}
+        onBlur={() => void typing.save()}
         onKeyDown={(event) => {
           if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
             event.preventDefault();
-            void save();
+            void typing.save();
           } else if (event.key === "Escape") {
             event.stopPropagation();
             event.preventDefault();
@@ -308,6 +299,18 @@ function Editor({ mark, isFresh, changes }: { mark: Mark; isFresh: boolean; chan
           }
         }}
       />
+    </>
+  );
+}
+
+function Editor({ mark, isFresh, changes }: { mark: Mark; isFresh: boolean; changes: Changes }) {
+  const { list } = texts;
+  const cell = mark.row.cells.comment;
+  return (
+    <div className="mark-editor">
+      {cell.text === "here" && (
+        <Comment mark={mark} cell={cell} isFresh={isFresh} changes={changes} />
+      )}
       <div className="mark-actions">
         <fieldset className="swatches">
           <legend className="only-read">{texts.bar.colour}</legend>

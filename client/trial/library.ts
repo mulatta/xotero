@@ -52,6 +52,7 @@ const names = [
   "quick hands",
   "a file in the reader",
   "a press while the page changes",
+  "a text that is not saved",
   "pictures",
 ] as const;
 type Name = (typeof names)[number];
@@ -75,6 +76,9 @@ const push = async (tab: Tab, button: Locator) => {
 const press = (tab: Tab, name: string | RegExp) =>
   push(tab, tab.getByRole("button", { name, exact: true }));
 const titlesOf = (tab: Tab) => tab.locator("tr[data-record] .line-title bdi").allInnerTexts();
+
+const mayClose = (tab: Tab) =>
+  tab.evaluate(() => window.dispatchEvent(new Event("beforeunload", { cancelable: true })));
 
 const calm = (tab: Tab) => tab.locator('[role=grid][aria-busy="false"]').waitFor();
 
@@ -1410,6 +1414,8 @@ async function twoAtOnce(at: Trial): Promise<void> {
   await lineOf(second, "Written online").waitFor();
   const pane = paneOf(second);
   await pane.getByText("A change of yours was not taken").waitFor();
+  await write(second, "Extra", "x".repeat(70_000));
+  await pane.getByText("This is too long. The server does not take it.").waitFor();
   await at.becomesEqual(
     () => pane.getByLabel("Date").inputValue(),
     "2002",
@@ -1418,6 +1424,8 @@ async function twoAtOnce(at: Trial): Promise<void> {
   await at.picture(second, "not-taken");
   await press(second, "Decide");
   await second.getByRole("heading", { name: "Changes to decide" }).waitFor();
+  await sleep(300);
+  at.equal(await mayClose(second), false, "a text that is not saved holds the tab in any place");
   await until(
     "the date on the first device",
     async () => {
@@ -2094,13 +2102,9 @@ async function inReader(at: Trial): Promise<void> {
   }
 }
 
-async function slowPress(at: Trial): Promise<void> {
-  const tab = await at.device(0).open(at.user);
-  await create(tab, "Book", "Alpha");
-  await synced(tab);
-  const relate = tab.getByRole("button", { name: "Relate an item" });
-  await until("a press on the button", async () => {
-    const { x, y } = await relate.evaluate((button) => {
+const holdDown = (tab: Tab, button: Locator) =>
+  until("a press on the button", async () => {
+    const { x, y } = await button.evaluate((button) => {
       button.scrollIntoView({ block: "center" });
       const { left, top, width, height } = button.getBoundingClientRect();
       return { x: left + width / 2, y: top + height / 2 };
@@ -2108,8 +2112,14 @@ async function slowPress(at: Trial): Promise<void> {
     await tab.mouse.up();
     await tab.mouse.move(x, y);
     await tab.mouse.down();
-    return relate.evaluate((button) => button.matches(":active"));
+    return button.evaluate((button) => button.matches(":active"));
   });
+
+async function slowPress(at: Trial): Promise<void> {
+  const tab = await at.device(0).open(at.user);
+  await create(tab, "Book", "Alpha");
+  await synced(tab);
+  await holdDown(tab, tab.getByRole("button", { name: "Relate an item" }));
   await drop(tab, '.pane section:has-text("Files, links and notes")', "One.txt");
   await sleep(11_000);
   const added = tab.getByText("1 file added");
@@ -2120,6 +2130,128 @@ async function slowPress(at: Trial): Promise<void> {
   await added.waitFor();
   await paneOf(tab).getByRole("button", { name: "Show One.txt" }).waitFor();
   await tab.getByText("The browser may delete the copy on this device").waitFor();
+}
+
+async function notSaved(at: Trial): Promise<void> {
+  const owner = `${at.user}owner`;
+  await server.addUser(owner);
+  await group(owner, at.user, { libraryEditing: "members", fileEditing: "none" });
+  const { send } = await program(at.user);
+  const beta = newId<RecordId>();
+  await send(...books("Alpha"), {
+    type: "item.create",
+    item: beta,
+    values: { type: "book", title: "Beta" },
+  });
+  const device = at.device(0);
+  let tab = await device.open(at.user);
+  await synced(tab);
+  const pane = paneOf(tab);
+  const tooLong = /^This is too long\. The server does not take it\./;
+
+  await select(tab, "Alpha");
+  await write(tab, "Extra", "x".repeat(70_000));
+  await pane.getByText(tooLong).waitFor();
+  await tab.getByRole("button", { name: /^Group of the trial/ }).click();
+  await shows(tab);
+  await sleep(300);
+  at.equal(await mayClose(tab), false, "a text that is not saved holds the tab in any library");
+  await tab.getByRole("button", { name: /^My library/ }).click();
+  await select(tab, "Alpha");
+  await pane.getByText(tooLong).waitFor();
+  const extra = pane.getByLabel("Extra", { exact: true });
+  await extra.press("Escape");
+  await until("the stored value", async () => (await extra.inputValue()) === "");
+  await at.becomesEqual(() => mayClose(tab), true, "a tab with nothing to lose may close");
+
+  const tag = pane.getByLabel("Add a tag");
+  await tag.focus();
+  await tab.keyboard.type("river");
+  at.equal(await mayClose(tab), false, "a tag that is being added keeps the tab open");
+  await tag.press("Enter");
+  await pane.getByRole("button", { name: "Remove the tag river", exact: true }).waitFor();
+  await at.becomesEqual(() => tag.inputValue(), "", "a tag that is stored leaves its field");
+  await holdDown(tab, tab.getByRole("button", { name: "Relate an item" }));
+  await tag.focus();
+  await tab.keyboard.type("ice");
+  await tab.keyboard.press("Enter");
+  await sleep(300);
+  await tab.keyboard.type(" and snow");
+  const typed = await tag.inputValue();
+  await tab.mouse.move(640, 5);
+  await tab.mouse.up();
+  await pane.getByRole("button", { name: "Remove the tag ice", exact: true }).waitFor();
+  await sleep(300);
+  at.equal(await tag.inputValue(), typed, "what is typed while a tag is stored stays");
+
+  const long = "y".repeat(5_000);
+  await tag.fill(long);
+  await lineOf(tab, "Beta").click();
+  await select(tab, "Beta");
+  await sleep(300);
+  await select(tab, "Alpha");
+  await at.becomesEqual(() => tag.inputValue(), long, "a tag that is not taken comes back");
+  await pane.getByText(tooLong).waitFor();
+  await tag.fill("");
+  await tag.press("Enter");
+  await at.becomesEqual(() => mayClose(tab), true, "a tag that is taken back holds nothing");
+
+  await press(tab, "New collection");
+  const name = tab.getByRole("dialog").getByLabel("Name");
+  await name.fill("Coasts");
+  at.equal(await mayClose(tab), false, "a name in a dialog keeps the tab open");
+  await press(tab, "Cancel");
+  await at.becomesEqual(() => mayClose(tab), true, "a name that is given up holds nothing");
+
+  const isAtServer = async (text: string) =>
+    (await server.sql(`select count(*) from cells where value = '"${text}"'`)) === "1";
+  await select(tab, "Beta");
+  await extra.fill("Typed when the entry went");
+  await send({ type: "record.trash", record: beta, trashed: true, base: null });
+  await until("a field that is gone", async () => (await extra.count()) === 0, "sync");
+  await at.becomes(
+    () => isAtServer("Typed when the entry went"),
+    (is) => is,
+    "the text of a field that went away is stored",
+    "sync",
+  );
+  await select(tab, "Alpha");
+
+  const asked: string[] = [];
+  tab.on("dialog", (dialog) => {
+    asked.push(dialog.type());
+    void dialog.dismiss();
+  });
+  await extra.fill("Typed before the end");
+  await tab.close({ runBeforeUnload: true });
+  await until("the question of the browser", async () => asked.length === 1);
+  await until(
+    "the text of a field that has the focus, at the server",
+    () => isAtServer("Typed before the end"),
+    "sync",
+  );
+  await write(tab, "Date", "2001");
+  await press(tab, "Add a creator");
+  await pane.getByLabel("Family name of creator 1").fill("Tanaka");
+  await tab.evaluate(() => {
+    Object.defineProperty(document, "visibilityState", { get: () => "hidden", configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await sleep(1_000);
+  device.killBrowser();
+  tab = await device.again();
+  await select(tab, "Alpha");
+  const family = paneOf(tab).getByLabel("Family name of creator 1");
+  await at.becomesEqual(
+    async () => ((await family.count()) === 0 ? "" : family.inputValue()),
+    "Tanaka",
+    "a creator that was typed is there after a kill of the hidden tab",
+  );
+  at.equal(
+    await paneOf(tab).getByLabel("Date").inputValue(),
+    "2001",
+    "so is a field that was left",
+  );
 }
 
 const scenarios: Partial<Record<Name, (at: Trial) => Promise<void>>> = {
@@ -2137,6 +2269,7 @@ const scenarios: Partial<Record<Name, (at: Trial) => Promise<void>>> = {
   "quick hands": quickHands,
   "a file in the reader": inReader,
   "a press while the page changes": slowPress,
+  "a text that is not saved": notSaved,
   ...(given.pictures === undefined ? {} : { pictures }),
 };
 await stage.run(scenarios, (name) => new Trial(stage, name));

@@ -1,52 +1,9 @@
-import {
-  type KeyboardEvent,
-  type ReactNode,
-  useEffect,
-  useId,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useSyncExternalStore,
-} from "react";
+import { type KeyboardEvent, type ReactNode, useId } from "react";
 import type { Cell } from "../core/cells.ts";
+import { field, type Here, type Store, useText, useTyping } from "../ui/typing.ts";
 import { useDesk } from "./desk.ts";
 import { cleaned } from "./edits.ts";
 import { texts } from "./texts.ts";
-import { type Here, type Store, type Typed, Typing } from "./typing.ts";
-
-export interface Editing<V> extends Typed<V> {
-  change(value: V): void;
-  cancel(): void;
-  leave(): void;
-}
-
-export function useTyping<V>(
-  key: string,
-  cell: Here<V>,
-  empty: V,
-  store: Store<V>,
-  same?: (a: V, b: V) => boolean,
-): Editing<V> {
-  const { typed } = useDesk();
-  const typing = useMemo(() => typed.of(key, () => new Typing(cell, empty, same)), [typed, key]);
-  const storing = useRef(store);
-  storing.current = store;
-  useLayoutEffect(() => typing.see(cell), [typing, cell]);
-  const leave = () => typing.leave((value, base) => storing.current(value, base));
-  useEffect(
-    () => () => {
-      void leave().then(() => typed.close(key));
-    },
-    [typing],
-  );
-  const shown = useSyncExternalStore(typing.subscribe, typing.get);
-  return {
-    ...shown,
-    change: (value) => typing.change(value),
-    cancel: () => typing.cancel(),
-    leave: () => void leave(),
-  };
-}
 
 export function About({ cell }: { cell: Cell<unknown> }) {
   return cell.text === "here" ? <AboutAll cells={[cell]} /> : null;
@@ -131,9 +88,10 @@ function Input({
   isLong: boolean;
   store: Store<string>;
 }) {
-  const { value, why, isOpen, change, cancel, leave } = useTyping(id, cell, "", (text, base) =>
-    store(cleaned(text), base),
-  );
+  const { typed } = useDesk();
+  const typing = useTyping(typed, id, field, cell, (text, ...on) => store(cleaned(text), ...on));
+  const value = useText(typing);
+  const { why, isOpen } = typing.get();
   const props = {
     id: input,
     value,
@@ -141,18 +99,18 @@ function Input({
     spellCheck: isLong,
     "aria-invalid": why !== null,
     "aria-describedby": why === null ? undefined : `${input}-why`,
-    onChange: ({ target }: { target: { value: string } }) => change(target.value),
-    onBlur: leave,
+    onChange: ({ target }: { target: { value: string } }) => typing.change(target.value),
+    onBlur: () => void typing.save(),
     onKeyDown: (event: KeyboardEvent) => {
       if (event.nativeEvent.isComposing) {
         return;
       }
       if (event.key === "Escape" && isOpen) {
         event.stopPropagation();
-        cancel();
+        typing.cancel();
       } else if (event.key === "Enter" && !(isLong && event.shiftKey)) {
         event.preventDefault();
-        leave();
+        void typing.save();
       }
     },
   };

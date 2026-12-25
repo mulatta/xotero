@@ -6,6 +6,7 @@ import { Alert } from "../ui/alert.tsx";
 import { Button } from "../ui/button.tsx";
 import { useAnswer, useLive } from "../ui/live.ts";
 import { afterPress } from "../ui/press.ts";
+import { watchTexts } from "../ui/typing.ts";
 import { Content } from "./content.tsx";
 import { Decide } from "./decide.tsx";
 import { GroupDialog, NewGroup } from "./group.tsx";
@@ -77,6 +78,7 @@ export function Library({
   const title = useRef<HTMLHeadingElement>(null);
   useKeptFocus(whole, title);
   const [signingIn, setSigningIn] = useState<"asking" | "not reached" | "refused" | null>(null);
+  useEffect(() => watchTexts(client, window), [client]);
   const isTooOld = state?.tooOld === true && client.ended() === null;
   useEffect(() => {
     if (isTooOld) {

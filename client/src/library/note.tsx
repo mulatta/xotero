@@ -1,18 +1,18 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import type { Node as Doc } from "prosemirror-model";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { type LibraryId, limits } from "../api/generated.ts";
 import type { Client } from "../host/tab.ts";
 import { docOf, treeOf } from "../note/doc.ts";
 import { Editor, type Handle } from "../note/editor.tsx";
 import { type Picture, type Pictures, pictures as picturesOf } from "../note/images.ts";
-import { dueAt, Saving, type Store } from "../note/saving.ts";
 import { Shown as ShownNote } from "../note/show.tsx";
 import { clean, htmlOf } from "../note/tree.ts";
+import { type Here, type Kind, useTyping } from "../ui/typing.ts";
 import { useDesk } from "./desk.ts";
 import { addImage, saveText } from "./edits.ts";
 import { About } from "./field.tsx";
 import type { Shown } from "./shown.tsx";
 import { texts } from "./texts.ts";
-import type { Here } from "./typing.ts";
 
 const MOST_PARTS = 8;
 const ENDINGS: Readonly<Record<Picture, string>> = {
@@ -59,6 +59,21 @@ function read(text: string) {
   return { nodes, doc, parts: partsOf(removed, lost) };
 }
 
+const known = new WeakMap<Here<string>, ReturnType<typeof read>>();
+
+function opened(cell: Here<string>) {
+  const made = known.get(cell) ?? read(cell.value ?? "");
+  known.set(cell, made);
+  return made;
+}
+
+export const noteText: Kind<Doc, string> = {
+  read: (cell) => opened(cell).doc,
+  same: (one, other) => one.eq(other),
+  follows: false,
+  isTimed: true,
+};
+
 export function NoteText({ text, pictures }: { text: string; pictures: Pictures }) {
   const nodes = useMemo(() => clean(text).nodes, [text]);
   return <ShownNote nodes={nodes} pictures={pictures} />;
@@ -98,62 +113,34 @@ function Written({
   const { client, row, typed, say, decide } = useDesk();
   const { note } = texts;
   const { record } = answer;
-  const key = `${record} text`;
   const at = { client, library: row.library };
   const handle = useRef<Handle | null>(null);
-  const first = useMemo(() => read(cell.value ?? ""), []);
-  const saving = useMemo(() => typed.of(key, () => new Saving(cell, first.doc)), [typed, key]);
-  const shown = useSyncExternalStore(saving.subscribe, saving.get);
-  const [opened, setOpened] = useState(first);
-  const [isAsked, setIsAsked] = useState(saving.doc === first.doc && first.parts !== null);
-  const parts = isAsked ? opened.parts : null;
   const [share, setShare] = useState(0);
   const [hasSaved, setHasSaved] = useState(false);
-  const keys = useRef<{ first: number; timer: ReturnType<typeof setTimeout> } | null>(null);
-
-  const store: Store = async (doc, base, settles) => {
-    const text = htmlOf(treeOf(doc));
-    setShare(new TextEncoder().encode(text).length / limits.noteTextBytes);
-    const stored = await saveText(at, record, text, base, settles);
-    setHasSaved((before) => before || "id" in stored);
+  const typing = useTyping(typed, `${record} text`, noteText, cell, async (doc, ...on) => {
+    const html = htmlOf(treeOf(doc));
+    setShare(new TextEncoder().encode(html).length / limits.noteTextBytes);
+    const stored = await saveText(at, record, html, ...on);
+    setHasSaved((before) => before || !("why" in stored));
     return stored;
-  };
-  const storing = useRef(store);
-  storing.current = store;
-  const save = () => {
-    clearTimeout(keys.current?.timer);
-    keys.current = null;
-    return saving.save((...given) => storing.current(...given));
-  };
+  });
+  const shown = typing.get();
+  const [from, setFrom] = useState(cell);
+  const { nodes, doc, parts: lost } = opened(from);
+  const [isAsked, setIsAsked] = useState(typing.value === doc && lost !== null);
+  const parts = isAsked ? lost : null;
   const follow = () => {
-    const next = read(cell.value ?? "");
-    saving.follow(cell, next.doc);
-    setOpened(next);
-    setIsAsked(next.parts !== null);
-    handle.current?.replace(next.doc);
+    typing.follow(cell);
+    setFrom(cell);
+    setIsAsked(opened(cell).parts !== null);
+    handle.current?.replace(typing.value);
   };
 
   useLayoutEffect(() => {
-    saving.see(cell);
-    if (saving.canFollow && (parts !== null || handle.current?.hasFocus() !== true)) {
+    if (typing.canFollow && (parts !== null || handle.current?.hasFocus() !== true)) {
       follow();
     }
-  }, [saving, cell]);
-  useEffect(() => {
-    const hide = () => {
-      if (document.visibilityState === "hidden") {
-        void save();
-      }
-    };
-    const leave = () => void save();
-    document.addEventListener("visibilitychange", hide);
-    window.addEventListener("pagehide", leave);
-    return () => {
-      document.removeEventListener("visibilitychange", hide);
-      window.removeEventListener("pagehide", leave);
-      void save().then(() => typed.close(key));
-    };
-  }, [saving]);
+  }, [typing, cell]);
 
   const addPicture = (file: Blob, name: string, type: Picture): string => {
     const attachment = client.newRecord(row.library);
@@ -170,7 +157,7 @@ function Written({
   if (parts !== null) {
     return (
       <>
-        <ShownNote nodes={opened.nodes} pictures={pictures} />
+        <ShownNote nodes={nodes} pictures={pictures} />
         <p className="kept">
           {note.lossy} {note.lossyParts(parts)}{" "}
           <button type="button" className="text-button" onClick={() => setIsAsked(false)}>
@@ -189,7 +176,7 @@ function Written({
             <button
               type="button"
               className="text-button"
-              onClick={() => void save().then(() => !saving.get().isOpen && follow())}
+              onClick={() => void typing.save().then(() => !typing.get().isOpen && follow())}
             >
               {note.showNewer}
             </button>
@@ -202,22 +189,13 @@ function Written({
         </p>
       )}
       <Editor
-        doc={saving.doc}
+        doc={typing.value}
         label={note.label}
         pictures={pictures}
         canAddPictures={row.rights.files}
         handle={handle}
-        onChange={(doc) => {
-          saving.change(doc);
-          const now = performance.now();
-          const began = keys.current?.first ?? now;
-          clearTimeout(keys.current?.timer);
-          keys.current = {
-            first: began,
-            timer: setTimeout(() => void save(), dueAt(began, now) - now),
-          };
-        }}
-        onLeave={() => void save()}
+        onChange={(doc) => typing.change(doc)}
+        onLeave={() => void typing.save()}
         addPicture={addPicture}
         say={say}
       />

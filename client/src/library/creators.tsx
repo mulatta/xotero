@@ -2,17 +2,23 @@ import { type FocusEvent, useId, useRef, useState } from "react";
 import { type Creator, type CreatorRole, creatorRoles } from "../api/generated.ts";
 import type { Cell } from "../core/cells.ts";
 import { MenuButton } from "../ui/menu.tsx";
+import { type Here, type Kind, type Store, useText, useTyping } from "../ui/typing.ts";
+import { useDesk } from "./desk.ts";
 import { cleanedCreators } from "./edits.ts";
-import { About, useTyping } from "./field.tsx";
+import { About } from "./field.tsx";
 import { plain } from "./plain.ts";
 import { texts } from "./texts.ts";
-import type { Here, Store } from "./typing.ts";
 
 const SHOWN = 30;
 const READ = 200;
 
-const same = (a: readonly Creator[], b: readonly Creator[]) =>
-  JSON.stringify(cleanedCreators(a) ?? a) === JSON.stringify(cleanedCreators(b) ?? b);
+export const people: Kind<Creator[]> = {
+  read: ({ value }) => value ?? [],
+  same: (one, other) =>
+    JSON.stringify(cleanedCreators(one) ?? one) === JSON.stringify(cleanedCreators(other) ?? other),
+  follows: true,
+  isTimed: false,
+};
 
 const nameOf = ({ name, family, given }: Creator) =>
   plain(name ?? (given ? `${family}, ${given}` : family), 200);
@@ -90,16 +96,14 @@ function Editor({
   const group = useRef<HTMLFieldSetElement>(null);
   const adding = useRef<HTMLButtonElement>(null);
   const [isWhole, setIsWhole] = useState(false);
-  const { value, why, isOpen, change, cancel, leave } = useTyping<Creator[]>(
-    id,
-    cell,
-    [],
-    async (value, base) => {
-      const kept = cleanedCreators(value);
-      return kept === null ? { why: said.nameless } : store(kept, base);
-    },
-    same,
-  );
+  const { typed } = useDesk();
+  const typing = useTyping(typed, id, people, cell, async (value, ...on) => {
+    const kept = cleanedCreators(value);
+    return kept === null ? { why: said.nameless } : store(kept, ...on);
+  });
+  const value = useText(typing);
+  const { why, isOpen } = typing.get();
+  const change = (next: Creator[]) => typing.change(next);
   const shown = isWhole ? value : value.slice(0, SHOWN);
   const focus = (n: number, what: "input" | "button") =>
     setTimeout(() => {
@@ -130,7 +134,7 @@ function Editor({
   const blur = ({ currentTarget }: FocusEvent) => {
     setTimeout(() => {
       if (!currentTarget.contains(document.activeElement)) {
-        leave();
+        void typing.save();
       }
     });
   };
@@ -146,10 +150,10 @@ function Editor({
         }
         if (event.key === "Escape" && isOpen) {
           event.stopPropagation();
-          cancel();
+          typing.cancel();
         } else if (event.key === "Enter" && event.target instanceof HTMLInputElement) {
           event.preventDefault();
-          leave();
+          void typing.save();
         }
       }}
     >

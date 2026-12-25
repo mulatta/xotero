@@ -1049,7 +1049,9 @@ async function aComment(at: Trial): Promise<void> {
     return row && own(row, "comment");
   };
   const warns = () =>
-    tab.evaluate(() => !window.dispatchEvent(new Event("beforeunload", { cancelable: true })));
+    device.tab.evaluate(
+      () => !window.dispatchEvent(new Event("beforeunload", { cancelable: true })),
+    );
 
   await rowOf(device, long).getByRole("button").first().click();
   const text = `The start of a long comment. ${"word ".repeat(14_000)}`;
@@ -1120,8 +1122,46 @@ async function aComment(at: Trial): Promise<void> {
     "the text of a field that was left",
     async () => (await commentOf(typed)) === "Written, and the field left",
   );
+  await field(typed).fill("Written, and the tab hidden");
+  await device.tab.evaluate(() => {
+    const show = (state: string) => {
+      const get = () => state;
+      Object.defineProperty(document, "visibilityState", { get, configurable: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+    };
+    show("hidden");
+    show("visible");
+  });
+  await until(
+    "the text of a tab that was hidden",
+    async () => (await commentOf(typed)) === "Written, and the tab hidden",
+  );
+  let isStored = false;
+  for (let n = 0; n < 40 && !isStored; n += 1) {
+    await field(typed).press("a");
+    await sleep(200);
+    isStored = (await commentOf(typed)) !== "Written, and the tab hidden";
+  }
+  at.holds(isStored, "a comment is stored while its writer does not rest");
   await device.leave();
   at.holds(device.dialogs.length === 1, "a reader with nothing to lose closes", device.dialogs);
+
+  await device.open(attachment);
+  await rowOf(device, typed).getByRole("button").first().click();
+  const stored = await field(typed).inputValue();
+  await field(typed).fill(text);
+  device.agrees = true;
+  await device.leave();
+  await until("a question before the text is given up", () => device.dialogs.length === 2);
+  await until("a reader that closes", async () => (await field(typed).count()) === 0);
+  at.holds(!(await warns()), "a text that was given up does not hold the tab");
+  await device.open(attachment);
+  await rowOf(device, typed).getByRole("button").first().click();
+  await at.becomesEqual(
+    () => field(typed).inputValue(),
+    stored,
+    "a text that was given up does not come back",
+  );
 }
 
 async function twoDevices(at: Trial): Promise<void> {

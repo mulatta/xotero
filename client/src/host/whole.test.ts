@@ -30,9 +30,10 @@ import {
   saveText,
   trash,
 } from "../library/edits.ts";
+import { noteText } from "../library/note.tsx";
 import { docOf, treeOf } from "../note/doc.ts";
-import { Saving, type Store } from "../note/saving.ts";
 import { clean, htmlOf, plainOf } from "../note/tree.ts";
+import { type Here, Typing } from "../ui/typing.ts";
 import type { Message } from "./owner.ts";
 
 vi.mock("./disk.ts", async () => (await import("../../test/tabs.ts")).disk.module);
@@ -129,10 +130,20 @@ test("a text that the user dismisses is gone", async () => {
 
 describe("a refused text of a note that the user goes on writing", () => {
   const docWith = (text: string) => docOf(clean(`<p>${text}</p>`).nodes).doc;
+  const cellOf = (text: string, base: Base): Here<string> => ({
+    text: "here",
+    value: `<p>${text}</p>`,
+    base,
+    from: "server",
+    kept: [],
+  });
   const plainText = (html: string) => plainOf(clean(html).nodes);
 
   function editorOf({ client }: Tab, note: RecordId, text: string, base: Base) {
-    const saving = new Saving({ base, kept: [] }, docWith(text));
+    const at = { client, library: groupId };
+    const saving = new Typing(noteText, cellOf(text, base), (doc, ...on) =>
+      saveText(at, note, htmlOf(treeOf(doc)), ...on),
+    );
     const live = client.watch({ ask: "record", library: groupId, record: note });
     const see = () => {
       const now = live.get();
@@ -141,13 +152,11 @@ describe("a refused text of a note that the user goes on writing", () => {
       }
     };
     live.subscribe(see);
-    const at = { client, library: groupId };
-    const store: Store = (doc, on, settles) => saveText(at, note, htmlOf(treeOf(doc)), on, settles);
     return {
       saving,
       types: async (words: string) => {
         saving.change(docWith(words));
-        await saving.save(store);
+        await saving.save();
       },
     };
   }

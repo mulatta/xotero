@@ -1,5 +1,7 @@
-import { useId, useRef, useState } from "react";
+import { type RefObject, useId, useRef, useState } from "react";
+import { unset } from "../host/tab.ts";
 import { useAnswer } from "../ui/live.ts";
+import { field, type Here, useText, useTyping } from "../ui/typing.ts";
 import { useLast } from "./ask.ts";
 import { useChain } from "./chain.ts";
 import { useDesk } from "./desk.ts";
@@ -11,32 +13,25 @@ import { texts } from "./texts.ts";
 
 const OFFERED = 20;
 
+const nothing: Here<string> = { text: "here", value: "", base: unset, from: "own", kept: [] };
+
 export function Tags({ answer, isReadOnly }: { answer: Shown<"item">; isReadOnly: boolean }) {
-  const { record: item, tags: cells, unset } = answer;
+  const { record: item, tags: cells } = answer;
   const { client, row } = useDesk();
   const { tags: said } = texts;
   const heading = useId();
   const input = useRef<HTMLInputElement>(null);
-  const [words, setWords] = useState("");
   const [why, setWhy] = useState<string | null>(null);
   const held = [...cells]
     .filter(([, cell]) => cell.text === "here" && cell.value === true)
     .map(([tag]) => tag)
     .sort();
-  const set = useChain(cells, unset, (tag, present: boolean, base) =>
+  const set = useChain(cells, answer.unset, (tag, present: boolean, base) =>
     store({ client, library: row.library }, { type: "item.tag", item, tag, present, base }),
   );
   if (isReadOnly && held.length === 0) {
     return null;
   }
-  const add = async () => {
-    const tag = cleaned(words);
-    const failed = tag === "" || held.includes(tag) ? null : await set(tag, true);
-    setWhy(failed);
-    if (failed === null) {
-      setWords("");
-    }
-  };
   return (
     <section className="part" aria-labelledby={heading}>
       <h3 id={heading}>{said.title}</h3>
@@ -66,36 +61,75 @@ export function Tags({ answer, isReadOnly }: { answer: Shown<"item">; isReadOnly
         })}
       </ul>
       {!isReadOnly && (
-        <form
-          className="add-tag"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void add();
-          }}
-        >
-          <input
-            ref={input}
-            dir="auto"
-            aria-label={said.add}
-            placeholder={said.add}
-            list={`${heading}-known`}
-            aria-invalid={why !== null}
-            value={words}
-            onChange={({ target }) => {
-              setWords(target.value);
-              setWhy(null);
-            }}
-            onBlur={() => void add()}
-          />
-          {words !== "" && <Known id={`${heading}-known`} words={words} without={held} />}
-        </form>
+        <AddTag
+          input={input}
+          id={`${item} tag`}
+          held={held}
+          add={(tag) => set(tag, true)}
+          why={why}
+          onTyped={() => setWhy(null)}
+        />
       )}
+    </section>
+  );
+}
+
+function AddTag({
+  input,
+  id,
+  held,
+  add,
+  why: stays,
+  onTyped,
+}: {
+  input: RefObject<HTMLInputElement | null>;
+  id: string;
+  held: readonly string[];
+  add: (tag: string) => Promise<string | null>;
+  why: string | null;
+  onTyped: () => void;
+}) {
+  const { typed } = useDesk();
+  const { tags: said } = texts;
+  const known = useId();
+  const typing = useTyping(typed, id, field, nothing, async (words) => {
+    const tag = cleaned(words);
+    const why = tag === "" || held.includes(tag) ? null : await add(tag);
+    return why === null ? { away: [] } : { why };
+  });
+  const words = useText(typing);
+  const why = typing.get().why ?? stays;
+  return (
+    <>
+      <form
+        className="add-tag"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void typing.save();
+        }}
+      >
+        <input
+          ref={input}
+          dir="auto"
+          aria-label={said.add}
+          placeholder={said.add}
+          list={known}
+          aria-invalid={why !== null}
+          value={words}
+          onChange={({ target }) => {
+            typing.change(target.value);
+            onTyped();
+          }}
+          onBlur={() => void typing.save()}
+        />
+        {words !== "" && <Known id={known} words={words} without={held} />}
+      </form>
       {why !== null && (
         <p className="why" role="alert">
           {why}
         </p>
       )}
-    </section>
+    </>
   );
 }
 

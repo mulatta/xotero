@@ -1,8 +1,8 @@
 import { expect, test, vi } from "vitest";
 import { commandId } from "../../test/rows.ts";
 import type { Base } from "../core/command.ts";
+import type { Stored } from "../ui/typing.ts";
 import { Chain } from "./chain.ts";
-import type { Stored } from "./typing.ts";
 
 const base = (n: number) => ({ version: commandId(n) }) as Base;
 const unset = { version: null } as Base;

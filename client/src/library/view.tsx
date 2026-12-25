@@ -8,6 +8,7 @@ import { Button } from "../ui/button.tsx";
 import { useAnswer } from "../ui/live.ts";
 import { type Choice, Menu, MenuButton, type Point } from "../ui/menu.tsx";
 import { shared } from "../ui/texts.ts";
+import { textsOf } from "../ui/typing.ts";
 import { ask } from "./ask.ts";
 import { type Desk, DeskProvider } from "./desk.ts";
 import { LinkDialog, PickCollection, PurgeDialog } from "./dialogs.tsx";
@@ -29,17 +30,9 @@ import { plain } from "./plain.ts";
 import { found as foundAt, nothing, only, type Selection } from "./selection.ts";
 import { Side } from "./side.tsx";
 import { texts } from "./texts.ts";
-import { Texts } from "./typing.ts";
 
 const MESSAGE = 8_000;
 const PURGED = 5_000;
-const texting = new WeakMap<Client, Texts>();
-
-function textsOf(client: Client): Texts {
-  const known = texting.get(client) ?? new Texts();
-  texting.set(client, known);
-  return known;
-}
 
 interface Look {
   readonly scope: Scope;
@@ -101,7 +94,7 @@ export function LibraryView({
   const chooser = useRef<HTMLInputElement>(null);
   const heading = useId();
   const collections = useAnswer(client, { ask: "collections", library }) ?? [];
-  const typed = textsOf(client);
+  const typed = textsOf(client, library);
 
   const found = inFiles?.found?.attachments ?? null;
   const wanted: Order = orderOf(library, found === null ? look.scope : { records: found }, {
@@ -115,16 +108,6 @@ export function LibraryView({
   const total =
     useAnswer(client, { ask: "list", ...order, from: 0, to: 0 })?.total ?? asked?.total ?? null;
   const isBusy = JSON.stringify(order) !== JSON.stringify(wanted) || total === null;
-
-  useEffect(() => {
-    const stay = (event: Event) => {
-      if (typed.isOpen) {
-        event.preventDefault();
-      }
-    };
-    window.addEventListener("beforeunload", stay);
-    return () => window.removeEventListener("beforeunload", stay);
-  }, [typed]);
 
   const toList = () => {
     setTimeout(() => grid.current?.focus({ preventScroll: true }));

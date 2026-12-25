@@ -3,7 +3,7 @@ import type { RecordId } from "../api/generated.ts";
 import type { LibraryRow } from "../core/read/libraries.ts";
 import type { Client } from "../host/tab.ts";
 import type { Choice, Point } from "../ui/menu.tsx";
-import type { Texts } from "./typing.ts";
+import type { Texts } from "../ui/typing.ts";
 
 export interface Desk {
   readonly client: Client;

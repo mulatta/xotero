@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import type { Cell } from "../core/cells.ts";
 import type { Base } from "../core/command.ts";
+import type { Stored } from "../ui/typing.ts";
 import { whyOf } from "./edits.ts";
-import type { Stored } from "./typing.ts";
 
 interface Sent<V> {
   readonly from: Base["version"];
