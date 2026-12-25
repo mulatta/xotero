@@ -1245,7 +1245,7 @@ async function toRead(at: Trial): Promise<void> {
         .sort(),
     );
   const around = [
-    ...["Added", "All items", "Creator", "Search the title, creators, tags and numbers"],
+    ...["Added", "All items", "Creator", "Export", "Search the title, creators, tags and numbers"],
     ...["Title▴", "Trash", "Unfiled", "Year", "shared, 1 item"],
   ];
   at.equal(
@@ -1307,7 +1307,8 @@ async function withoutFiles(at: Trial): Promise<void> {
   const tab = await at.device(0).open(at.user);
   await tab.getByRole("button", { name: /^Group / }).click();
   await press(tab, "New item or file");
-  at.equal(await tab.getByRole("menuitem", { name: "File" }).count(), 0, "no file from the menu");
+  const addFile = tab.getByRole("menuitem", { name: "File", exact: true });
+  at.equal(await addFile.count(), 0, "no file from the menu");
   await tab.keyboard.press("Escape");
   await create(tab, "Book", "A book");
   await press(tab, "Add a web address");

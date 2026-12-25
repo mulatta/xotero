@@ -89,7 +89,7 @@
         { system, pkgs, ... }:
         import ./nix/checks {
           inherit inputs pkgs;
-          inherit (self.packages.${system}) xotero xotero-client;
+          inherit (self.packages.${system}) translation-server xotero xotero-client;
           formatting = treefmtEval.${system}.config.build.check self;
         }
       );

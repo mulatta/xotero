@@ -87,10 +87,15 @@ export interface Tab extends Pick<Locator, "getByRole" | "getByLabel" | "getByTe
     down(): Promise<void>;
     up(): Promise<void>;
   };
+  context(): Context;
   close(): Promise<void>;
+}
+interface Session {
+  send(method: string, given: object): Promise<unknown>;
 }
 interface Context {
   newPage(): Promise<Tab>;
+  newCDPSession(tab: Tab): Promise<Session>;
   addInitScript(script: () => void): Promise<void>;
   close(): Promise<void>;
 }
@@ -129,6 +134,7 @@ interface Play {
   readonly devices: number;
   readonly prepare?: () => void;
   readonly hasClipboard?: boolean;
+  readonly environment?: Record<string, string>;
 }
 
 export async function until(
@@ -223,6 +229,7 @@ export class Stage {
       home,
       logs: out,
       uiOrigins: every.map((one) => `https://${one}`).join(","),
+      environment: play.environment ?? {},
     });
     const launcher = playwright[browser];
     return new Stage(given, play, { browser, work, out, server, launcher, packaged, tls });

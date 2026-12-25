@@ -9,6 +9,7 @@ import { useAnswer } from "../ui/live.ts";
 import { type Choice, Menu, MenuButton, type Point } from "../ui/menu.tsx";
 import { ask } from "./ask.ts";
 import { type Desk, DeskProvider } from "./desk.ts";
+import { mayAdd } from "./adding.ts";
 import { LinkDialog, PickCollection, PurgeDialog } from "./dialogs.tsx";
 import {
   addFiles,
@@ -19,6 +20,8 @@ import {
   createNote,
   trash,
 } from "./edits.ts";
+import { AddByIdentifier, AddFromFile, type Adding } from "./incoming.tsx";
+import { ExportDialog } from "./outgoing.tsx";
 import { Pane } from "./pane.tsx";
 import { List, type Order, orderOf, type Sort, useOrder } from "./list.tsx";
 import { plain } from "./plain.ts";
@@ -220,6 +223,13 @@ export function LibraryView({
         }
       />,
     );
+  const askToExport = () =>
+    setDialog(
+      <ExportDialog
+        chosen={[...selection.records]}
+        shelf={shelf === null ? null : { record: shelf, name: plain(shelfName ?? "", 80) }}
+      />,
+    );
   const isSome = selection.records.size > 0;
   const choicesOf = (selection: Selection): Choice[] =>
     !write
@@ -270,7 +280,25 @@ export function LibraryView({
     }
     tell(added, act.done.files);
   };
+  const typedIdentifiers = useRef("");
+  const adding: Adding = {
+    place,
+    onAdded: (added) => {
+      if (added.last !== null) {
+        showNew(added.last, true);
+      }
+      tell(added, texts.incoming.added);
+    },
+  };
   const newChoices: Choice[] = [
+    {
+      label: texts.incoming.byIdentifier,
+      run: () => setDialog(<AddByIdentifier {...adding} typed={typedIdentifiers} />),
+    },
+    {
+      label: texts.incoming.byFile,
+      run: () => setDialog(<AddFromFile {...adding} />),
+    },
     ...itemTypes.map((type) => ({
       label: texts.types[type],
       run: async () => {
@@ -393,9 +421,12 @@ export function LibraryView({
                 {search.close}
               </Button>
             )}
-            {write && !inTrash && (
+            {mayAdd(row) && !inTrash && (
               <MenuButton label={act.create} name={act.createLabel} choices={newChoices} />
             )}
+            <Button variant="outline" onClick={askToExport}>
+              {texts.outgoing.open}
+            </Button>
             <search>
               <form
                 className="search"

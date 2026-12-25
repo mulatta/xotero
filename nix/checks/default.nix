@@ -1,6 +1,7 @@
 {
   inputs,
   pkgs,
+  translation-server,
   xotero,
   xotero-client,
   formatting,
@@ -382,6 +383,10 @@
   }
   // import ./client-library.nix {
     inherit pkgs xotero-client;
+    trial = faults.client-faults-chromium;
+  }
+  // import ./client-lookup.nix {
+    inherit pkgs translation-server xotero-client;
     trial = faults.client-faults-chromium;
   }
   // import ./client-notes.nix {

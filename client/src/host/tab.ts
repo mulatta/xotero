@@ -1,4 +1,4 @@
-import type { CommandId, LibraryId, RecordId, Sha256, Tokens } from "../api/generated.ts";
+import type { Calls, CommandId, LibraryId, RecordId, Sha256, Tokens } from "../api/generated.ts";
 import type { Base, Draft, Drafted, Many } from "../core/command.ts";
 import type { Life } from "../core/db.ts";
 import type { Answer, LibraryRow, Question, StateAnswer } from "../core/read.ts";
@@ -25,8 +25,10 @@ import type {
   Word,
 } from "./owner.ts";
 import type { Parting } from "./parting.ts";
+import type { Translated, Translation } from "./translation.ts";
 
 export type { Attached, Found, Linked, Opened, Saved, Which } from "./owner.ts";
+export type { Translated, Translation, Trouble } from "./translation.ts";
 
 export const unset = { version: null } as Base;
 
@@ -44,6 +46,7 @@ export interface Client {
   link(library: LibraryId, attachment: RecordId, sha256: Sha256): Promise<Linked>;
   unpin(library: LibraryId, attachment: RecordId): Promise<void>;
   search(library: LibraryId, words: string): Promise<Found>;
+  translate<R extends Translation>(route: R, request: Calls[R]["request"]): Promise<Translated<R>>;
   login(tokens: Tokens): Promise<Replies["login"]>;
   dismiss(kept: Losses): Promise<void>;
   losses(): Promise<Parting>;
@@ -496,6 +499,11 @@ export async function open(
         attachments: null,
         why: whyOver(failure).why,
       })),
+    translate: <R extends Translation>(route: R, asked: Calls[R]["request"]) =>
+      request("translate", { route, request: asked } as Asks["translate"]).catch((failure) => ({
+        answer: null,
+        trouble: { why: whyOver(failure).why },
+      })) as Promise<Translated<R>>,
     login: (tokens) => login(tokens, false),
     dismiss: async (kept) => {
       await request("dismiss", { kept });

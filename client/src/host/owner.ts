@@ -78,6 +78,7 @@ import {
 } from "./disk.ts";
 import { lockOf, nothing, type Others, type Parting, parting } from "./parting.ts";
 import { textOf } from "./text.ts";
+import { type Translated, type Translation, troubleOf } from "./translation.ts";
 import "./trusted.ts";
 
 export interface Page {
@@ -150,6 +151,7 @@ export interface Asks {
   link: { library: LibraryId; attachment: RecordId; sha256: Sha256 };
   unpin: { library: LibraryId; attachment: RecordId };
   search: { library: LibraryId; words: string };
+  translate: { [R in Translation]: { route: R; request: Calls[R]["request"] } }[Translation];
   dismiss: { kept: Losses };
   losses: Record<never, never>;
   leave: { accepted: Parting };
@@ -164,6 +166,7 @@ export interface Replies {
   link: Linked;
   unpin: null;
   search: Found;
+  translate: Translated;
   dismiss: null;
   losses: Parting;
   leave: Parting;
@@ -1005,6 +1008,8 @@ function own(place: Place, setting: Setting): Owner {
         return null;
       case "search":
         return searched(ask);
+      case "translate":
+        return translated(ask);
       case "dismiss":
         kept(
           db.change((tx) => {
@@ -1194,11 +1199,12 @@ function own(place: Place, setting: Setting): Owner {
       throw failure;
     }
   };
-  const signed = async <R extends "download" | "search">(
+  const signed = async <R extends "download" | "search" | Translation>(
     route: R,
     request: Calls[R]["request"],
+    signalOf = () => soon(stop.signal),
   ): Promise<Result<Calls[R]["answer"]>> => {
-    const ask = () => call({ origin, token: line.token() }, route, request, soon(stop.signal));
+    const ask = () => call({ origin, token: line.token() }, route, request, signalOf());
     const result = await ask();
     if (!result.ok && result.failure.kind === "refused" && result.failure.status === 401) {
       refresh();
@@ -1264,6 +1270,31 @@ function own(place: Place, setting: Setting): Owner {
             ? "not reached"
             : "denied";
     return { attachments: null, why };
+  };
+  const translated = async ({
+    route,
+    request,
+  }: Extract<Ask, { do: "translate" }>): Promise<Translated | undefined> => {
+    if (live() === null) {
+      return { answer: null, trouble: { why: "signed out" } };
+    }
+    if (!online) {
+      return { answer: null, trouble: { why: "offline" } };
+    }
+    const result = await signed(route, request, () =>
+      AbortSignal.any([stop.signal, AbortSignal.timeout(ANSWER)]),
+    );
+    if (isDone()) {
+      return undefined;
+    }
+    if (result.ok) {
+      return { answer: result.answer };
+    }
+    const trouble = troubleOf(result.failure);
+    if (trouble.why === "too old") {
+      stopTooOld();
+    }
+    return { answer: null, trouble };
   };
   const download = async (
     params: { library: LibraryId; attachment: RecordId },

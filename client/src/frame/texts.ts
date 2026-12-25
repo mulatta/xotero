@@ -553,6 +553,106 @@ export const texts = {
     },
   },
 
+  incoming: {
+    byIdentifier: "By DOI, ISBN, PMID or arXiv id",
+    byFile: "From a RIS or BibTeX file",
+    identifiers: "Identifiers, one on each line",
+    keys: "Enter looks them up. Shift+Enter begins a new line.",
+    lookUp: "Look up",
+    lookingUp: (n: number, all: number) =>
+      all === 1 ? "Looking it up" : `Looking up ${n} of ${all}`,
+    waits: "Not looked up yet",
+    nothing: "The service found nothing under this identifier.",
+    choose: "Choose a file",
+    drop: "You can also drop the file here.",
+    several: "One file at a time. Drop them one after the other.",
+    reading: (name: string) => `Reading ${name}`,
+    noEntries: (name: string) => `${name} has no entries that the service could read.`,
+    found: (n: number) => `${count(n, "item")} found. Nothing is added yet.`,
+    list: "The items that were found",
+    more: (n: number) => `${count(n, "more item")} not shown here`,
+    andMore: (some: string, more: number) => (more === 0 ? some : `${some} and ${more} more`),
+    tags: "Tags:",
+    note: "Note:",
+    moreNotes: (n: number) => `${n} more`,
+    leavesOut: "This is left out:",
+    left: {
+      files: (places: number) =>
+        `The file names an attached file in ${count(places, "place")}. xotero does not take these files. Add them to the items by hand.`,
+      parts: (parts: string) => `From the notes: ${parts}.`,
+      unknown: (names: string) => `This version of xotero does not know: ${names}.`,
+      other: "Everything else that xotero has no field for.",
+    },
+    add: (n: number) => (n === 0 ? "Add" : `Add ${count(n, "item")}`),
+    adding: "Adding the items",
+    added: (n: number) => `${count(n, "item")} added`,
+    partly: (n: number, why: string) =>
+      n === 0 ? why : `${count(n, "item")} added, and the others not. ${why}`,
+    noRight: "You may not add items to this library.",
+    unread: {
+      "too large": (name: string, size: string, most: string) =>
+        `${name} has ${size}, and the server takes at most ${most} at once. Split the file.`,
+      empty: (name: string) => `${name} is empty.`,
+      encoding: (name: string) => `${name} is not stored as UTF-8. Export it again as UTF-8.`,
+      format: (name: string) => `${name} is no RIS or BibTeX file.`,
+      unread: (name: string) => `The browser could not read ${name}. Choose it again.`,
+    },
+  },
+
+  outgoing: {
+    open: "Export",
+    title: "Export references",
+    what: "Entries",
+    chosen: (n: number) => `The selection (${count(n, "entry", "entries")})`,
+    collection: (name: string) => `The collection ${name}`,
+    library: "The whole library, without the trash",
+    selectionName: "selection",
+    format: "Format",
+    formats: { ris: "RIS", bibtex: "BibTeX" },
+    items: "The file has the items with their tags. It has no notes, files or links.",
+    waiting: (waiting: Work) =>
+      `${work(waiting)} ${verb(waiting, "has", "have")} not reached the server. The server writes the file, so it lacks them.`,
+    begin: "Export",
+    asking: (done: number, all: number) =>
+      `${done.toLocaleString("en")} of ${count(all, "entry", "entries")}`,
+    empty: "There is no item among these entries that the server knows, so there is no file.",
+    entry: (title: string) => `The entry “${title}” is too large for the service. Leave it out.`,
+    done: (name: string) => `The browser saves ${name}`,
+  },
+
+  trouble: {
+    again: "Try again",
+    offline: "You are offline. This needs the server, and nothing is sent later by itself.",
+    "not reached": "The server did not answer. Check the connection.",
+    missing:
+      "This server has no translation service, or the service is not running. The operator of the server can change this.",
+    busy: (seconds: number) =>
+      `The service is busy with other requests. Try again in ${count(seconds, "second")}.`,
+    slow: "The service took too long.",
+    signedOut: "You are signed out. Sign in, and do this again.",
+    signedOutTyped:
+      "You are signed out. Copy what you typed, because signing in loads this page again.",
+    denied: "Your account may not use the translation service.",
+    "no library": "You no longer reach this library.",
+    "too old": "This version is too old for the server. Update it first.",
+    failed: "The server failed on this. Nothing was added or changed.",
+    over: "This tab can no longer ask the server. Reload the page.",
+    identifier:
+      "The service does not take this as a DOI, ISBN, PMID or arXiv id. If it is one, add the item by hand.",
+    "too large": "This is too large for the server.",
+    refused: {
+      lookup: (rule: string) =>
+        `xotero refused the answer of the service, because it was broken or unsafe (${rule}).`,
+      convert: (rule: string) =>
+        rule === "status"
+          ? "The service could not read this file. It is damaged, or it is no RIS or BibTeX file."
+          : rule === "limit"
+            ? "A value in this file is too long for xotero, so nothing of the file was read."
+            : `xotero refused what the service made of this file, because it was broken or unsafe (${rule}).`,
+      export: (rule: string) => `The service could not write the file (${rule}).`,
+    },
+  },
+
   unsaved: {
     limit: "This is too long. The server does not take it.",
     value: "The server does not take this value.",

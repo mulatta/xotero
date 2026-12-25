@@ -14,7 +14,7 @@ import { ask } from "./ask.ts";
 import { addressOf } from "./plain.ts";
 import type { Stored } from "./typing.ts";
 
-const SLICE = 200;
+export const SLICE = 200;
 // The server reads at most this many cells for the purges of one request.
 const PURGED_CELLS = 10_000;
 
@@ -79,7 +79,7 @@ function slicesOf<T>(all: readonly T[], weigh: (one: T) => number): T[][] {
   return slices;
 }
 
-function inSlices<T, D extends Draft = Draft>(
+export function inSlices<T, D extends Draft = Draft>(
   at: At,
   all: readonly T[],
   draftsOf: (slice: readonly T[]) => Promise<readonly D[]> | readonly D[],

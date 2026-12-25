@@ -130,8 +130,9 @@ export async function openServer(place: {
   readonly home: string;
   readonly logs: string;
   readonly uiOrigins: string;
+  readonly environment?: Record<string, string>;
 }): Promise<Server> {
-  const { home, logs, uiOrigins } = place;
+  const { home, logs, uiOrigins, environment = {} } = place;
   const address = addressOf(0);
   const origin = `http://${address}`;
   const storage = addressOf(0, 9000);
@@ -157,6 +158,7 @@ export async function openServer(place: {
     RUSTFS_CONSOLE_ENABLE: "false",
     RUSTFS_CORS_ALLOWED_ORIGINS: "*",
     RUST_LOG: "warn,rustfs=error",
+    ...environment,
   };
   const start = (name: string, command: string, args: string[]) => () => {
     const log = openSync(join(logs, `${name}.log`), "a");

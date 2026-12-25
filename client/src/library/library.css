@@ -23,7 +23,8 @@
 .library select,
 .library textarea,
 .side input,
-.ask input {
+.ask input:not([type="radio"]),
+.ask textarea {
   width: 100%;
   min-width: 0;
   padding: 0.1875rem 0.5rem;
@@ -780,6 +781,95 @@ a {
   display: flex;
   flex-direction: column;
   gap: 0.25rem;
+}
+
+.dialog:has(.incoming-form) {
+  width: min(42rem, calc(100vw - 2rem));
+}
+
+.incoming-form textarea {
+  resize: vertical;
+}
+
+.incoming-ask {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.incoming-ask .quiet {
+  font-size: 0.8125rem;
+}
+
+.incoming-file {
+  flex: 1;
+  min-width: 8rem;
+}
+
+.dialog .incoming {
+  max-height: 18rem;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: calc(var(--radius) * 0.75);
+  list-style: none;
+}
+
+.incoming li {
+  display: flex;
+  flex-direction: column;
+  padding: 0.375rem 0.625rem;
+  font-size: 0.875rem;
+}
+
+.incoming li + li {
+  border-top: 1px solid var(--border);
+}
+
+.incoming .quiet {
+  font-size: 0.8125rem;
+}
+
+.incoming-title {
+  font-weight: 600;
+}
+
+.identifier {
+  color: var(--muted-foreground);
+  font-family: monospace;
+  font-size: 0.8125rem;
+}
+
+.left-out {
+  color: var(--muted-foreground);
+  font-size: 0.8125rem;
+}
+
+.dialog .left-out ul {
+  margin: 0;
+}
+
+.radios {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.radios legend {
+  margin-bottom: 0.25rem;
+  font-weight: 600;
+}
+
+.radios label {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
 }
 
 .options {
