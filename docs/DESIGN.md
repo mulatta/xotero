@@ -1151,8 +1151,8 @@ save names the rule. Text with half of a surrogate pair counts as such an edit,
 because the server would answer the whole request with `400`.
 
 The device refuses an edit by itself when it knows of the conflict: the base is not
-the last waiting edit of the cell, the base was replaced or put aside, or a purge of
-the record waits. The text is then kept as for any other conflict.
+the last waiting edit of the cell, the base was replaced or put aside, or a purge that
+takes the record waits. The text is then kept as for any other conflict.
 
 The table `need` names the edits without an outcome that a new edit builds on: its base,
 the versions that a purge names, and the creations of the records in the command. When
@@ -1161,10 +1161,13 @@ of another one gets rows of its own, because it can name another parent.
 
 A draft of a purge names the cells of its record as the user saw them, and in `below` the
 cells of each record below it. `core/command.ts` makes the digest of all of them, and the
-purge builds on every waiting edit whose version it names in either. The edit itself writes
-the cell `purged` of its own record only. The tombstones of the records below come with the
-page. No screen sends `below` yet: the reader purges annotations, which have nothing below
-them.
+purge builds on every waiting edit whose version it names in either. The edit writes the
+cell `purged` of its own record and of each record in `below`, so every list hides the whole
+family when the edit is stored and not when the page with the tombstones arrives. The stored
+command holds the digest and not the records. When the state of an edit changes, the device
+computes the rows of every record that the edit writes again. So the records below are back
+in the lists when the server refuses the purge, when the purge is put aside and when the user
+gives it up.
 
 An edit becomes `applied` through its own outcome, through a page that names it as the
 version of a cell, or through a later edit that has it as its base and wrote. An applied
@@ -1245,7 +1248,9 @@ asks again when something that the answer depends on has changed.
   records of every kind.
 - Each order of the list has an index on `entry`. SQLite then sorts no rows, except to put the
   notes and files without a parent among the items.
-- Each row of `family` has `seen`, which a permanent deletion has to name.
+- Each row of `family` has `seen`, which a permanent deletion has to name, and `above`, the
+  row of the same answer that the record is below. A record that was asked for and has no
+  such row has `null`.
 
 - A cell comes with its base, and an editor gives this base back with the edit. The text
   of a large note that has not arrived has no base, so the compiler refuses to edit it.
@@ -1671,7 +1676,9 @@ of its own, so a change of the type deletes no value. A field that the new type 
 longer shown, and a dialog names the filled ones first. They are back when the type is changed
 back.
 
-**Many records at once.** `library/edits.ts` sends them in edits of 200 commands. Another edit can
+**Many records at once.** `library/edits.ts` sends them in edits of 200 commands. A permanent
+deletion counts the records that its commands take, so an edit of it takes about 200 records and
+can hold fewer commands. Another edit can
 come between two of them, and a full disk stops the rest. The message says how many were changed.
 One such change begins when the one before is stored, so a second click finds nothing left to do.
 Only an item can be in a collection. The message says so when the selection holds a file or a note.
@@ -1683,14 +1690,23 @@ note or file alone shows it with its item and not in the library.
 A restore also writes the cell `trashed` of everything below the record, with the value that it has.
 Each of them gets a new version. A refused restore that the user takes again in [Changes to
 decide](#changes-to-decide) does the same. A permanent deletion that another device made before it
-knew of the restore then names old versions, and the server refuses it for the files as well as for
-the item. Any other change of the item protects only the item. The deletion then takes its notes and
-files, and the item stays in the trash.
+knew of the restore then names old versions, and the server refuses it.
 
 **A permanent deletion.** The dialog names only records that are in the trash at that moment, and
-counts what goes with them. The children go first, because the server refuses to delete a parent
-that has some. The annotations of a file are its children, so they go before the file. One deletion
+counts what goes with them. `purge` in `library/edits.ts` sends one `record.purge` for each chosen
+record that has no chosen record above it. The draft names the cells of that record and, in
+`below`, the cells of every record below it, as `family` gave them. The [server takes all of them
+or none](API.md#command-types). So a change that another device made to the record or to a record
+below it refuses the whole deletion, and the user finds it in [Changes to
+decide](#changes-to-decide) with nothing deleted. The message counts the chosen records that the
+stored commands take. One deletion
 takes at most 5,000 chosen records, because the tab has to name what the user saw of each.
+
+The server reads at most [10,000 cells for the purges of one
+request](API.md#limits). A record that has more cells with the records below it does not
+fit one command. For such a record the screens send one command for each record of the family, the
+lowest first, as they did for every deletion before the server took a family as a whole. These
+commands are decided one by one, so a part stays deleted when a later one is refused.
 
 **Files.** "Open" shows a PDF in the [reader](#the-pdf-reader), over the library. A file is a PDF
 when its type is `application/pdf`. The same test decides whether the client reads its text. When
