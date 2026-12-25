@@ -2,6 +2,7 @@ import type { LibraryRow, StateAnswer } from "../core/read.ts";
 import { type Accounts, accounts, fromLogin, hasCopy, leaving, toLogin } from "../host/accounts.ts";
 import type { AccountDir } from "../host/disk.ts";
 import { type Client, type Live, open } from "../host/tab.ts";
+import { calmed } from "../ui/press.ts";
 import { type Settings, settings } from "./settings.ts";
 import type { Work } from "./texts.ts";
 
@@ -170,7 +171,7 @@ export function frame(): Frame {
     go({ at: "starting" });
     let client: Client;
     try {
-      client = await open(who, api());
+      client = calmed(await open(who, api()));
     } catch (failure) {
       const { why } = Object(failure);
       if (why === "signing out" || why === "deleted by order") {

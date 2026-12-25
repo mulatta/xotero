@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { live } from "../../test/situations.ts";
-import { afterPress, calm, watchPresses } from "./press.ts";
+import { afterPress, calm, calmed, watchPresses } from "./press.ts";
 
 class Part extends EventTarget {
   readonly name: string;
@@ -99,4 +99,27 @@ test("a value stays as it was shown until the press is over", async () => {
   stop();
   answer.set("late");
   expect(seen).toHaveLength(2);
+});
+
+test("an answer of the client waits until the press on a button is over", async () => {
+  const { button, done, press } = page();
+  const client = calmed({
+    edit: async (name: string) => name,
+    link: (name: string) => Promise.reject(new Error(name)),
+    ended: () => null,
+  });
+  const hear = (name: string) => done.push(name);
+  press(button, "pointerdown");
+  void client.edit("saved").then(hear);
+  client.link("fault").catch(({ message }) => hear(message));
+  expect(client.ended()).toBeNull();
+  await turn();
+  expect(done).toEqual([]);
+  press(button, "pointerup");
+  done.push("click");
+  await turn();
+  await turn();
+  expect(done.toSorted()).toEqual(["click", "fault", "saved"]);
+  expect(done[0]).toBe("click");
+  expect(await client.edit("later")).toBe("later");
 });

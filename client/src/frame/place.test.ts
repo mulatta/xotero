@@ -88,7 +88,7 @@ describe("the start", () => {
   test("opens the only account", async () => {
     device({ here: [one] });
     const { place } = await begun();
-    expect(place.get()).toMatchObject({ at: "open", client });
+    expect(place.get()).toMatchObject({ at: "open" });
     expect(opened()).toEqual([{ account: one }]);
   });
 

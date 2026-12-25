@@ -2103,11 +2103,13 @@ async function slowPress(at: Trial): Promise<void> {
     return relate.evaluate((button) => button.matches(":active"));
   });
   await drop(tab, '.pane section:has-text("Files, links and notes")', "One.txt");
-  await tab.getByText("1 file added").waitFor();
   await sleep(11_000);
+  const added = tab.getByText("1 file added");
+  at.equal(await added.count(), 0, "the page does not change under the mouse");
   await tab.mouse.up();
   await tab.getByRole("dialog", { name: "Relate an item" }).waitFor();
   await press(tab, "Cancel");
+  await added.waitFor();
   await paneOf(tab).getByRole("button", { name: "Show One.txt" }).waitFor();
   await tab.getByText("The browser may delete the copy on this device").waitFor();
 }

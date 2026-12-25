@@ -1054,10 +1054,11 @@ async function aComment(at: Trial): Promise<void> {
   await rowOf(device, long).getByRole("button").first().click();
   const text = `The start of a long comment. ${"word ".repeat(14_000)}`;
   await field(long).fill(text);
-  await until("the other annotation", async () => {
-    await rowOf(device, typed).getByRole("button").first().click();
-    return (await field(typed).count()) === 1;
-  });
+  await rowOf(device, typed).getByRole("button").first().hover();
+  await tab.mouse.down();
+  await sleep(1_500);
+  await tab.mouse.up();
+  await until("the other annotation", async () => (await field(typed).count()) === 1);
   await rowOf(device, long)
     .getByText(/^This text is too long, so it was not saved\. The text is still in the field/)
     .waitFor();

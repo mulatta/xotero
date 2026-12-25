@@ -27,6 +27,19 @@ export function calm<T>({ get, subscribe }: Live<T>): Live<T> {
   };
 }
 
+const released = () => new Promise<void>((done) => afterPress(done));
+
+export function calmed<T extends object>(client: T): T {
+  const held = ([name, act]: [string, (...asked: unknown[]) => unknown]) => [
+    name,
+    (...asked: unknown[]) => {
+      const answer = act(...asked);
+      return answer instanceof Promise ? answer.finally(released) : answer;
+    },
+  ];
+  return Object.fromEntries(Object.entries(client).map(held)) as T;
+}
+
 function end(): void {
   isPressed = false;
   const changes = [...waiting];

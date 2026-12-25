@@ -3,7 +3,6 @@ import type { Member, UserId } from "../api/generated.ts";
 import type { Team } from "../core/rights.ts";
 import type { Client } from "../host/tab.ts";
 import { Button } from "../ui/button.tsx";
-import { afterPress } from "../ui/press.ts";
 import { personOf } from "./groups.ts";
 import { texts } from "./texts.ts";
 
@@ -29,7 +28,7 @@ export function useMembers(client: Client, { group, version }: Team, isReached: 
         setList((before) => found ?? before);
       }
     };
-    void client.members(group).then((found) => afterPress(() => show(found)));
+    void client.members(group).then(show);
     return () => {
       isOver = true;
     };
