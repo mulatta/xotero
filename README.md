@@ -202,6 +202,13 @@ there.
   the client, the methods `GET` and `POST`, and every request header. RustFS
   takes the origin from `RUSTFS_CORS_ALLOWED_ORIGINS`.
 
+The bucket is named `xotero` unless you set `services.xotero.s3.bucket`, or
+`XOTERO_S3_BUCKET` without the NixOS module. Earlier versions used the name
+`zotero`. If you never set the name, your files are in the bucket `zotero`. Set
+the name to `zotero` before you update. Otherwise the server starts without your
+files and logs `there is no bucket named "xotero"`, and `/health/ready` answers
+`503`. No file is lost, and the files are back once the name is right.
+
 Only the pinned RustFS is tested. Cloudflare R2 does not work, because it takes
 [no upload with a form](https://developers.cloudflare.com/r2/api/s3/presigned-urls/).
 For another server, run the [bucket tests](docs/TESTING.md#testing-another-bucket).
@@ -385,7 +392,10 @@ gives the reasons.
    reach the bucket.
 2. If you restore into a new database or a new bucket, create it empty and
    configure the service to use it now. A switch of the NixOS configuration
-   can start the server, so repeat step 1 after it.
+   can start the server, so repeat step 1 after it. Check the name of the bucket
+   before the switch. A server that starts with the bucket of another
+   installation leaves its own mark there, and `xotero restored` then no longer
+   notices the mistake.
 3. Restore the dump into an empty database owned by the server role with
    `pg_restore --exit-on-error`. The dump creates the extension `btree_gin`,
    which the owner of the database may do.
@@ -397,6 +407,11 @@ gives the reasons.
    about an hour later. On NixOS, run `sudo xotero-restored`. It runs
    `xotero restored` with the settings and the credentials of the service.
    Elsewhere, run `xotero restored` with the environment of the server.
+
+   If the command stops because the mark in the bucket names another database,
+   check the name of the bucket first. Another installation may have its files
+   there. Add `--take-over-bucket` only if no other installation uses the bucket
+   any more, because its files are deleted.
 6. Answer the questions of the command. The table below lists them.
 7. Compare the roles, the memberships and the disabled accounts that the
    command prints with what you know. Note each change that you have to
@@ -478,7 +493,7 @@ run against that database and an S3-compatible store (for example, RustFS on
 
 ```sh
 XOTERO_DATABASE_URL='postgres:///xotero?host=/run/postgresql' \
-XOTERO_S3_ENDPOINT='http://127.0.0.1:9000' XOTERO_S3_BUCKET='zotero' \
+XOTERO_S3_ENDPOINT='http://127.0.0.1:9000' XOTERO_S3_BUCKET='xotero' \
 XOTERO_S3_ACCESS_KEY='...' XOTERO_S3_SECRET_KEY='...' \
   result/bin/xotero serve
 ```

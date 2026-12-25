@@ -55,6 +55,11 @@ outbox is sent after the user has logged in again.
   an upload can still arrive, and stops unless the operator goes on. A bucket without a
   mark brings no question. The wait for a delete is under a minute and stays a step of
   the operator, because a collector can run without a server and leaves no mark.
+- The command stops when the mark in the bucket names another database, unless the
+  operator confirms it with `--take-over-bucket`. Otherwise an operator who names a
+  wrong bucket has the files of another installation deleted an hour later. A mark
+  that cannot be read stops the command too. A bucket without a mark does not, because
+  a new bucket has none.
 - A copy of an object often has no stored SHA-256, or one of its parts. The command
   then reads the object and computes the digest. Only the bytes prove that an object of
   the right size is another one.

@@ -329,7 +329,8 @@ The test files under `integration/tests/` cover these API areas:
   advance, the server and the collector that keep it out, the collector that
   it keeps out, a lost, a changed and a copied object, a copy made in parts,
   more objects and more files than one page holds, a bucket that fails or
-  never answers, what the command prints, and every kind of access that ends.
+  never answers, the bucket of another installation, a mark that cannot be
+  read, what the command prints, and every kind of access that ends.
   The command is
   killed while it waits in each of six steps, run again, and ends in the same
   state
@@ -342,8 +343,8 @@ The test files under `integration/tests/` cover these API areas:
   bucket](DESIGN.md#the-mark-in-the-bucket) after a restore, a crash of the
   server and of PostgreSQL, a write that the bucket refuses, a commit that
   fails, a missing mark, a new database beside a used bucket, and a bucket that
-  cannot be reached or never answers. One test waits 60 seconds for the next
-  mark of an idle server
+  does not exist, cannot be reached or never answers. One test waits 60 seconds
+  for the next mark of an idle server
 - `translation.rs`: lookup, conversion and export against a
   [fake translation server](#the-fake-translation-server). Lookups and
   conversions use a session, because a key may do neither
@@ -1704,7 +1705,9 @@ The server VMs check:
   - an operator stops the server, restores a dump, copies the saved objects
     back, forgets the command and gets status 78, runs `xotero-restored`, and
     starts the server. The old key is refused, the epoch is new, the lost file
-    is marked and the object of a later upload is queued
+    is marked and the object of a later upload is queued. With the mark of another
+    database in the bucket, `xotero-restored` stops until it gets
+    `--take-over-bucket`
 
 ### Upload and write checks
 

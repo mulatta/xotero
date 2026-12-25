@@ -841,7 +841,9 @@ gives the reasons and the measurements.
   database is behind its bucket. The server exits with status 78 and names
   `xotero restored`. The NixOS module does not restart it after status 78.
 - If the object names another database, the server warns, serves and leaves
-  its own mark. The numbers of two databases cannot be compared.
+  its own mark. The numbers of two databases cannot be compared. After that,
+  [`xotero restored`](#xotero-restored) no longer notices that the bucket was
+  another one's.
 - Then every 60 seconds, and once more at a clean stop, the server looks
   whether the database changed. If it did, the server adds 1 to
   `instance.bucket_mark`, commits, and then writes the object. The object
@@ -853,8 +855,9 @@ gives the reasons and the measurements.
   `served_ms` has to stay fresh while nothing changes.
 - The look is `pg_current_snapshot()`, which writes nothing. Each transaction
   that writes in any database of the PostgreSQL cluster changes the answer.
-- If the bucket cannot be reached at the start, the server warns, serves, and
-  tries again every 5 seconds. It writes no mark until it has read the old
+- If the bucket cannot be reached at the start or does not exist, the server
+  warns, serves, and tries again every 5 seconds. The warning names a bucket
+  that does not exist. It writes no mark until it has read the old
   one. If it then finds the database behind, it exits with status 78.
 - If the bucket has no mark and the database has counted one, the server
   warns, serves and leaves a mark.
@@ -878,7 +881,14 @@ while they run. It also takes a second advisory lock that each collector
 shares. If it does not get both, it exits with status 1 and changes nothing.
 Then it works in this order:
 
-1. It reads the mark and asks its questions about late uploads and passwords.
+1. It reads the mark. If the mark names another database or cannot be read, the
+   command prints that and the id of this database, and stops before it changes
+   anything. Step 5 would otherwise queue the files of another installation. No
+   question confirms this, only the flag `--take-over-bucket`. A bucket without a mark
+   does not stop the command, because the operator leaves the mark out when
+   copying objects into a new bucket.
+
+   Then the command asks its questions about late uploads and passwords.
    The time that it names is 3,720 seconds after `served_ms`: the wait of a
    queued key and the 60 seconds between two marks. Every delete that a
    collector sent while the server ran has ended by then, and so have the
