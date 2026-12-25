@@ -345,6 +345,10 @@ export const texts = {
       title: "Updating",
       text: "The page loads again once your last change is saved.",
     },
+    late: {
+      title: "The update has not started",
+      text: "The browser still runs the old version. Reload the page. If the update has not come after a minute, quit the browser and start it again.",
+    },
     replaced: {
       title: "A newer version runs in another tab",
       text: "This tab can no longer save anything. Reload it to go on.",

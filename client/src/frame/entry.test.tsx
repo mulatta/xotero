@@ -1,7 +1,10 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, test } from "vitest";
+import { App } from "./app.tsx";
 import { NotSetUp, Shut, SignIn } from "./entry.tsx";
+import type { Stage } from "./notices.ts";
 import type { Frame } from "./place.ts";
+import type { Updates } from "./update.ts";
 
 const frame = {} as unknown as Frame;
 
@@ -40,4 +43,18 @@ test("a copy that could not be deleted is not called deleted", () => {
   expect(said("signed out", true)).toContain("still on this device");
   expect(said("refused", true)).toContain("The sign-in did not work");
   expect(said("refused", true)).toContain("still on this device");
+});
+
+test("a page before the libraries offers an update, and says when it does not start", () => {
+  const live = <T,>(now: T) => ({ get: () => now, subscribe: () => () => {} });
+  const said = (stage: Stage) =>
+    renderToStaticMarkup(
+      <App
+        frame={{ place: live({ at: "starting" }) } as unknown as Frame}
+        updates={{ stage: live(stage) } as unknown as Updates}
+      />,
+    );
+  expect(said("none")).not.toContain("<button");
+  expect(said("ready")).toMatch(/An update is ready.*Update now/s);
+  expect(said("late")).toMatch(/The update has not started.*Reload the page.*Reload</s);
 });
