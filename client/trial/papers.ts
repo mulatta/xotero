@@ -190,6 +190,38 @@ function rows(): Uint8Array<ArrayBuffer> {
   return pdf([`BT /F1 0.2 Tf 72 756 Td ${letters} ET`]);
 }
 
+const GIBIBYTE = 1_073_741_824;
+
+async function swollen(): Promise<Uint8Array<ArrayBuffer>> {
+  const piece = new Uint8Array(1_048_576);
+  let left = GIBIBYTE / piece.length;
+  const bytes = new ReadableStream({
+    pull: (to) => {
+      to.enqueue(piece);
+      left -= 1;
+      if (left === 0) {
+        to.close();
+      }
+    },
+  });
+  const packed = await new Response(
+    bytes.pipeThrough(new CompressionStream("deflate")),
+  ).arrayBuffer();
+  const picture = Array.from(new Uint8Array(packed), (byte) => String.fromCharCode(byte)).join("");
+  return pdfOf([
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R
+      /Resources << /XObject << /X 5 0 R >> >> >>`,
+    stream("400 0 0 400 100 200 cm /X Do"),
+    stream(
+      picture,
+      `/Type /XObject /Subtype /Image /Width 1000 /Height 1000 /BitsPerComponent 8
+       /ColorSpace [/Indexed /DeviceRGB 0 <0000FF>] /Filter /FlateDecode `,
+    ),
+  ]);
+}
+
 export const papers = {
   kinds: everyKind,
   "another version": () => pdf([line("The second version of the file")]),
@@ -200,4 +232,5 @@ export const papers = {
   lying: () => manyPages(1_000_000_000),
   locked: lockedPaper,
   masks,
+  swollen,
 };

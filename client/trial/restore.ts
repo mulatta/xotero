@@ -7,11 +7,12 @@ import { promisify } from "node:util";
 import type { Plugin } from "vite";
 import type { Command, Epoch, RecordId } from "../src/api/generated.ts";
 import { next, nextEdits } from "../test/migrations/next.ts";
+import type { Tab } from "./browser.ts";
 import type { Logged } from "./check.ts";
-import type { Device, DeviceName, Scenario, Tab, World } from "./run.ts";
+import { patient, until as untilIn, within } from "./limits.ts";
+import type { Device, DeviceName, Scenario, World } from "./run.ts";
 
 const run = promisify(execFile);
-const patience = 90_000;
 
 interface Hold {
   readonly device: DeviceName;
@@ -162,7 +163,7 @@ export function restoreScenario(seed: number): Scenario {
   };
 
   async function play(world: World): Promise<{ past: { epoch: Epoch; lost: Logged[] } }> {
-    const { all, seconds, sql, use, note, count, wrong, proxy, patient, home, server } = world;
+    const { all, seconds, sql, use, note, count, wrong, proxy, home, server } = world;
     const part = (share: number) => sleep(seconds * 1000 * share);
     const [late, early, away] = [0, 1, 2].map((n) => all[(seed + n) % all.length]) as [
       Device,
@@ -179,17 +180,10 @@ export function restoreScenario(seed: number): Scenario {
       ) as (Logged & { seq: number })[];
     const shownTab = (device: Device) => device.tabs[device.shown] as Tab;
 
-    async function until(what: string, holds: () => boolean | Promise<boolean>): Promise<boolean> {
-      const ends = Date.now() + patience;
-      while (!(await holds())) {
-        if (Date.now() > ends) {
-          wrong("the trial did its work", `never: ${what}`);
-          return false;
-        }
-        await sleep(100);
-      }
-      return true;
-    }
+    const until = (what: string, holds: () => boolean | Promise<boolean>) =>
+      untilIn(what, holds, "sync").catch((failure) =>
+        wrong("the trial did its work", `never: ${what}`, String(failure)),
+      );
     const caught = (hold: Hold, what: string) => {
       let is = false;
       void hold.caught.then(() => {
@@ -339,11 +333,12 @@ export function restoreScenario(seed: number): Scenario {
       await allTooOld();
       await part(0.15);
       for (const device of all) {
-        const { waiting } = await use(shownTab(device), "state");
+        let waiting = 0;
+        await until(`${device.name} has an edit in its outbox at its update`, async () => {
+          ({ waiting } = await use(shownTab(device), "state"));
+          return waiting > 0;
+        });
         count("edits in an outbox at the update", waiting);
-        if (waiting === 0) {
-          wrong("the trial did its work", `${device.name} had an empty outbox at its update`);
-        }
       }
       await newer.get(folder);
       world.path = `${folder}/index.html`;
@@ -392,7 +387,7 @@ export function restoreScenario(seed: number): Scenario {
           [account, front(device).origin] as const,
         );
         const begins = () => (window as unknown as { begins: Promise<void> }).begins;
-        await world.within(90_000, "the start of the migration", tab.evaluate(begins, null));
+        await within("the start of the migration", tab.evaluate(begins), "start");
         await sleep(after);
         world.killBrowser(device);
         device.context = await world.browserOf(device);

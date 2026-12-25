@@ -1,10 +1,13 @@
 import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { mkdirSync, openSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 import { build, type Plugin } from "vite";
 import { type Bucket, makeBucket, openBucket } from "./bucket.ts";
+import { patient } from "./limits.ts";
+import type { Chance } from "./proxy.ts";
 
 const run = promisify(execFile);
 
@@ -70,18 +73,8 @@ export class Service {
   }
 }
 
-export async function patient<T>(work: () => Promise<T>): Promise<T> {
-  for (let tries = 0; ; tries += 1) {
-    try {
-      return await work();
-    } catch (failure) {
-      if (tries === 300) {
-        throw failure;
-      }
-      await sleep(100);
-    }
-  }
-}
+export const removeFolder = (folder: string) =>
+  rm(folder, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 
 // Trials run beside each other and the server restarts, so its port must not be one that Linux gives to someone else.
 export function addressOf(index: number, port = 8080): string {
@@ -121,34 +114,35 @@ export interface Server {
   readonly origin: string;
   readonly bucket: string;
   readonly files: Bucket;
+  readonly services: Readonly<Record<"postgres" | "rustfs" | "xotero", Service>>;
   sql(text: string, database?: string): Promise<string>;
-  addUser(name: string, password: string): Promise<void>;
+  xotero(...args: string[]): Promise<unknown>;
+  addUser(name: string): Promise<void>;
   close(): Promise<void>;
 }
+
+export const password = "correct horse battery";
+const keys = { access: "trialaccess", secret: "trialsecret" };
 
 export async function openServer(place: {
   readonly home: string;
   readonly logs: string;
-  readonly uiOrigins: string;
+  readonly index?: number;
   readonly environment?: Record<string, string>;
+  readonly chance?: Chance;
+  readonly note?: (what: string) => void;
 }): Promise<Server> {
-  const { home, logs, uiOrigins, environment = {} } = place;
-  const address = addressOf(0);
+  const { home, logs, index = 0, environment = {}, chance = () => 1, note = () => {} } = place;
+  const address = addressOf(index);
   const origin = `http://${address}`;
-  const storage = addressOf(0, 9000);
-  const bucket = await openBucket(
-    `http://${storage}`,
-    () => 1,
-    () => {},
-  );
-  const keys = { access: "trialaccess", secret: "trialsecret" };
+  const storage = addressOf(index, 9000);
+  const bucket = await openBucket(`http://${storage}`, chance, note);
   const env = {
     PATH: process.env["PATH"],
     HOME: home,
     NO_COLOR: "1",
     XOTERO_BIND: address,
     XOTERO_PUBLIC_URL: origin,
-    XOTERO_UI_ORIGINS: uiOrigins,
     XOTERO_DATABASE_URL: `postgres:///xotero?host=${home}&user=postgres`,
     XOTERO_S3_ENDPOINT: bucket.origin,
     XOTERO_S3_REGION: "us-east-1",
@@ -172,15 +166,8 @@ export async function openServer(place: {
   };
   const sql = async (text: string, database = "xotero") => {
     const args = ["--host", home, "--username=postgres", "--dbname", database, "--no-psqlrc"];
-    const { stdout } = await run("psql", [
-      ...args,
-      "--set=ON_ERROR_STOP=1",
-      "-A",
-      "-t",
-      "-c",
-      text,
-    ]);
-    return stdout.trim();
+    const psql = [...args, "--set=ON_ERROR_STOP=1", "-A", "-t", "-c", text];
+    return (await run("psql", psql, { maxBuffer: 2 ** 30 })).stdout.trim();
   };
   const postgres = new Service(
     start("postgres", "postgres", [
@@ -206,7 +193,7 @@ export async function openServer(place: {
     await xotero(...args, "--password-file", file);
   };
 
-  mkdirSync(objects);
+  mkdirSync(objects, { recursive: true });
   const text = ["--encoding=UTF8", "--locale=C"];
   const data = ["--pgdata", join(home, "data")];
   await run("initdb", [...data, ...text, "--username=postgres", "--auth=trust"]);
@@ -221,8 +208,10 @@ export async function openServer(place: {
     origin,
     bucket: bucket.origin,
     files: bucket,
+    services: { postgres, rustfs, xotero: server },
     sql,
-    addUser: async (name, password) => {
+    xotero,
+    addUser: async (name) => {
       await sql(`
         with someone as (insert into users(username, display_name) values('${name}', '${name}') returning id),
           home as (insert into library(kind) values('personal') returning id)

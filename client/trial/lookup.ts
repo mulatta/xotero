@@ -1,33 +1,31 @@
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { rm } from "node:fs/promises";
+import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { call } from "../src/api/call.ts";
 import type { RecordId } from "../src/api/generated.ts";
+import type { Tab, Upload } from "./browser.ts";
 import {
   choose,
   create,
-  type Device,
+  type ScreenDevice as Device,
+  groupIn,
+  isOpen,
   lineOf,
   linesOf,
   newId,
-  options,
   paneOf,
-  password,
-  patience,
   press,
+  programIn,
   type Sent,
-  Stage,
   select,
-  synced,
-  type Tab,
-  type Trial,
-  type Upload,
-  until,
+  ScreenTrial as Trial,
   write,
 } from "./devices.ts";
+import { limits, until } from "./limits.ts";
+import { removeFolder } from "./place.ts";
+import { isAsked, options, report, Stage, synced } from "./stage.ts";
 import { fakeLookups, openFiles, type Reply } from "./translator.ts";
 
 declare global {
@@ -119,6 +117,7 @@ const environment = {
   XOTERO_TRANSLATION_FILES_SOCKET: files,
 };
 let stage: Stage;
+const measured: string[] = [];
 
 const byIdentifier = "By DOI, ISBN, PMID or arXiv id";
 const byFile = "From a RIS or BibTeX file";
@@ -158,7 +157,15 @@ async function shows(tab: Tab, ...titles: string[]): Promise<void> {
   });
 }
 
-const total = (tab: Tab, words: string) => tab.locator(".status").getByText(words).waitFor();
+async function total(tab: Tab, words: string): Promise<void> {
+  let found = "";
+  await until(`the status ${words}`, async () => {
+    found = (await tab.locator(".status").allInnerTexts()).join();
+    return found.includes(words);
+  }).catch((failure) => {
+    throw new Error(`${failure.message}, but ${found}`, { cause: failure });
+  });
+}
 
 const text = (name: string, content: string | Buffer): Upload => ({
   name,
@@ -220,11 +227,14 @@ async function identifiers(at: Trial): Promise<void> {
   await press(tab, "Look up");
   await says(tab, "2 items found. Nothing is added yet.");
   await buttonOf(tab, "Try again").waitFor();
-  const seen = await foundIn(tab).locator("li").allInnerTexts();
   const refused =
     "The service does not take this as a DOI, ISBN, PMID or arXiv id. If it is one, add the item by hand.";
-  at.equal(
-    seen.map((line) => line.split("\n").filter((part) => part.trim() !== "")),
+  const seen = async () =>
+    (await foundIn(tab).locator("li").allInnerTexts()).map((line) =>
+      line.split("\n").filter((part) => part.trim() !== ""),
+    );
+  await at.becomesEqual(
+    seen,
     [
       [
         "10.5555/rivers",
@@ -266,7 +276,11 @@ async function identifiers(at: Trial): Promise<void> {
   await tab.getByText("2 items added").waitFor();
   await shows(tab, "A book of numbers", "Rivers of the north");
   await open(tab, byIdentifier);
-  at.equal(await fieldOf(tab).inputValue(), without, "the lines without an added item stay");
+  await at.becomesEqual(
+    () => fieldOf(tab).inputValue(),
+    without,
+    "the lines without an added item stay",
+  );
   await press(tab, "Cancel");
   await synced(tab);
 
@@ -281,13 +295,13 @@ async function identifiers(at: Trial): Promise<void> {
   await other.getByRole("treeitem", { name: "Water", exact: true }).click();
   await shows(other, "A book of numbers", "Rivers of the north");
   for (const device of [tab, other]) {
-    at.equal(
-      await valuesOf(device, "Rivers of the north", "Type", "DOI", "Date", "Publication"),
+    await at.becomesEqual<unknown>(
+      () => valuesOf(device, "Rivers of the north", "Type", "DOI", "Date", "Publication"),
       ["article", "10.5555/rivers", "2020", "Journal of Examples"],
       "the fields of a found item",
     );
-    at.equal(
-      [
+    await at.becomesEqual<unknown>(
+      async () => [
         await paneOf(device).getByLabel("Family name of creator 1").inputValue(),
         await paneOf(device).getByLabel("Name of creator 2").inputValue(),
         (await paneOf(device).locator(".chips bdi").allInnerTexts()).sort(),
@@ -298,8 +312,8 @@ async function identifiers(at: Trial): Promise<void> {
     await paneOf(device).locator(".child").first().click();
     await paneOf(device).getByText("A found note").waitFor();
   }
-  at.equal(
-    await valuesOf(other, "A book of numbers", "ISBN", "Publisher"),
+  await at.becomesEqual<unknown>(
+    () => valuesOf(other, "A book of numbers", "ISBN", "Publisher"),
     ["9780306406157", "Written offline"],
     "a found item is edited without a connection",
   );
@@ -352,8 +366,8 @@ async function aFile(at: Trial): Promise<void> {
 
   await dropFiles(tab, bibtex, "deltas.bib");
   await says(tab, "1 item found. Nothing is added yet.");
-  at.equal(
-    (await foundIn(tab).locator("li").first().innerText()).split("\n"),
+  await at.becomesEqual(
+    async () => (await foundIn(tab).locator("li").first().innerText()).split("\n"),
     ["Deltas", "Book · Kim, Ada and 1 more · 1999", "Tags: water, sand"],
     "a file that was dropped takes the place of the first",
   );
@@ -373,8 +387,8 @@ async function aFile(at: Trial): Promise<void> {
   await synced(other);
   await total(other, "131 entries");
   await other.getByRole("button", { name: "imported, 130 items" }).waitFor();
-  at.equal(
-    await valuesOf(other, "Deltas", "Type", "Date", "Publisher"),
+  await at.becomesEqual<unknown>(
+    () => valuesOf(other, "Deltas", "Type", "Date", "Publisher"),
     ["book", "1999", "Example Press"],
     "the fields of a BibTeX entry",
   );
@@ -393,7 +407,7 @@ const askToExport = async (tab: Tab) => {
 const radio = (tab: Tab, name: string) => dialogOf(tab).getByLabel(name, { exact: true });
 
 async function anExport(at: Trial): Promise<void> {
-  const { send } = await stage.program(at.user);
+  const { send } = await programIn(stage, at.user);
   const [first, second, third, shelf] = Array.from({ length: 4 }, () => newId<RecordId>()) as [
     RecordId,
     RecordId,
@@ -466,7 +480,7 @@ async function anExport(at: Trial): Promise<void> {
 }
 
 async function largeExport(at: Trial): Promise<void> {
-  const { send } = await stage.program(at.user);
+  const { send } = await programIn(stage, at.user);
   const count = 620;
   await send(
     ...Array.from(
@@ -562,8 +576,8 @@ async function wrongIdentifier(at: Trial): Promise<void> {
   await keeps("after the dialog was closed");
   await buttonOf(tab, "Look up").click();
   await says(tab, "2 items found.");
-  at.equal(await alertOf(tab).count(), 0, "no trouble is left");
-  at.equal(await objects(tab), true, "the tab objects while the dialog holds work");
+  await at.becomesEqual(() => alertOf(tab).count(), 0, "no trouble is left");
+  await at.becomesEqual(() => objects(tab), true, "the tab objects while the dialog holds work");
   await device.connect(tab, false);
   await buttonOf(tab, "Add 2 items").click();
   await dialogOf(tab).waitFor({ state: "hidden" });
@@ -571,7 +585,11 @@ async function wrongIdentifier(at: Trial): Promise<void> {
   await device.connect(tab, true);
 
   await open(tab, byIdentifier);
-  at.equal(await fieldOf(tab).inputValue(), "", "the field is empty once each line is added");
+  await at.becomesEqual(
+    () => fieldOf(tab).inputValue(),
+    "",
+    "the field is empty once each line is added",
+  );
   await fieldOf(tab).fill("10.5555/three\ndoi:10.5555/four\n10.5555/five");
   const hold = way.hold(/^POST .*\/lookup$/);
   await buttonOf(tab, "Look up").click();
@@ -583,8 +601,8 @@ async function wrongIdentifier(at: Trial): Promise<void> {
   await buttonOf(tab, "Add 1 item").click();
   await dialogOf(tab).waitFor({ state: "hidden" });
   await open(tab, byIdentifier);
-  at.equal(
-    await fieldOf(tab).inputValue(),
+  await at.becomesEqual(
+    () => fieldOf(tab).inputValue(),
     "doi:10.5555/four\n10.5555/five",
     "the lines that were not looked up stay",
   );
@@ -610,7 +628,7 @@ async function whileItAdds(at: Trial): Promise<void> {
   const title = paneOf(tab).getByLabel("Title", { exact: true });
   await title.focus();
   at.equal(await isAdded.count(), 0, "the file is still being added");
-  await isAdded.waitFor({ timeout: 4 * patience });
+  await isAdded.waitFor({ timeout: limits.file });
   await sleep(500);
   at.equal(
     [await title.inputValue(), await focusIsAt(tab, "Title")],
@@ -626,9 +644,13 @@ async function whileItAdds(at: Trial): Promise<void> {
   await buttonOf(tab, "Add 1 item").click();
   await says(tab, "Adding the items");
   await fieldOf(tab).fill("10.5555/one\n10.5555/two");
-  await dialogOf(tab).waitFor({ state: "hidden", timeout: 4 * patience });
+  await dialogOf(tab).waitFor({ state: "hidden", timeout: limits.file });
   await open(tab, byIdentifier);
-  at.equal(await fieldOf(tab).inputValue(), "10.5555/two", "a line typed during an add stays");
+  await at.becomesEqual(
+    () => fieldOf(tab).inputValue(),
+    "10.5555/two",
+    "a line typed during an add stays",
+  );
   await press(tab, "Cancel");
 }
 
@@ -642,14 +664,14 @@ async function fullDisk(at: Trial): Promise<void> {
   await says(tab, "3,000 items found.");
   const session = await tab.context().newCDPSession(tab);
   const usage = await tab.evaluate(async () => (await navigator.storage.estimate()).usage ?? 0);
-  const { origin } = device;
+  const { origin } = device.site;
   const quota = "Storage.overrideQuotaForOrigin";
   await session.send(quota, { origin, quotaSize: usage + 1_500_000 });
   await buttonOf(tab, "Add 3,000 items").click();
   await says(tab, /^[\d,]+ items added, and the others not\. The disk is full/);
   await session.send(quota, { origin });
   await dialogOf(tab).getByRole("button", { name: /^Add / }).click();
-  await dialogOf(tab).waitFor({ state: "hidden", timeout: 4 * patience });
+  await dialogOf(tab).waitFor({ state: "hidden", timeout: limits.file });
   await synced(tab);
   await total(tab, "3,000 entries");
 }
@@ -700,9 +722,9 @@ async function wrongFile(at: Trial): Promise<void> {
   await says(tab, "refs.ris");
   await buttonOf(tab, "Try again").click();
   await says(tab, "3 items found.");
-  at.equal(await objects(tab), true, "the tab objects while the dialog holds a file");
+  await at.becomesEqual(() => objects(tab), true, "the tab objects while the dialog holds a file");
   await press(tab, "Cancel");
-  at.equal(await objects(tab), false, "the tab closes when no dialog holds work");
+  await at.becomesEqual(() => objects(tab), false, "the tab closes when no dialog holds work");
   at.equal(await linesOf(tab).count(), 0, "nothing is stored without the click");
 }
 
@@ -761,10 +783,9 @@ async function busyAndSlow(at: Trial): Promise<void> {
   const asked = lookupsOf(device);
   await sleep(3_000);
   at.equal(lookupsOf(device), asked, "a busy service is not asked again by itself");
-  const waits = await tab.evaluate(() => window.waits ?? []);
-  at.equal(
-    [waits.includes("true"), waits.at(-1)],
-    [true, "false"],
+  await at.becomes(
+    () => tab.evaluate(() => window.waits ?? []),
+    (waits) => waits.includes("true") && waits.at(-1) === "false",
     "the button waits as long as the server says",
   );
   at.equal(await fieldOf(tab).inputValue(), "10.5555/after", "the identifier stays: busy");
@@ -808,9 +829,9 @@ async function endedSession(at: Trial): Promise<void> {
 
 async function toRead(at: Trial): Promise<void> {
   const owner = `${at.user}owner`;
-  await stage.server.addUser(owner, password);
-  await stage.group(owner, at.user, { libraryEditing: "members", fileEditing: "members" });
-  const { send } = await stage.program(owner, "group");
+  await stage.server.addUser(owner);
+  await groupIn(stage, owner, at.user, { libraryEditing: "members", fileEditing: "members" });
+  const { send } = await programIn(stage, owner, "group");
   const values = { type: "book" as const, title: "A shared book" };
   await send({ type: "item.create", item: newId<RecordId>(), values });
   const device = at.device(0);
@@ -831,7 +852,7 @@ async function toRead(at: Trial): Promise<void> {
   await press(tab, "Cancel");
   await shows(tab, "A shared book");
   const add = tab.getByRole("button", { name: "New item or file" });
-  at.equal(await add.count(), 0, "a library to read has no way to add");
+  await at.becomesEqual(() => add.count(), 0, "a library to read has no way to add");
   await askToExport(tab);
   at.equal(titlesIn((await saved(tab)).text), ["A shared book"], "a reader may export");
 }
@@ -870,12 +891,16 @@ async function hostileAnswers(at: Trial): Promise<void> {
   await dialogOf(tab).waitFor({ state: "hidden" });
   await synced(tab);
   let stored = "";
-  await until("the note on the server", async () => {
-    stored = await stage.server.sql(
-      "select value from cells where field = 'text' and value like '%Kept words%'",
-    );
-    return stored !== "";
-  });
+  await until(
+    "the note on the server",
+    async () => {
+      stored = await stage.server.sql(
+        "select value from cells where field = 'text' and value like '%Kept words%'",
+      );
+      return stored !== "";
+    },
+    "sync",
+  );
   at.equal(stored, '"<p>Kept words</p>a link"', "the note is stored without its hostile parts");
   const other = await two.open(at.user);
   await synced(other);
@@ -904,15 +929,13 @@ async function largeFile(at: Trial): Promise<void> {
   const shown = count.toLocaleString("en");
   const began = Date.now();
   await chooseFile(tab, text("large.ris", content));
-  await dialogOf(tab)
-    .getByText(`${shown} items found.`)
-    .waitFor({ timeout: 2 * patience });
+  await dialogOf(tab).getByText(`${shown} items found.`).waitFor({ timeout: limits.file });
   const read = Date.now();
   await buttonOf(tab, `Add ${shown} items`).click();
-  await dialogOf(tab).waitFor({ state: "hidden", timeout: 10 * patience });
+  await dialogOf(tab).waitFor({ state: "hidden", timeout: limits.file });
   const added = Date.now();
   await total(tab, `${shown} entries`);
-  await tab.getByText("Nothing waits for the server").waitFor({ timeout: 20 * patience });
+  await tab.getByText("Nothing waits for the server").waitFor({ timeout: limits.file });
   const user = `select id from users where username = '${at.user}'`;
   const inServer = await stage.server.sql(
     `select count(*) from cells c join personal_libraries p on p.library_id = c.library_id
@@ -920,7 +943,7 @@ async function largeFile(at: Trial): Promise<void> {
   );
   at.equal(Number(inServer), count, "each item of the largest file reaches the server");
   const seconds = (from: number, to: number) => ((to - from) / 1000).toFixed(1);
-  console.log(
+  measured.push(
     `${shown} items: preview ${seconds(began, read)} s, stored ${seconds(read, added)} s, sent ${seconds(added, Date.now())} s`,
   );
 }
@@ -982,8 +1005,8 @@ async function byKeyboard(at: Trial): Promise<void> {
   await keyboard.type("10.5555/one");
   await keyboard.press("Shift+Enter");
   await keyboard.type("10.5555/two");
-  at.equal(
-    await fieldOf(tab).inputValue(),
+  await at.becomesEqual(
+    () => fieldOf(tab).inputValue(),
     "10.5555/one\n10.5555/two",
     "Shift+Enter is a new line",
   );
@@ -1072,7 +1095,7 @@ const plays: readonly {
       "hostile answers": hostileAnswers,
       "the largest file": largeFile,
       "by keyboard alone": byKeyboard,
-      pictures,
+      ...(given.pictures === undefined ? {} : { pictures }),
     },
   },
   { environment: {}, scenarios: { "no translation service": withoutService } },
@@ -1085,29 +1108,19 @@ const plays: readonly {
     scenarios: { "a busy and a slow service": busyAndSlow },
   },
 ];
-const said: string[] = [browser];
-const faults: unknown[] = [];
+const stages: Stage[] = [];
 for (const [n, { environment, scenarios }] of plays.entries()) {
   const names = Object.keys(scenarios);
-  const waiting = names.filter(
-    (name) =>
-      given.only.split(",").some((part) => name.includes(part)) &&
-      (name !== "pictures" || given.pictures !== undefined),
-  );
-  if (waiting.length > 0) {
+  if (names.some((name) => isAsked(given, name))) {
     const out = join(logs, String(n));
-    stage = await Stage.open("lookup", { ...given, out }, { names, devices: 2, environment });
-    said.push(...(await stage.run(waiting, scenarios)));
-    faults.push(...stage.faults);
+    stage = await Stage.open(
+      { ...given, out },
+      { name: "lookup", names, sites: 2, isOpen, environment },
+    );
+    stages.push(stage);
+    await stage.run(scenarios, (name) => new Trial(stage, name));
   }
 }
 lookups.close();
-await rm(folder, { recursive: true, force: true });
-if (given.out !== undefined) {
-  writeFileSync(join(logs, "result.txt"), said.join("\n"));
-}
-console.log(said.join("\n"));
-if (faults.length > 0) {
-  console.log(JSON.stringify(faults, null, 1).slice(0, 20_000));
-}
-process.exit(faults.length === 0 ? 0 : 1);
+await removeFolder(folder);
+report(given, stages, measured);

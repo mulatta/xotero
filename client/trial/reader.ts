@@ -1,10 +1,7 @@
-import { execFile } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { parseArgs, promisify } from "node:util";
+import { parseArgs } from "node:util";
 import type { Plugin } from "vite";
 import type { RecordId } from "../src/api/generated.ts";
 import type { AnnotationRow } from "../src/core/read.ts";
@@ -12,108 +9,19 @@ import type { Shape, Turn } from "../src/host/book.ts";
 import { matrixOf, toScreen } from "../src/reader/layout.ts";
 import type { MarkType } from "../src/reader/position.ts";
 import { kinds, marks as areas, type PaperKind, target, hebrew, japanese } from "../test/papers.ts";
-import { addressOf, childrenOf, killTree, openServer } from "./place.ts";
+import { askPage, type Tab } from "./browser.ts";
+import { bounds, limits, until, within } from "./limits.ts";
+import { childrenOf } from "./place.ts";
 import type { ReaderTrial } from "./reader-screen.tsx";
-import { buildClient, Site, Way } from "./site.ts";
-
-interface Locator {
-  click(options?: { force?: boolean }): Promise<void>;
-  check(): Promise<void>;
-  fill(value: string): Promise<void>;
-  press(key: string): Promise<void>;
-  waitFor(options?: { state?: "visible" | "hidden"; timeout?: number }): Promise<void>;
-  count(): Promise<number>;
-  innerText(): Promise<string>;
-  inputValue(): Promise<string>;
-  isDisabled(): Promise<boolean>;
-  getAttribute(name: string): Promise<string | null>;
-  selectOption(value: string): Promise<unknown>;
-  first(): Locator;
-  nth(n: number): Locator;
-  getByRole(role: string, options?: { name?: string | RegExp; exact?: boolean }): Locator;
-  getByText(text: string | RegExp): Locator;
-}
-interface Mouse {
-  move(x: number, y: number, options?: { steps: number }): Promise<void>;
-  down(): Promise<void>;
-  up(): Promise<void>;
-  click(x: number, y: number, options?: { clickCount?: number }): Promise<void>;
-}
-interface Session {
-  send(what: string, given?: object): Promise<unknown>;
-}
-interface Tab extends Omit<Locator, "click" | "fill" | "press" | "first" | "count"> {
-  goto(url: string): Promise<unknown>;
-  reload(): Promise<unknown>;
-  evaluate<R, A = undefined>(work: (given: A) => R, given?: A): Promise<Awaited<R>>;
-  waitForURL(url: RegExp | string): Promise<void>;
-  getByLabel(text: string | RegExp, options?: { exact: boolean }): Locator;
-  locator(css: string): Locator;
-  url(): string;
-  screenshot(options: { path: string }): Promise<unknown>;
-  setViewportSize(size: { width: number; height: number }): Promise<void>;
-  emulateMedia(options: { colorScheme: "light" | "dark" }): Promise<void>;
-  on(event: "pageerror", heard: (error: Error) => void): void;
-  on(event: "console", heard: (said: { type(): string; text(): string }) => void): void;
-  on(
-    event: "dialog",
-    heard: (dialog: {
-      message(): string;
-      accept(): Promise<void>;
-      dismiss(): Promise<void>;
-    }) => void,
-  ): void;
-  on(event: "popup", heard: (tab: Tab) => void): void;
-  readonly keyboard: {
-    press(key: string): Promise<void>;
-    type(text: string): Promise<void>;
-    down(key: string): Promise<void>;
-    up(key: string): Promise<void>;
-  };
-  readonly mouse: Mouse;
-  readonly touchscreen: { tap(x: number, y: number): Promise<void> };
-  context(): Context;
-  close(): Promise<void>;
-}
-interface Context {
-  newPage(): Promise<Tab>;
-  newCDPSession(tab: Tab): Promise<Session>;
-  addInitScript(script: () => void): Promise<void>;
-  setOffline(isOffline: boolean): Promise<void>;
-  on(event: "request", heard: (request: { url(): string }) => void): void;
-  close(): Promise<void>;
-}
-interface Launcher {
-  launchPersistentContext(profile: string, options: object): Promise<Context>;
-}
+import { buildClient } from "./site.ts";
+import { Device, options, report, Stage, Trial } from "./stage.ts";
 
 const { values: given } = parseArgs({
-  options: {
-    browser: { type: "string", default: "chromium" },
-    only: { type: "string", default: "" },
-    numbers: { type: "string", default: "0" },
-    pictures: { type: "string" },
-    out: { type: "string" },
-  },
+  options: { ...options, numbers: { type: "string", default: "0" } },
 });
-const browser = given.browser === "firefox" ? "firefox" : "chromium";
-const driver = process.env["PLAYWRIGHT_DRIVER"];
-if (driver === undefined) {
-  throw new Error("PLAYWRIGHT_DRIVER is not set");
-}
-const { default: playwright }: { default: Record<typeof browser, Launcher> } = await import(
-  join(driver, "index.mjs")
-);
-
-const work = mkdtempSync(join(tmpdir(), "reader-"));
-const out = given.out ?? join(work, "out");
-mkdirSync(out, { recursive: true });
-const patience = 60_000;
-const password = "correct horse battery";
 const runs = Number(given.numbers);
 const marksOfMany = 2_000;
 
-const faults: { scenario: string; about: string; detail?: unknown }[] = [];
 const numbers: Record<string, unknown> = {};
 
 const withReader = (): Plugin[] => [
@@ -139,53 +47,39 @@ const names = [
   "another version",
   "a hostile file",
   "hostile annotations",
+  "a picture with much behind it",
   "a file without an end",
   "numbers",
 ] as const;
 type Name = (typeof names)[number];
 
-const site = (n: number) => addressOf(30 + n, 8443);
-const [key, cert] = [join(work, "key.pem"), join(work, "cert.pem")];
-const hosts = names.map((_, n) => `IP:${site(n).split(":")[0]}`).join(",");
-await promisify(execFile)("openssl", [
-  ...["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes"],
-  ...["-subj", "/CN=trial", "-addext", `subjectAltName=${hosts}`, "-days", "2"],
-  ...["-keyout", key, "-out", cert],
-]);
-const tls = { key: readFileSync(key), cert: readFileSync(cert) };
-const folder = join(work, "client");
-await buildClient(folder, withReader);
-const home = join(work, "server");
-mkdirSync(home);
-const server = await openServer({
-  home,
-  logs: out,
-  uiOrigins: names.map((_, n) => `https://${site(n)}`).join(","),
+async function isLoaded(tab: Tab): Promise<void> {
+  await tab.getByText("The library is loaded").first().waitFor({ timeout: limits.sync });
+  await until("a stored client", () =>
+    tab.evaluate(async () => {
+      const found = await navigator.serviceWorker.getRegistration();
+      return found?.active?.state === "activated";
+    }),
+  );
+}
+const stage = await Stage.open(given, {
+  name: "reader",
+  names,
+  build: (folder) => buildClient(folder, withReader),
+  isOpen: isLoaded,
+  viewport: { width: 1440, height: 900 },
 });
+const { server } = stage;
+const browser = stage.browser.name;
 
 type Box = readonly [x: number, y: number, X: number, Y: number];
 type Ink = "red" | "blue" | "cyan" | "magenta" | "green";
 
-const isExpected =
-  /Failed to load resource|favicon\.ico|Cross-Origin Request Blocked: .*CORS request did not succeed|WebSocket|ERR_CONNECTION|NetworkError|service worker|ServiceWorker/i;
-
-class Device {
-  readonly #at: Scenario;
-  readonly #profile: string;
-  readonly #options: object;
-  readonly way: Way;
-  #context: Context | null = null;
+class Reader extends Device {
   #tab: Tab | null = null;
-  popups: Tab[] = [];
-  dialogs: string[] = [];
+  readonly popups: Tab[] = [];
+  readonly dialogs: string[] = [];
   agrees = true;
-
-  constructor(at: Scenario, n: number, options: object) {
-    this.#at = at;
-    this.#profile = join(work, `profile-${at.n}-${n}`);
-    this.#options = options;
-    this.way = at.way;
-  }
 
   get tab(): Tab {
     if (this.#tab === null) {
@@ -194,91 +88,43 @@ class Device {
     return this.#tab;
   }
 
-  async launch(): Promise<void> {
-    this.#context = await playwright[browser].launchPersistentContext(this.#profile, {
-      headless: true,
-      ignoreHTTPSErrors: true,
-      viewport: { width: 1440, height: 900 },
-      args:
-        browser === "chromium"
-          ? ["--no-sandbox", "--ignore-certificate-errors", "--enable-precise-memory-info"]
-          : [],
-      ...this.#options,
-    });
-    // Chromium calls itself offline in the sandbox of Nix, which has the loopback only.
-    await this.#context.addInitScript(() => {
-      Object.defineProperty(navigator, "onLine", { get: () => true });
-    });
-    const tab = await this.#context.newPage();
-    const heard = (text: string) => {
-      this.#at.holds(this.#at.expected.test(text), "a page has no error", text);
-    };
-    tab.on("pageerror", (error) => heard(String(error)));
-    tab.on("console", (said) => said.type() === "error" && heard(said.text()));
+  override async launch(): Promise<void> {
+    await super.launch();
+    const tab = await this.newTab();
     tab.on("popup", (popup) => this.popups.push(popup));
     tab.on("dialog", (dialog) => {
       this.dialogs.push(dialog.message());
       void (this.agrees ? dialog.accept() : dialog.dismiss());
     });
     this.#tab = tab;
-    await tab.goto(this.#at.site.origin);
   }
 
-  async signIn(user: string, remember = true): Promise<void> {
-    const { tab } = this;
-    await tab.getByRole("button", { name: /^Sign in/ }).click();
-    await tab.waitForURL(/\/v1\/auth\/authorize\?/);
-    await tab.getByLabel("Username").fill(user);
-    await tab.getByLabel("Password").fill(password);
-    if (remember) {
-      await tab.getByLabel("Remember this device").check();
-    }
-    await tab.getByRole("button", { name: "Log in" }).click();
-    await this.loaded();
-  }
-
-  async loaded(): Promise<void> {
-    await this.tab.getByText("The library is loaded").first().waitFor({ timeout: patience });
-    await this.#at.until("a stored client", () =>
-      this.tab.evaluate(async () => {
-        const found = await navigator.serviceWorker.getRegistration();
-        return found?.active?.state === "activated";
-      }),
-    );
+  loaded(): Promise<void> {
+    return isLoaded(this.tab);
   }
 
   async start(user: string): Promise<this> {
     await this.launch();
-    await this.signIn(user);
+    await this.signIn(this.tab, user);
     return this;
   }
 
-  async use<K extends keyof ReaderTrial>(
+  use<K extends keyof ReaderTrial>(
     name: K,
     ...args: Parameters<ReaderTrial[K]>
   ): Promise<Awaited<ReturnType<ReaderTrial[K]>>> {
-    const answer = this.tab.evaluate(
-      ([name, given]) => {
-        const all = window.readerOfTrial as unknown as Record<string, (...a: unknown[]) => unknown>;
-        return all[name]?.(...given);
-      },
-      [name, args] as [string, unknown[]],
-    );
-    return (await this.#at.within(name, answer)) as never;
+    const limit = name === "add" || name === "give" ? "file" : "page";
+    return askPage(this.tab, "readerOfTrial", name, args, limit) as never;
   }
 
   async add(...paper: Parameters<ReaderTrial["add"]>): Promise<RecordId> {
     const attachment = await this.use("add", ...paper);
-    await this.#at.until(
-      `the file ${paper[0]} at the server`,
-      () => this.use("isSent", attachment),
-      4 * patience,
-    );
+    await until(`the file ${paper[0]} at the server`, () => this.use("isSent", attachment), "file");
     return attachment;
   }
 
   async ask(attachment: RecordId): Promise<void> {
-    await this.#at.until("the attachment on the device", async () => {
+    await until("the attachment on the device", async () => {
       const found = await this.use("isHere", attachment).catch(() => undefined);
       return found !== undefined;
     });
@@ -286,7 +132,7 @@ class Device {
   }
 
   async drawn(): Promise<void> {
-    await this.tab.locator(".page[data-drawn]").first().waitFor({ timeout: patience });
+    await this.tab.locator(".page[data-drawn]").first().waitFor();
   }
 
   async open(attachment: RecordId): Promise<void> {
@@ -313,7 +159,7 @@ class Device {
     return () => this.tab.evaluate(() => (window as { copied?: string }).copied ?? null);
   }
 
-  async close(): Promise<void> {
+  async leave(): Promise<void> {
     await this.tab.getByRole("button", { name: "Close the file" }).click();
   }
 
@@ -325,15 +171,16 @@ class Device {
     const { tab } = this;
     await tab.getByLabel("Zoom", { exact: true }).selectOption(zoom);
     for (let tries = 0; (await this.turn()) !== turn && tries < 8; tries += 1) {
+      const before = await this.turn();
       await tab.getByRole("button", { name: "Turn the pages" }).click();
-      await sleep(30);
+      await until("another turn of the pages", async () => (await this.turn()) !== before);
     }
     const number = tab.getByLabel("Page number");
     await number.fill(label);
     await number.press("Enter");
     const wanted =
       zoom === "width" || zoom === "page" ? null : `${Number(zoom).toFixed(4)}/${turn}`;
-    await this.#at.until(`page ${label} at ${zoom}, turned by ${turn}`, () =>
+    await until(`page ${label} at ${zoom}, turned by ${turn}`, () =>
       this.tab.evaluate(
         ([page, wanted]) => {
           const found = document.querySelector<HTMLElement>(`.page[data-page="${page}"]`);
@@ -449,12 +296,18 @@ class Device {
     );
   }
 
+  async found(page: number, find: () => Promise<Box | null>): Promise<Box> {
+    let box: Box | null = null;
+    await until(`what the trial looks for on page ${page}`, async () => {
+      box = await find();
+      return box !== null;
+    });
+    return box as unknown as Box;
+  }
+
   async reveal(page: number, find: () => Promise<Box | null>): Promise<Box> {
     for (let tries = 0; ; tries += 1) {
-      const box = await find();
-      if (box === null) {
-        throw new Error(`page ${page} does not show what the trial looks for`);
-      }
+      const box = await this.found(page, find);
       const isThere = await this.tab.evaluate(([x, y, X, Y]) => {
         const pages = document.querySelector<HTMLElement>(".pages");
         const edge = pages?.getBoundingClientRect();
@@ -493,49 +346,12 @@ class Device {
       .click();
   }
 
-  async picture(name: string): Promise<void> {
-    if (given.pictures === undefined) {
-      return;
-    }
-    mkdirSync(given.pictures, { recursive: true });
-    for (const colorScheme of ["light", "dark"] as const) {
-      await this.tab.emulateMedia({ colorScheme });
-      for (const width of [1440, 1024]) {
-        await this.tab.setViewportSize({ width, height: width === 1440 ? 900 : 768 });
-        await sleep(700);
-        const file = `${name}-${colorScheme}-${width}-${browser}.png`;
-        await this.tab.screenshot({ path: join(given.pictures, file) });
-      }
-    }
-    await this.tab.emulateMedia({ colorScheme: "light" });
-    await this.tab.setViewportSize({ width: 1440, height: 900 });
-    await sleep(300);
+  picture(name: string): Promise<void> {
+    return this.trial.picture(this.tab, name);
   }
 
-  async setOffline(isOffline: boolean): Promise<void> {
-    await this.#context?.setOffline(isOffline);
-  }
-
-  async stop(): Promise<void> {
-    await this.#context?.close();
-    this.#context = null;
-    this.#tab = null;
-  }
-
-  kill(): void {
-    const own = this.processes();
-    if (own.length !== 1) {
-      throw new Error(`the device has ${own.length} browsers`);
-    }
-    this.#context = null;
-    this.#tab = null;
-    own.forEach(killTree);
-  }
-
-  processes(): number[] {
-    return childrenOf(process.pid).filter((pid) =>
-      readFileSync(`/proc/${pid}/cmdline`, "utf8").includes(this.#profile),
-    );
+  setOffline(isOffline: boolean): Promise<void> {
+    return this.context.setOffline(isOffline);
   }
 
   memory(): number {
@@ -546,82 +362,6 @@ class Device {
       return Number(/^Pss:\s+(\d+)/m.exec(said)?.[1] ?? 0);
     });
     return Math.round(own.reduce((sum, n) => sum + n, 0) / 1024);
-  }
-}
-
-class Scenario {
-  readonly name: Name;
-  readonly n: number;
-  readonly user: string;
-  readonly site: Site;
-  readonly way: Way;
-  readonly #devices: Device[] = [];
-  expected = isExpected;
-
-  constructor(name: Name) {
-    this.n = names.indexOf(name);
-    this.name = name;
-    this.user = `user${this.n}`;
-    this.way = new Way(addressOf(130 + this.n), server.origin);
-    const addresses = { api: this.way.origin, bucket: server.bucket };
-    this.site = new Site(site(this.n), folder, addresses, tls);
-  }
-
-  holds(isRight: boolean, about: string, detail?: unknown): void {
-    if (!isRight) {
-      faults.push({ scenario: this.name, about, detail });
-    }
-  }
-
-  expects(more: RegExp): void {
-    this.expected = new RegExp(`${this.expected.source}|${more.source}`, "i");
-  }
-
-  async until(what: string, holds: () => boolean | Promise<boolean>, ms = patience): Promise<void> {
-    const ends = Date.now() + ms;
-    while (!(await holds())) {
-      if (Date.now() > ends) {
-        throw new Error(`${what} did not happen in ${ms / 1000} seconds`);
-      }
-      await sleep(40);
-    }
-  }
-
-  within<T>(what: string, answer: Promise<T>, ms = patience): Promise<T> {
-    const late = sleep(ms, null, { ref: false }).then(() => {
-      throw new Error(`${what} got no answer in ${ms / 1000} seconds`);
-    });
-    return Promise.race([answer, late]);
-  }
-
-  device(options: object = {}): Device {
-    const device = new Device(this, this.#devices.length, options);
-    this.#devices.push(device);
-    return device;
-  }
-
-  async online(): Promise<void> {
-    await Promise.all([this.site.start(), this.way.start()]);
-  }
-
-  offline(): void {
-    this.site.stop();
-    this.way.stop();
-  }
-
-  async lookBack(): Promise<void> {
-    for (const [n, device] of this.#devices.entries()) {
-      try {
-        await device.tab.screenshot({ path: join(out, `${this.name}-${n}.png`) });
-      } catch {}
-    }
-  }
-
-  async finish(): Promise<void> {
-    for (const device of this.#devices) {
-      await device.stop().catch(() => {});
-    }
-    this.offline();
   }
 }
 
@@ -675,7 +415,7 @@ const toolNames: Record<MarkType, string> = {
 const onText = (type: MarkType) => type === "highlight" || type === "underline";
 
 async function make(
-  device: Device,
+  device: Reader,
   attachment: RecordId,
   kind: PaperKind,
   type: MarkType,
@@ -723,14 +463,17 @@ async function make(
     }
   }
   let made: RecordId | undefined;
-  await scenarioOf(device).until(`a stored ${type} on ${kind}`, async () => {
+  await until(`a stored ${type} on ${kind}`, async () => {
     made = (await device.annotations(attachment)).find(({ record }) => !before.has(record))?.record;
     return made !== undefined;
   });
   const button = device.tab
     .getByRole("toolbar", { name: "Tools" })
     .getByRole("button", { name: toolNames[type], exact: true });
-  if ((await button.getAttribute("aria-pressed")) === "true") {
+  const isPressed = async () => (await button.getAttribute("aria-pressed")) === "true";
+  if (type === "note" || type === "text") {
+    await until(`the end of the tool ${type}`, async () => !(await isPressed()));
+  } else if (await isPressed()) {
     await button.click();
   }
   if (type === "text" && made !== undefined) {
@@ -741,37 +484,24 @@ async function make(
   return made as RecordId;
 }
 
-const owners = new WeakMap<Device, Scenario>();
-function scenarioOf(device: Device): Scenario {
-  const at = owners.get(device);
-  if (at === undefined) {
-    throw new Error("a device belongs to no scenario");
-  }
-  return at;
-}
-function deviceOf(at: Scenario, options?: object): Device {
-  const device = at.device(options);
-  owners.set(device, at);
-  return device;
-}
-
 interface Worst {
   readonly pt: number;
   readonly at: string;
 }
 
 async function measure(
-  device: Device,
+  device: Reader,
   kind: PaperKind,
   made: ReadonlyMap<MarkType, RecordId>,
   { scale, turn }: { scale: number; turn: Turn },
   note: (about: string, pt: number) => void,
 ): Promise<void> {
-  const at = scenarioOf(device);
+  const at = device.trial;
   const page = kinds.indexOf(kind);
   const point = scale * (96 / 72) * shapes[kind].unit;
   const say = (type: MarkType, about: string, pixels: number) =>
     note(`${type}, ${about}`, pixels / point);
+  let isMoving = true;
   for (const [type, record] of made) {
     const ink = {
       highlight: "red",
@@ -781,10 +511,19 @@ async function measure(
       note: "magenta",
       ink: "green",
     } as const;
-    const [shape, truth] = [await device.shape(record, page), await device.ink(page, ink[type])];
+    const read = async () =>
+      [await device.shape(record, page), await device.ink(page, ink[type])] as const;
+    let seen = await read();
+    const isDrawn = async () => {
+      const before = JSON.stringify(seen);
+      seen = isMoving || seen.includes(null) ? await read() : seen;
+      return !seen.includes(null) && JSON.stringify(seen) === before;
+    };
+    await at.becomes(isDrawn, (is) => is, `a ${type} on ${kind} is drawn`);
+    isMoving = false;
+    const [shape, truth] = seen;
     if (shape === null || truth === null) {
-      at.holds(false, `a ${type} on ${kind} is drawn`, { scale, turn, shape, truth });
-      continue;
+      throw new Error(`at ${scale}, turned by ${turn}: ${JSON.stringify(seen)}`);
     }
     if (type === "note") {
       const [a, b] = [middle(shape), middle(truth)];
@@ -820,8 +559,8 @@ async function measure(
   }
 }
 
-async function eachKind(at: Scenario): Promise<void> {
-  const device = await deviceOf(at).start(at.user);
+async function eachKind(at: Trial): Promise<void> {
+  const device = await new Reader(at).start(at.user);
   const attachment = await device.add("kinds");
   await device.open(attachment);
   const made = new Map<string, Map<MarkType, RecordId>>();
@@ -858,7 +597,7 @@ async function eachKind(at: Scenario): Promise<void> {
     }
   }
   await device.picture("each-kind");
-  await device.stop();
+  await device.closeBrowser();
   await device.launch();
   await device.loaded();
   await device.open(attachment);
@@ -891,7 +630,7 @@ async function eachKind(at: Scenario): Promise<void> {
   const big = made.get("columns/0")?.get("highlight") as RecordId;
   await device.reveal(0, () => device.shape(big, 0));
   const sharp = ".page-picture:not(.page-whole, [hidden])";
-  await at.until("the part in the window at its full size", async () => {
+  await until("the part in the window at its full size", async () => {
     const [shape, truth] = [await device.shape(big, 0), await device.ink(0, "red", sharp)];
     const off =
       shape === null || truth === null
@@ -929,14 +668,14 @@ const agreed = (rows: readonly AnnotationRow[]) =>
       .toSorted((one, other) => String(one[0]).localeCompare(String(other[0]))),
   );
 
-async function highlight(device: Device, attachment: RecordId, kind: PaperKind = "columns") {
+async function highlight(device: Reader, attachment: RecordId, kind: PaperKind = "columns") {
   await device.view(labels[kind], kinds.indexOf(kind), "1", 0);
   return make(device, attachment, kind, "highlight", { scale: 1, turn: 0 });
 }
 
-const rowOf = (device: Device, record: RecordId) => device.tab.locator(`[data-row="${record}"]`);
+const rowOf = (device: Reader, record: RecordId) => device.tab.locator(`[data-row="${record}"]`);
 
-async function comment(device: Device, record: RecordId, text: string): Promise<void> {
+async function comment(device: Reader, record: RecordId, text: string): Promise<void> {
   const area = rowOf(device, record).getByRole("textbox");
   if ((await area.count()) === 0) {
     await rowOf(device, record).getByRole("button").first().click();
@@ -945,8 +684,8 @@ async function comment(device: Device, record: RecordId, text: string): Promise<
   await area.press("Control+Enter");
 }
 
-async function aFinger(at: Scenario): Promise<void> {
-  const device = await deviceOf(at, { hasTouch: true }).start(at.user);
+async function aFinger(at: Trial): Promise<void> {
+  const device = await new Reader(at, { hasTouch: true }).start(at.user);
   const { tab } = device;
   const attachment = await device.add("kinds");
   await device.open(attachment);
@@ -1002,7 +741,7 @@ async function aFinger(at: Scenario): Promise<void> {
     [red[0] + 2, y],
     [red[2] - 2, y],
   ]);
-  await at.until("a highlight by finger", async () => (await reading()).length === 1);
+  await until("a highlight by finger", async () => (await reading()).length === 1);
   at.holds(
     own((await reading())[0] as AnnotationRow, "text") === target,
     "a finger marks the text",
@@ -1015,12 +754,12 @@ async function aFinger(at: Scenario): Promise<void> {
     [red[0] + 60, y + 70],
     [red[0] + 120, y + 40],
   ]);
-  await at.until("a drawing by finger", async () => (await reading()).length === 2);
+  await until("a drawing by finger", async () => (await reading()).length === 2);
   await device.pick("Draw");
 
   await device.pick("Note");
   await tab.touchscreen.tap(red[0], y + 100);
-  await at.until("a note by finger", async () => (await reading()).length === 3);
+  await until("a note by finger", async () => (await reading()).length === 3);
 
   const top = () => tab.evaluate(() => document.querySelector(".pages")?.scrollTop ?? 0);
   if (session !== null) {
@@ -1029,16 +768,20 @@ async function aFinger(at: Scenario): Promise<void> {
       [red[0], y + 60],
       [red[0], y - 140],
     ]);
-    await sleep(400);
-    at.holds((await top()) > before + 100, "a finger scrolls the page", [before, await top()]);
+    await at.becomes(top, (now) => now > before + 100, "a finger scrolls the page");
     at.holds((await reading()).length === 3, "a finger that scrolls marks nothing");
+    await until("a page that stands still", async () => {
+      const place = await top();
+      await sleep(500);
+      return place === (await top());
+    });
   }
   const again = await device.reveal(0, () => device.ink(0, "red"));
   await touch([[again[0] + 12, middle(again)[1]]], 800);
   const bar = tab.getByRole("toolbar", { name: "The selected text" });
-  await bar.waitFor({ timeout: 10_000 });
+  await bar.waitFor();
   await bar.getByRole("button", { name: "Underline" }).click();
-  await at.until("an underlined word", async () => (await reading()).length === 4);
+  await until("an underlined word", async () => (await reading()).length === 4);
   const word = (await reading()).find((row) => own(row, "type") === "underline");
   at.holds(
     word !== undefined && own(word, "text") === "TARGET",
@@ -1047,8 +790,8 @@ async function aFinger(at: Scenario): Promise<void> {
   );
 }
 
-async function theKeyboard(at: Scenario): Promise<void> {
-  const device = await deviceOf(at).start(at.user);
+async function theKeyboard(at: Trial): Promise<void> {
+  const device = await new Reader(at).start(at.user);
   const { tab } = device;
   const attachment = await device.add("kinds");
   await device.open(attachment);
@@ -1062,7 +805,7 @@ async function theKeyboard(at: Scenario): Promise<void> {
   const page = () => device.page();
   const reading = () => device.annotations(attachment);
   const ready = (n: number) =>
-    at.until(`page ${n} with its text`, () =>
+    until(`page ${n} with its text`, () =>
       tab.evaluate(
         (n) => document.querySelector(`.page[data-page="${n}"] p.only-read`) !== null,
         n,
@@ -1071,70 +814,79 @@ async function theKeyboard(at: Scenario): Promise<void> {
 
   await ready(0);
   await press("End");
-  await at.until("the last page", async () => (await page()) === "4");
+  await until("the last page", async () => (await page()) === "4");
   await press("Home");
-  await at.until("the first page", async () => (await page()) === "i");
+  await until("the first page", async () => (await page()) === "i");
   const drawn = () =>
     tab.evaluate(
       () => document.querySelector<HTMLElement>(`.page[data-page="0"]`)?.dataset["drawn"],
     );
-  await at.until("the first page drawn", async () => (await drawn()) !== undefined);
+  await until("the first page drawn", async () => (await drawn()) !== undefined);
   const before = Number((await drawn())?.split("/")[0]);
   await press("+", "r");
-  await at.until("a larger page, turned", async () => {
+  await until("a larger page, turned", async () => {
     const [scale, turn] = (await drawn())?.split("/") ?? [];
     return Number(scale) > before && turn === "90";
   });
   await press("r", "r", "r", "0");
 
   await press("Control+f");
+  await until("the cursor in the search", () =>
+    tab.evaluate(() => document.activeElement?.matches("input[type=search]") === true),
+  );
   await tab.keyboard.type("target words");
-  await tab.getByText(/^1 of 3$/).waitFor({ timeout: 20_000 });
+  await tab.getByText(/^1 of 3$/).waitFor();
   await press("Enter");
-  await tab.getByText(/^2 of 3$/).waitFor({ timeout: 20_000 });
-  await at.until("the page of the second match", async () => (await page()) === "2");
+  await tab.getByText(/^2 of 3$/).waitFor();
+  await until("the page of the second match", async () => (await page()) === "2");
   await press("Shift+Enter");
-  await at.until("the page of the first match", async () => (await page()) === "i");
+  await until("the page of the first match", async () => (await page()) === "i");
   await device.picture("search");
-  await press("Escape", "Control+c");
-  await at.until("a copied match", async () => (await copied()) === target);
+  const copies = (what: string, wanted: string) =>
+    until(what, async () => {
+      await press("Control+c");
+      return (await copied()) === wanted;
+    });
+  await press("Escape");
+  await copies("a copied match", target);
   await press(
     "Shift+ArrowRight",
     "Shift+ArrowRight",
     "Shift+ArrowRight",
     "Shift+ArrowRight",
     "Shift+ArrowRight",
-    "Control+c",
   );
-  await at.until("a longer copy", async () => (await copied()) === `${target} stay`);
+  await copies("a longer copy", `${target} stay`);
   await press("h");
-  await at.until("a highlight by key", async () => (await reading()).length === 1);
+  await until("a highlight by key", async () => (await reading()).length === 1);
   at.holds(
     own((await reading())[0] as AnnotationRow, "text") === `${target} stay`,
     "a key marks the selection",
   );
 
-  await press("Escape", "Home", "c", "ArrowRight", "Control+Shift+ArrowRight", "u");
-  await at.until("an underline by key", async () => (await reading()).length === 2);
+  await press("Escape", "Home", "c", "ArrowRight", "Control+Shift+ArrowRight");
+  await copies("a word by the cursor", "paper");
+  await press("u");
+  await until("an underline by key", async () => (await reading()).length === 2);
   const line = (await reading()).find((row) => own(row, "type") === "underline");
   at.holds(line !== undefined && own(line, "text") === "paper", "the cursor selects a word", line);
   await press("Escape", "c", "n", "Enter");
-  await at.until("a note by key", async () => (await reading()).length === 3);
-  await at.until("the cursor in the text of the note", () =>
+  await until("a note by key", async () => (await reading()).length === 3);
+  await until("the cursor in the text of the note", () =>
     tab.evaluate(() => document.activeElement?.matches(".mark-editor textarea") === true),
   );
   await tab.keyboard.type("Written by hand");
   await press("Escape");
   const note = async () =>
     (await reading()).find((row) => own(row, "type") === "note") as AnnotationRow;
-  await at.until(
+  await until(
     "the text of the note",
     async () => own(await note(), "comment") === "Written by hand",
   );
   const place = own(await note(), "position");
   await press("Escape");
   await tab.locator(".pages").press("ArrowRight");
-  await at.until("a note that moved", async () => own(await note(), "position") !== place);
+  await until("a note that moved", async () => own(await note(), "position") !== place);
   const x = async () => JSON.parse(own(await note(), "position") as string).point[0] as number;
   const from = await x();
   for (let times = 0; times < 5; times += 1) {
@@ -1144,25 +896,25 @@ async function theKeyboard(at: Scenario): Promise<void> {
     await tab.keyboard.down("ArrowRight");
   }
   await tab.keyboard.up("ArrowRight");
-  await at.until("ten steps to the right", async () => Math.abs((await x()) - from - 75) < 0.01);
+  await until("ten steps to the right", async () => Math.abs((await x()) - from - 75) < 0.01);
   at.holds((await device.use("kept")).length === 0, "no step is refused", await device.use("kept"));
   await press("Delete");
-  await at.until("a deleted note", async () => isDeleted(await note()));
+  await until("a deleted note", async () => isDeleted(await note()));
   await tab.getByText("Deleted, 1").click();
   await rowOf(device, (await note()).record)
     .getByRole("button", { name: "Restore" })
     .click();
-  await at.until("a note that is back", async () => !isDeleted(await note()));
+  await until("a note that is back", async () => !isDeleted(await note()));
   at.holds(own(await note(), "comment") === "Written by hand", "a deletion keeps the text");
 
   const swatches = rowOf(device, (await note()).record);
   await swatches.getByRole("button", { name: "Red" }).click();
   await swatches.getByRole("button", { name: "Green" }).click();
-  await at.until("the last colour", async () => own(await note(), "color") === "#30a46c");
+  await until("the last colour", async () => own(await note(), "color") === "#30a46c");
   await tab.locator(".pages").press("Escape");
   await press("a", "Enter");
   const area = async () => (await reading()).find((row) => own(row, "type") === "image");
-  await at.until("an area by key", async () => (await area()) !== undefined);
+  await until("an area by key", async () => (await area()) !== undefined);
   const wide = async () =>
     JSON.parse(own((await area()) as AnnotationRow, "position") as string).box[2] as number;
   const width = await wide();
@@ -1172,15 +924,15 @@ async function theKeyboard(at: Scenario): Promise<void> {
     .first()
     .click();
   await tab.locator(".pages").press("Shift+ArrowRight");
-  await at.until("a wider area", async () => Math.abs((await wide()) - width - 7.5) < 0.01);
+  await until("a wider area", async () => Math.abs((await wide()) - width - 7.5) < 0.01);
   at.holds((await device.use("kept")).length === 0, "nothing is refused", await device.use("kept"));
 
   await tab.getByRole("button", { name: "Contents and pages" }).click();
   await tab.getByRole("button", { name: "The scan" }).click();
-  await at.until("the page of a heading", async () => (await page()) === "4");
+  await until("the page of a heading", async () => (await page()) === "4");
   await device.picture("contents");
   await tab.getByRole("button", { name: "Pages", exact: true }).click();
-  await at.until("the pages in small", () =>
+  await until("the pages in small", () =>
     tab.evaluate(() =>
       [...document.querySelectorAll<HTMLCanvasElement>(".thumbs canvas")].some(
         ({ width }) => width > 0 && width < 300,
@@ -1190,25 +942,25 @@ async function theKeyboard(at: Scenario): Promise<void> {
   await device.picture("pages-in-small");
 }
 
-const selected = (device: Device) => device.tab.getByRole("toolbar", { name: "The selected text" });
-async function clickText(device: Device, times: number): Promise<void> {
+const selected = (device: Reader) => device.tab.getByRole("toolbar", { name: "The selected text" });
+async function clickText(device: Reader, times: number): Promise<void> {
   const red = await device.reveal(0, () => device.ink(0, "red"));
   await device.tab.mouse.click(red[0] + 12, middle(red)[1], { clickCount: times });
 }
 
-async function theMouse(at: Scenario): Promise<void> {
-  const device = await deviceOf(at).start(at.user);
+async function theMouse(at: Trial): Promise<void> {
+  const device = await new Reader(at).start(at.user);
   const { tab } = device;
   const attachment = await device.add("kinds");
   await device.open(attachment);
   const copied = await device.copies();
   const shows = (label: string) =>
-    at.until(`page ${label}`, async () => (await device.page()) === label);
+    until(`page ${label}`, async () => (await device.page()) === label);
 
   await device.view("4", 5, "1", 0);
   const area = await make(device, attachment, "scan", "image", { scale: 1, turn: 0 });
   const first = await highlight(device, attachment);
-  await at.until("the list in the order of the document", async () => {
+  await until("the list in the order of the document", async () => {
     const rows = await tab.evaluate(() =>
       [...document.querySelectorAll<HTMLElement>(".reader-list li")].map(
         ({ dataset }) => dataset["row"],
@@ -1231,7 +983,7 @@ async function theMouse(at: Scenario): Promise<void> {
     [x, y],
     [x + 40, y + 20],
   ]);
-  await at.until("an area that moved", async () => !isOff(await box(), made, [30, -15]));
+  await until("an area that moved", async () => !isOff(await box(), made, [30, -15]));
   const moved = await box();
   const [a, b] = await tab.evaluate(() => {
     const { left, top, width, height } =
@@ -1242,25 +994,26 @@ async function theMouse(at: Scenario): Promise<void> {
     [a, b],
     [a + 40, b + 20],
   ]);
-  await at.until("a larger area", async () => !isOff(await box(), moved, [0, -15, 30, 0, 0, 15]));
+  await until("a larger area", async () => !isOff(await box(), moved, [0, -15, 30, 0, 0, 15]));
 
   await tab.locator(".pages").press("Escape");
   await device.view("i", 0, "1", 0);
   await clickText(device, 2);
-  await selected(device).getByRole("button", { name: "Copy" }).click();
-  await at.until("a word by two clicks", async () => (await copied()) === "TARGET");
+  const copies = (what: string, wanted: string) =>
+    until(what, async () => {
+      await selected(device).getByRole("button", { name: "Copy" }).click();
+      return (await copied()) === wanted;
+    });
+  await copies("a word by two clicks", "TARGET");
   await clickText(device, 3);
-  await sleep(300);
-  await selected(device).getByRole("button", { name: "Copy" }).click();
-  const line = `so that the ${target} stay here`;
-  await at.until("a line by three clicks", async () => (await copied()) === line);
+  await copies("a line by three clicks", `so that the ${target} stay here`);
   await tab.locator(".page button.page-link").first().click();
   await shows("4");
   await tab.getByRole("button", { name: "Contents and pages" }).click();
   await tab.getByRole("button", { name: "Pages", exact: true }).click();
   await tab.locator(".thumbs").getByRole("button", { name: "1", exact: true }).click();
   await shows("1");
-  await device.close();
+  await device.leave();
 
   const many = await device.add("rows");
   await device.open(many);
@@ -1271,14 +1024,12 @@ async function theMouse(at: Scenario): Promise<void> {
   await device.drag(
     [755, 400, 40].map((up) => [sheet[0] + 72 * point, sheet[1] + (792 - up) * point] as const),
   );
-  await tab
-    .getByText("This is too long for one annotation. Mark a shorter part.")
-    .waitFor({ timeout: patience });
+  await tab.getByText("This is too long for one annotation. Mark a shorter part.").waitFor();
   at.holds((await device.annotations(many)).length === 0, "a mark that is too long is not stored");
 }
 
-async function aComment(at: Scenario): Promise<void> {
-  const device = await deviceOf(at).start(at.user);
+async function aComment(at: Trial): Promise<void> {
+  const device = await new Reader(at).start(at.user);
   const { tab } = device;
   const attachment = await device.add("kinds");
   await device.open(attachment);
@@ -1295,50 +1046,57 @@ async function aComment(at: Scenario): Promise<void> {
   await rowOf(device, long).getByRole("button").first().click();
   const text = `The start of a long comment. ${"word ".repeat(14_000)}`;
   await field(long).fill(text);
-  await at.until("the other annotation", async () => {
+  await until("the other annotation", async () => {
     await rowOf(device, typed).getByRole("button").first().click();
     return (await field(typed).count()) === 1;
   });
   await rowOf(device, long)
     .getByText(/^This text is too long, so it was not saved\. The text is still in the field/)
-    .waitFor({ timeout: patience });
+    .waitFor();
   await device.picture("a-text-that-is-not-saved");
   await rowOf(device, long).getByRole("button").first().click();
-  at.holds((await field(long).inputValue()) === text, "a text that was not saved is still there");
+  await at.becomesEqual(
+    () => field(long).inputValue(),
+    text,
+    "a text that was not saved is still there",
+  );
   device.agrees = false;
-  await device.close();
-  await at.until("a question before the text is lost", () => device.dialogs.length === 1);
+  await device.leave();
+  await until("a question before the text is lost", () => device.dialogs.length === 1);
   await sleep(300);
   at.holds((await field(long).inputValue()) === text, "the reader stays open with the text");
   await field(long).fill("A short one");
-  await at.until("the short text", async () => (await commentOf(long)) === "A short one");
-  at.holds(
-    (await tab.getByText(/^This text is too long/).count()) === 0,
+  await until("the short text", async () => (await commentOf(long)) === "A short one");
+  await at.becomesEqual(
+    () => tab.getByText(/^This text is too long/).count(),
+    0,
     "a text that is saved needs no notice",
   );
 
   await rowOf(device, typed).getByRole("button").first().click();
   await field(typed).click();
   const thought = "A thought that takes a while, because its writer looks for each word of it.";
+  let warned = false;
   for (const letter of thought) {
     await tab.keyboard.type(letter);
+    warned ||= await warns();
     await sleep(letter === " " ? 250 : 20);
     if (letter === ",") {
       await sleep(1_500);
     }
   }
-  at.holds(await warns(), "a tab with a text that is not saved asks before it closes");
-  await at.until(
+  at.holds(warned, "a tab with a text that is not saved asks before it closes");
+  await until(
     "the text without a key or a click",
     async () => (await commentOf(typed)) === thought,
   );
   at.holds((await field(typed).inputValue()) === thought, "saving does not disturb the writer");
-  await at.until("a tab that may close", async () => !(await warns()));
-  device.kill();
+  await until("a tab that may close", async () => !(await warns()));
+  device.killBrowser();
   await device.launch();
   await device.loaded();
   await device.open(attachment);
-  await rowOf(device, typed).getByText(thought).waitFor({ timeout: patience });
+  await rowOf(device, typed).getByText(thought).waitFor();
   await device.tab.evaluate(() => {
     const set = window.setTimeout.bind(window);
     window.setTimeout = ((run: () => void, ms = 0) =>
@@ -1349,30 +1107,36 @@ async function aComment(at: Scenario): Promise<void> {
   await sleep(300);
   at.holds((await commentOf(typed)) === thought, "the clock of the field stands still");
   await field(typed).press("Escape");
-  await at.until(
+  await until(
     "the text of a field that was left",
     async () => (await commentOf(typed)) === "Written, and the field left",
   );
-  await device.close();
+  await device.leave();
   at.holds(device.dialogs.length === 1, "a reader with nothing to lose closes", device.dialogs);
 }
 
-async function twoDevices(at: Scenario): Promise<void> {
-  const one = await deviceOf(at).start(at.user);
+async function twoDevices(at: Trial): Promise<void> {
+  const one = await new Reader(at).start(at.user);
   const attachment = await one.add("kinds");
-  const two = await deviceOf(at).start(at.user);
+  const two = await new Reader(at).start(at.user);
   await one.open(attachment);
   await two.open(attachment);
   const both = [one, two];
   const same = (many: number, what: string) =>
-    at.until(what, async () => {
-      const [a = [], b = []] = await Promise.all(
-        both.map((device) => device.annotations(attachment)),
-      );
-      return (
-        a.length === many && agreed(a) === agreed(b) && ![...a, ...b].some(({ waiting }) => waiting)
-      );
-    });
+    until(
+      what,
+      async () => {
+        const [a = [], b = []] = await Promise.all(
+          both.map((device) => device.annotations(attachment)),
+        );
+        return (
+          a.length === many &&
+          agreed(a) === agreed(b) &&
+          ![...a, ...b].some(({ waiting }) => waiting)
+        );
+      },
+      "sync",
+    );
 
   const [first, second] = await Promise.all([
     highlight(one, attachment, "columns"),
@@ -1381,7 +1145,7 @@ async function twoDevices(at: Scenario): Promise<void> {
   await same(2, "two marks that were made at once");
   await comment(one, first, "One wrote this");
   await same(2, "a comment on both devices");
-  await rowOf(two, first).getByText("One wrote this").waitFor({ timeout: patience });
+  await rowOf(two, first).getByText("One wrote this").waitFor({ timeout: limits.sync });
 
   await one.setOffline(true);
   await two.setOffline(true);
@@ -1392,7 +1156,7 @@ async function twoDevices(at: Scenario): Promise<void> {
   await rowOf(one, second).getByRole("button", { name: "Delete" }).click();
   await comment(two, second, "Two wrote this under a mark that One deletes");
   await one.setOffline(false);
-  await at.until(
+  await until(
     "the work of the first device at the server",
     async () => !(await one.annotations(attachment)).some(({ waiting }) => waiting),
   );
@@ -1404,8 +1168,8 @@ async function twoDevices(at: Scenario): Promise<void> {
   at.holds(own(a, "comment") === "One, offline", "the first change counts", own(a, "comment"));
   await two.tab
     .getByText("The server did not take your change of the comment:")
-    .waitFor({ timeout: patience });
-  await rowOf(two, first).getByText("Two, offline").waitFor({ timeout: patience });
+    .waitFor({ timeout: limits.sync });
+  await rowOf(two, first).getByText("Two, offline").waitFor({ timeout: limits.sync });
   at.holds((await two.use("kept")).length === 1, "one change is kept", await two.use("kept"));
   at.holds(
     (await one.use("kept")).length === 0,
@@ -1419,16 +1183,14 @@ async function twoDevices(at: Scenario): Promise<void> {
   );
   await two.picture("a-refused-change");
   await one.tab.getByText("Deleted, 1").click();
-  await one.tab
-    .getByText("Two wrote this under a mark that One deletes")
-    .waitFor({ timeout: patience });
+  await one.tab.getByText("Two wrote this under a mark that One deletes").waitFor();
   await one.picture("a-deleted-mark");
   await rowOf(one, second).getByRole("button", { name: "Delete for good" }).click();
   await same(3, "a mark that is gone for good");
 
   await two.setOffline(true);
   await comment(two, first, "Two wrote this under a mark that is gone");
-  await at.until("the comment without a connection", async () =>
+  await until("the comment without a connection", async () =>
     (await two.annotations(attachment)).some(
       (row) => own(row, "comment") === "Two wrote this under a mark that is gone",
     ),
@@ -1437,7 +1199,7 @@ async function twoDevices(at: Scenario): Promise<void> {
   await rowOf(one, first).getByRole("button", { name: "Delete" }).click();
   await one.tab.getByText("Deleted, 1").click();
   await rowOf(one, first).getByRole("button", { name: "Delete for good" }).click();
-  await at.until("the deletion at the server", async () => {
+  await until("the deletion at the server", async () => {
     const { waiting } = await one.use("state");
     return waiting === 0 && (await one.annotations(attachment)).length === 2;
   });
@@ -1447,45 +1209,22 @@ async function twoDevices(at: Scenario): Promise<void> {
     await two.tab
       .getByText(/^An annotation of this library was deleted for good before the server had your/)
       .first()
-      .waitFor({ timeout: patience });
+      .waitFor({ timeout: limits.sync });
     await two.tab
       .getByText("Two wrote this under a mark that is gone")
-      .waitFor({ timeout: patience });
+      .waitFor({ timeout: limits.sync });
   };
   await isNamed();
   await two.picture("a-change-of-a-mark-that-is-gone");
-  await two.close();
+  await two.leave();
   await two.open(attachment);
   await isNamed();
 }
 
-async function aGroup(at: Scenario): Promise<void> {
+async function aGroup(at: Trial): Promise<void> {
   const member = `${at.user}b`;
-  await server.addUser(member, password);
-  const login = await fetch(`${server.origin}/v1/auth/login`, {
-    method: "POST",
-    headers: { "Xotero-Client": "1", "Content-Type": "application/json" },
-    body: JSON.stringify({ username: at.user, password }),
-  });
-  const { accessToken } = await login.json();
-  const groups = async (method: string, path: string, body: object) => {
-    const id = path.split("/")[1];
-    const version = id && (await server.sql(`select version from groups where id = '${id}'`));
-    const response = await fetch(`${server.origin}/v1/groups${path}`, {
-      method,
-      headers: {
-        "Xotero-Client": "1",
-        Authorization: `Bearer ${accessToken}`,
-        "Content-Type": "application/json",
-        ...(version && { "If-Match": `"${version}"` }),
-      },
-      body: JSON.stringify(body),
-    });
-    if (!response.ok) {
-      throw new Error(`${method} ${path}: ${response.status} ${await response.text()}`);
-    }
-    return response.status === 201 ? response.json() : null;
-  };
+  await server.addUser(member);
+  const groups = await stage.groupsOf(at.user);
   const { groupID } = await groups("POST", "", {
     groupID: crypto.randomUUID(),
     name: "Group of the trial",
@@ -1496,9 +1235,9 @@ async function aGroup(at: Scenario): Promise<void> {
   await groups("PUT", `/${groupID}/members/${id}`, { role: "member" });
 
   const inGroup = async (user: string) => {
-    const device = await deviceOf(at).start(user);
+    const device = await new Reader(at).start(user);
     await device.tab.getByRole("button", { name: /^Group / }).click();
-    await at.until("the library of the group", () => device.use("isLoaded"));
+    await until("the library of the group", () => device.use("isLoaded"));
     return device;
   };
   const owner = await inGroup(at.user);
@@ -1508,10 +1247,10 @@ async function aGroup(at: Scenario): Promise<void> {
   await comment(owner, theirs, "From the owner");
   const other = await inGroup(member);
   await other.open(attachment);
-  await rowOf(other, theirs).getByText("From the owner").waitFor({ timeout: patience });
+  await rowOf(other, theirs).getByText("From the owner").waitFor({ timeout: limits.sync });
   await rowOf(other, theirs)
     .getByText(/^Account [0-9a-f]{6}$/)
-    .waitFor({ timeout: patience });
+    .waitFor();
   await rowOf(other, theirs).getByRole("button").first().click();
   await sleep(300);
   at.holds(
@@ -1525,7 +1264,7 @@ async function aGroup(at: Scenario): Promise<void> {
   await other.tab.locator(".pages").press("Delete");
   const mine = await highlight(other, attachment, "vertical");
   await comment(other, mine, "From the member");
-  await rowOf(owner, mine).getByText("From the member").waitFor({ timeout: patience });
+  await rowOf(owner, mine).getByText("From the member").waitFor({ timeout: limits.sync });
   at.holds(
     !isDeleted(
       (await owner.annotations(attachment)).find(
@@ -1538,27 +1277,30 @@ async function aGroup(at: Scenario): Promise<void> {
 
   const fresh = await inGroup(member);
   await fresh.open(attachment);
-  await rowOf(fresh, mine).getByText("From the member").waitFor({ timeout: patience });
-  at.holds(
-    (await rowOf(fresh, mine)
-      .getByText(/^Account [0-9a-f]{6}$/)
-      .count()) === 0,
+  await rowOf(fresh, mine).getByText("From the member").waitFor({ timeout: limits.sync });
+  await at.becomesEqual(
+    () =>
+      rowOf(fresh, mine)
+        .getByText(/^Account [0-9a-f]{6}$/)
+        .count(),
+    0,
     "a new device knows the marks of its user",
   );
   await comment(fresh, mine, "From a new device");
-  await rowOf(owner, mine).getByText("From a new device").waitFor({ timeout: patience });
+  await rowOf(owner, mine).getByText("From a new device").waitFor({ timeout: limits.sync });
 
   await groups("PATCH", `/${groupID}`, { libraryEditing: "admins" });
   await other.tab
     .getByText("You may read this library and not change it")
-    .waitFor({ timeout: 90_000 });
-  at.holds(
-    (await other.tab.getByRole("toolbar", { name: "Tools" }).count()) === 0,
+    .waitFor({ timeout: limits.sync });
+  await at.becomesEqual(
+    () => other.tab.getByRole("toolbar", { name: "Tools" }).count(),
+    0,
     "a reader gets no tools",
   );
   await rowOf(other, mine).getByRole("button").first().click();
   at.holds((await rowOf(other, mine).getByRole("textbox").count()) === 0, "a reader edits nothing");
-  await rowOf(other, theirs).getByText("From the owner").waitFor({ timeout: patience });
+  await rowOf(other, theirs).getByText("From the owner").waitFor({ timeout: limits.sync });
   await other.picture("read-only");
   const many = (await other.annotations(attachment)).length;
   await other.view("i", 0, "1", 0);
@@ -1566,7 +1308,7 @@ async function aGroup(at: Scenario): Promise<void> {
   await other.tab.locator(".pages").press("Enter");
   at.holds((await other.tab.locator(".pages-tool").count()) === 0, "a key takes no tool either");
   await clickText(other, 2);
-  await selected(other).getByRole("button", { name: "Copy" }).waitFor({ timeout: patience });
+  await selected(other).getByRole("button", { name: "Copy" }).waitFor();
   at.holds(
     (await selected(other).getByRole("button").count()) === 1,
     "a selection can be copied and not marked",
@@ -1579,8 +1321,8 @@ async function aGroup(at: Scenario): Promise<void> {
   );
 }
 
-async function aKill(at: Scenario): Promise<void> {
-  const device = await deviceOf(at).start(at.user);
+async function aKill(at: Trial): Promise<void> {
+  const device = await new Reader(at).start(at.user);
   const attachment = await device.add("kinds");
   await device.open(attachment);
   await device.tab.reload();
@@ -1592,13 +1334,13 @@ async function aKill(at: Scenario): Promise<void> {
     await highlight(device, attachment, "right to left"),
   ];
   await comment(device, made[1] as RecordId, "Written without a connection");
-  await at.until("a stored comment", async () =>
+  await until("a stored comment", async () =>
     (await device.annotations(attachment)).some(
       (row) => own(row, "comment") === "Written without a connection",
     ),
   );
   const before = agreed(await device.annotations(attachment));
-  device.kill();
+  device.killBrowser();
   await device.launch();
   await device.loaded();
   await device.open(attachment);
@@ -1606,17 +1348,18 @@ async function aKill(at: Scenario): Promise<void> {
     agreed(await device.annotations(attachment)) === before,
     "the marks are there after a kill",
   );
-  at.holds(
-    (await device.shape(made[0] as RecordId)) !== null,
+  await at.becomes(
+    () => device.shape(made[0] as RecordId),
+    (shape) => shape !== null,
     "a mark is on its page after a kill",
   );
   await rowOf(device, made[1] as RecordId)
     .getByText("Written without a connection")
-    .waitFor({ timeout: patience });
+    .waitFor();
   await device.picture("offline");
   await at.online();
   const sent = `select count(*) from cells c where field = 'comment' and value = '"Written without a connection"'`;
-  await at.until("the marks at the server", async () => (await server.sql(sent)) === "1", 90_000);
+  await until("the marks at the server", async () => (await server.sql(sent)) === "1", "sync");
 }
 
 function watchBucket(sha256: string): {
@@ -1656,18 +1399,18 @@ function watchBucket(sha256: string): {
   return seen;
 }
 
-async function aLargeFile(at: Scenario): Promise<void> {
-  const one = await deviceOf(at).start(at.user);
+async function aLargeFile(at: Trial): Promise<void> {
+  const one = await new Reader(at).start(at.user);
   const large = { pages: 300, bytes: 40_000_000 };
   const attachment = await one.add("large", large);
   const digest = await one.use("digest", attachment);
-  await one.stop();
-  const two = await deviceOf(at).start(at.user);
+  await one.closeBrowser();
+  const two = await new Reader(at).start(at.user);
   const { tab } = two;
   const seen = watchBucket(digest);
   seen.isDown = true;
   await two.ask(attachment);
-  await tab.getByText(/^The server does not send this file\./).waitFor({ timeout: 30_000 });
+  await tab.getByText(/^The server does not send this file\./).waitFor();
   await two.picture("the-bucket-is-away-at-the-start");
   seen.isDown = false;
   await two.drawn();
@@ -1677,9 +1420,7 @@ async function aLargeFile(at: Scenario): Promise<void> {
     seen,
   );
   numbers["KB for the first page of 40 MB"] = seen.bytes / 1_000;
-  await tab
-    .getByText(/^This file has 40 MB and is read from the server in parts/)
-    .waitFor({ timeout: patience });
+  await tab.getByText(/^This file has 40 MB and is read from the server in parts/).waitFor();
   await two.picture("by-range");
   await two.view("200", 199, "1", 0);
   at.holds(seen.bytes < 6_000_000, "a page in the middle needs a small part too", seen);
@@ -1699,67 +1440,67 @@ async function aLargeFile(at: Scenario): Promise<void> {
   seen.isDown = true;
   await tab.getByLabel("Page number").fill("250");
   await tab.getByLabel("Page number").press("Enter");
-  await tab.getByText(/^The server does not answer/).waitFor({ timeout: patience });
+  await tab.getByText(/^The server does not answer/).waitFor();
   await two.picture("the-bucket-is-away");
   seen.isDown = false;
   await two.view("250", 249, "1", 0);
-  await tab
-    .getByText(/^The server does not answer/)
-    .waitFor({ state: "hidden", timeout: patience });
+  await tab.getByText(/^The server does not answer/).waitFor({ state: "hidden" });
 
   const isLost = (is: boolean) =>
     server.sql(`update files set missing = ${is} where sha256 = '${digest}'`);
   await isLost(true);
   seen.refuse.add("all so far");
   await two.goTo("30");
-  await tab
-    .getByText(/^The rest of this file cannot be read any more/)
-    .waitFor({ timeout: patience });
+  await tab.getByText(/^The rest of this file cannot be read any more/).waitFor();
   await tab.getByRole("button", { name: "Try again" }).click();
-  await tab.getByText(/^The server has lost the bytes of this file/).waitFor({ timeout: patience });
+  await tab.getByText(/^The server has lost the bytes of this file/).waitFor();
   await isLost(false);
   await tab.getByRole("button", { name: "Try again" }).click();
   await two.drawn();
-  await two.close();
+  await two.leave();
 
   await two.setOffline(true);
   await two.use("open", attachment);
   await tab
     .getByText("This file is not on this device. It opens when you are connected.")
-    .waitFor({ timeout: patience });
+    .waitFor();
   await two.picture("not-on-this-device");
   await two.setOffline(false);
-  await tab.locator(".page[data-drawn]").first().waitFor({ timeout: patience });
+  await tab.locator(".page[data-drawn]").first().waitFor();
   await tab.getByRole("button", { name: "Keep it on this device" }).click();
-  await at.until(
+  await until(
     "the whole file on the device",
     async () => (await two.use("isHere", attachment)) === true,
   );
-  at.holds((await two.use("isPinned", attachment)) === true, "a file that is kept is pinned");
-  await tab
-    .getByText(/is read from the server in parts/)
-    .waitFor({ state: "hidden", timeout: patience });
+  await at.becomesEqual(
+    () => two.use("isPinned", attachment),
+    true,
+    "a file that is kept is pinned",
+  );
+  await tab.getByText(/is read from the server in parts/).waitFor({ state: "hidden" });
   await two.setOffline(true);
   await two.view("150", 149, "1", 0);
-  await two.close();
+  await two.leave();
   seen.stop();
   await two.open(attachment);
   await two.view("299", 298, "1", 0);
   await two.setOffline(false);
 }
 
-async function anotherVersion(at: Scenario): Promise<void> {
-  const one = await deviceOf(at).start(at.user);
+async function anotherVersion(at: Trial): Promise<void> {
+  const one = await new Reader(at).start(at.user);
   const attachment = await one.add("kinds");
-  const two = await deviceOf(at).start(at.user);
+  const two = await new Reader(at).start(at.user);
   await one.open(attachment);
   const made = [await highlight(one, attachment), await highlight(one, attachment, "cropped")];
-  await at.until(
+  await until(
     "the marks on the other device",
     async () => (await two.annotations(attachment).catch(() => [])).length === 2,
   );
   await two.use("give", attachment, "another version");
-  await one.tab.getByText("Another version of this file is there.").waitFor({ timeout: patience });
+  await one.tab
+    .getByText("Another version of this file is there.")
+    .waitFor({ timeout: limits.sync });
   await sleep(2_000);
   at.holds((await one.shape(made[1] as RecordId)) !== null, "the old version stays on the screen");
   const strength = (record: RecordId | undefined) =>
@@ -1770,29 +1511,34 @@ async function anotherVersion(at: Scenario): Promise<void> {
   at.holds((await strength(made[1])) === 1, "a mark of this version has its full colour");
   await one.picture("another-version");
   await one.tab.getByRole("button", { name: "Open the new version" }).click();
-  await one.tab.locator(".page[data-drawn]").first().waitFor({ timeout: patience });
-  await at.until("one page", () =>
+  await one.tab.locator(".page[data-drawn]").first().waitFor();
+  await until("one page", () =>
     one.tab.evaluate(() => document.querySelectorAll(".page").length === 1),
   );
   at.holds((await one.annotations(attachment)).length === 2, "no mark is dropped");
   for (const record of made) {
     await rowOf(one, record as RecordId)
       .getByText("Made on another version of this file.")
-      .waitFor({ timeout: patience });
+      .waitFor();
   }
   await rowOf(one, made[1] as RecordId)
     .getByText("This file has no such page.")
-    .waitFor({ timeout: patience });
-  at.holds(
-    (await one.shape(made[0] as RecordId)) !== null,
+    .waitFor();
+  await at.becomes(
+    () => one.shape(made[0] as RecordId),
+    (shape) => shape !== null,
     "a mark of the old version shows on the page that is there",
   );
-  at.holds(((await strength(made[0])) ?? 1) < 1, "a mark of another version is fainter");
+  await at.becomes(
+    () => strength(made[0]),
+    (opacity) => (opacity ?? 1) < 1,
+    "a mark of another version is fainter",
+  );
   await one.picture("marks-of-another-version");
 }
 
-async function aHostileFile(at: Scenario): Promise<void> {
-  const device = await deviceOf(at).start(at.user);
+async function aHostileFile(at: Trial): Promise<void> {
+  const device = await new Reader(at).start(at.user);
   const { tab } = device;
   const asked: string[] = [];
   tab.context().on("request", (request) => asked.push(request.url()));
@@ -1803,21 +1549,22 @@ async function aHostileFile(at: Scenario): Promise<void> {
     (await device.ink(0, "blue")) === null,
     "a picture that needs too much memory is not drawn",
   );
-  const links = await tab.evaluate(() =>
-    [...document.querySelectorAll<HTMLAnchorElement>(".page a, .page button")].map((link) => [
-      link.getAttribute("href"),
-      link.target,
-      link.rel,
-    ]),
-  );
-  at.holds(
-    links.length === 2 &&
+  await at.becomes(
+    () =>
+      tab.evaluate(() =>
+        [...document.querySelectorAll<HTMLAnchorElement>(".page a, .page button")].map((link) => [
+          link.getAttribute("href"),
+          link.target,
+          link.rel,
+        ]),
+      ),
+    (links) =>
+      links.length === 2 &&
       links.every(
         ([href, ...rest]) =>
           /^https:/.test(href ?? "") && rest.join() === "_blank,noopener noreferrer",
       ),
     "only an address of the web is a link, and it opens in a window of its own",
-    links,
   );
   at.holds(
     (await tab.evaluate(() => (window as { ran?: string[] }).ran ?? null)) === null,
@@ -1837,50 +1584,57 @@ async function aHostileFile(at: Scenario): Promise<void> {
     "the file fetches nothing",
     asked.filter((url) => !own.some((origin) => url.startsWith(origin))),
   );
-  await device.close();
+  await device.leave();
 
   await device.open(await device.add("masks"));
-  const inks = [];
-  for (const ink of ["blue", "cyan", "magenta"] as const) {
-    const [box, edge] = [await device.ink(0, ink), await device.sheet(0)];
-    const scale = (edge[2] - edge[0]) / 612;
-    inks.push(
-      box?.map((n, side) => {
-        const at = (n - (edge[side % 2] ?? 0)) / scale;
-        return Math.round(side % 2 === 0 ? at : 792 - at);
-      }) ?? null,
-    );
-  }
-  at.holds(
-    JSON.stringify(inks) === "[[100,700,200,600],[200,500,300,400],[100,300,200,200]]",
-    "a picture shows through its mask",
+  const inks = async () => {
+    const found = [];
+    for (const ink of ["blue", "cyan", "magenta"] as const) {
+      const [box, edge] = [await device.ink(0, ink), await device.sheet(0)];
+      const scale = (edge[2] - edge[0]) / 612;
+      found.push(
+        box?.map((n, side) => {
+          const at = (n - (edge[side % 2] ?? 0)) / scale;
+          return Math.round(side % 2 === 0 ? at : 792 - at);
+        }) ?? null,
+      );
+    }
+    return JSON.stringify(found);
+  };
+  await at.becomesEqual(
     inks,
+    "[[100,700,200,600],[200,500,300,400],[100,300,200,200]]",
+    "a picture shows through its mask",
   );
   await tab.getByLabel("Page number").fill("2");
   await tab.getByLabel("Page number").press("Enter");
-  await tab.getByText("This page cannot be drawn.").waitFor({ timeout: patience });
-  await device.close();
+  await tab.getByText("This page cannot be drawn.").waitFor();
+  await device.leave();
 
   await device.use("open", await device.add("locked"));
   await tab.getByLabel("Password of the file").fill("lake");
   await tab.getByRole("button", { name: "Open", exact: true }).click();
-  await tab.getByText("The file did not open with this password.").waitFor({ timeout: patience });
+  await tab.getByText("The file did not open with this password.").waitFor();
   await device.picture("a-password");
   await tab.getByLabel("Password of the file").fill("river");
   await tab.getByRole("button", { name: "Open", exact: true }).click();
-  await tab.locator(".page[data-drawn]").first().waitFor({ timeout: patience });
-  await device.close();
+  await tab.locator(".page[data-drawn]").first().waitFor();
+  await device.leave();
 
   await device.ask(await device.add("lying"));
-  await tab.getByText("This file needs too much memory.").waitFor({ timeout: 20_000 });
-  const pause = await at.within("the client beside a file that lies", longestPause(tab, 5_000));
-  at.holds(pause < 1_000, "a file that lies about its pages does not hold the client", pause);
-  await device.close();
+  await tab.getByText("This file needs too much memory.").waitFor();
+  const pause = await within("the client beside a file that lies", longestPause(tab, 5_000));
+  at.holds(
+    pause < bounds.pause,
+    "a file that lies about its pages does not hold the client",
+    pause,
+  );
+  await device.leave();
 }
 
 const long = (text: string, times: number) => text.repeat(times);
-async function hostileAnnotations(at: Scenario): Promise<void> {
-  const device = await deviceOf(at).start(at.user);
+async function hostileAnnotations(at: Trial): Promise<void> {
+  const device = await new Reader(at).start(at.user);
   const { tab } = device;
   const attachment = await device.add("kinds");
   const script = `<img src="/none" onerror="(window.ran ??= []).push('a comment')"><script>(window.ran ??= []).push('a script')</script>`;
@@ -1952,21 +1706,24 @@ async function hostileAnnotations(at: Scenario): Promise<void> {
   at.holds(!refused.saved, "a million points are not stored", refused);
   await device.open(attachment);
   await device.view("i", 0, "1", 0);
-  at.holds(
-    (await tab.locator(".reader-list li").count()) === marks.length,
+  await at.becomesEqual(
+    () => tab.locator(".reader-list li").count(),
+    marks.length,
     "every annotation is in the list",
   );
-  const shown = await tab.evaluate(
-    () =>
-      new Set(
-        [...document.querySelectorAll<SVGElement>("[data-mark]")].map(
-          (mark) => mark.dataset["mark"],
-        ),
-      ).size,
-  );
-  at.holds(shown === 7, "what has a place is on the page", shown);
-  at.holds(
-    (await tab.getByText("Its place cannot be read").count()) === 6,
+  const shown = () =>
+    tab.evaluate(
+      () =>
+        new Set(
+          [...document.querySelectorAll<SVGElement>("[data-mark]")].map(
+            (mark) => mark.dataset["mark"],
+          ),
+        ).size,
+    );
+  await at.becomesEqual(shown, 7, "what has a place is on the page");
+  await at.becomesEqual(
+    () => tab.getByText("Its place cannot be read").count(),
+    6,
     "what has none says so",
   );
   at.holds(
@@ -1990,7 +1747,7 @@ async function hostileAnnotations(at: Scenario): Promise<void> {
   const from = Date.now();
   const mine = await highlight(device, attachment, "columns");
   at.holds(
-    mine !== undefined && Date.now() - from < 20_000,
+    mine !== undefined && Date.now() - from < limits.page,
     "the reader goes on",
     Date.now() - from,
   );
@@ -2008,9 +1765,50 @@ const longestPause = (tab: Tab, ms: number) =>
     return Math.round(most);
   }, ms);
 
-async function withoutEnd(at: Scenario): Promise<void> {
+function watchMemory(device: Reader): { most(): Promise<number> } {
+  let most = 0;
+  let isWatching = true;
+  const watching = (async () => {
+    while (isWatching) {
+      most = Math.max(most, device.memory());
+      await sleep(50);
+    }
+  })();
+  return {
+    most: async () => {
+      isWatching = false;
+      await watching;
+      return most;
+    },
+  };
+}
+
+async function swollenPicture(at: Trial): Promise<void> {
+  const device = await new Reader(at).start(at.user);
+  const attachment = await device.add("swollen");
+  await device.closeBrowser();
+  await device.launch();
+  await device.loaded();
+  await until(
+    "the attachment on the device",
+    async () => (await device.use("isHere", attachment)) === true,
+  );
+  const before = device.memory();
+  const watching = watchMemory(device);
+  await device.open(attachment);
+  await at.becomes(
+    () => device.ink(0, "blue"),
+    (picture) => picture !== null,
+    "a picture with 1 GiB behind it is drawn",
+  );
+  const added = (await watching.most()) - before;
+  at.holds(added < 1_000, "what is behind a picture takes no memory", added);
+  numbers["MB for a picture with 1 GiB behind it"] = added;
+}
+
+async function withoutEnd(at: Trial): Promise<void> {
   at.expects(/Worker|out of memory/);
-  const device = await deviceOf(at).start(at.user);
+  const device = await new Reader(at).start(at.user);
   const { tab } = device;
   const attachment = await device.add("endless");
   await device.open(attachment);
@@ -2018,20 +1816,12 @@ async function withoutEnd(at: Scenario): Promise<void> {
   await tab.getByLabel("Zoom", { exact: true }).selectOption("page");
   await tab.getByLabel("Page number").fill("2");
   await tab.getByLabel("Page number").press("Enter");
-  let most = 0;
-  let isWatching = true;
-  const watching = (async () => {
-    while (isWatching) {
-      most = Math.max(most, device.memory());
-      await sleep(300);
-    }
-  })();
+  const watching = watchMemory(device);
   const late = longestPause(tab, 15_000);
-  await tab.getByText(/^This page (takes too long|needs too much)/).waitFor({ timeout: 90_000 });
-  isWatching = false;
-  await watching;
+  await tab.getByText(/^This page (takes too long|needs too much)/).waitFor();
+  const most = await watching.most();
   const pause = await late;
-  at.holds(pause < 1_000, "the client answers while a page draws", pause);
+  at.holds(pause < bounds.pause, "the client answers while a page draws", pause);
   at.holds(most - before < 1_200, "a page without an end takes a bounded memory", most - before);
   numbers["a page without an end"] = {
     "longest pause of the client, ms": pause,
@@ -2041,7 +1831,7 @@ async function withoutEnd(at: Scenario): Promise<void> {
   await device.picture("a-page-that-takes-too-long");
   await tab.getByLabel("Page number").fill("3");
   await tab.getByLabel("Page number").press("Enter");
-  await at.until("the page after it", () =>
+  await until("the page after it", () =>
     tab.evaluate(
       () =>
         document.querySelector<HTMLElement>(`.page[data-page="2"]`)?.dataset["drawn"] !== undefined,
@@ -2049,13 +1839,13 @@ async function withoutEnd(at: Scenario): Promise<void> {
   );
   await tab.getByLabel("Page number").fill("1");
   await tab.getByLabel("Page number").press("Enter");
-  await at.until("the page before it", () =>
+  await until("the page before it", () =>
     tab.evaluate(
       () =>
         document.querySelector<HTMLElement>(`.page[data-page="0"]`)?.dataset["drawn"] !== undefined,
     ),
   );
-  await device.close();
+  await device.leave();
   await moreTime(at, device, attachment);
   await withoutConnection(at, device);
 }
@@ -2064,7 +1854,7 @@ interface Clock {
   readonly waits: Map<number, { readonly ms: number; readonly run: () => void }>;
 }
 
-async function moreTime(at: Scenario, device: Device, attachment: RecordId): Promise<void> {
+async function moreTime(at: Trial, device: Reader, attachment: RecordId): Promise<void> {
   const { tab } = device;
   await tab.evaluate(() => {
     const clock = window as unknown as Clock;
@@ -2089,7 +1879,7 @@ async function moreTime(at: Scenario, device: Device, attachment: RecordId): Pro
   await tab.getByLabel("Zoom", { exact: true }).selectOption("page");
   await sleep(1_000);
   await device.goTo("2");
-  await sleep(400);
+  await until("the 20 seconds of a page", () => isTimed(20_000));
   await tab.evaluate(() => {
     for (const { ms, run } of [...(window as unknown as Clock).waits.values()]) {
       if (ms === 20_000) {
@@ -2097,33 +1887,29 @@ async function moreTime(at: Scenario, device: Device, attachment: RecordId): Pro
       }
     }
   });
-  await tab.getByText("This page takes too long to draw.").waitFor({ timeout: 10_000 });
+  await tab.getByText("This page takes too long to draw.").waitFor();
   at.holds(!(await isTimed(60_000)), "a page has 20 seconds first");
   await tab.getByRole("button", { name: "Take more time" }).click();
-  await at.until("three times as long for the page", () => isTimed(60_000), 10_000);
+  await until("three times as long for the page", () => isTimed(60_000));
   await tab.reload();
   await device.loaded();
 }
 
-async function withoutConnection(at: Scenario, one: Device): Promise<void> {
+async function withoutConnection(at: Trial, one: Reader): Promise<void> {
   const attachment = await one.add("endless", { pages: 3, bytes: 9_000_000 });
-  const two = await deviceOf(at).start(at.user);
+  const two = await new Reader(at).start(at.user);
   await two.open(attachment);
   await two.tab.getByLabel("Zoom", { exact: true }).selectOption("page");
-  await two.tab.getByText(/is read from the server in parts/).waitFor({ timeout: patience });
+  await two.tab.getByText(/is read from the server in parts/).waitFor();
   await sleep(1_000);
   await two.setOffline(true);
   await two.goTo("2");
-  await two.tab
-    .getByText(/^This page (takes too long|needs too much)/)
-    .waitFor({ timeout: 90_000 });
+  await two.tab.getByText(/^This page (takes too long|needs too much)/).waitFor();
   await two.goTo("3");
-  await two.tab.getByText(/^The server does not answer/).waitFor({ timeout: patience });
+  await two.tab.getByText(/^The server does not answer/).waitFor();
   await two.setOffline(false);
-  await two.tab.locator(`.page[data-page="2"][data-drawn]`).waitFor({ timeout: patience });
-  await two.tab
-    .getByText(/^The server does not answer/)
-    .waitFor({ state: "hidden", timeout: patience });
+  await two.tab.locator(`.page[data-page="2"][data-drawn]`).waitFor();
+  await two.tab.getByText(/^The server does not answer/).waitFor({ state: "hidden" });
 }
 
 const middleOf = (all: readonly number[]) => {
@@ -2133,10 +1919,10 @@ const middleOf = (all: readonly number[]) => {
   return `${Math.round(middle)} (${Math.round(least)} to ${Math.round(most)}, ${sorted.length} runs)`;
 };
 
-async function theNumbers(at: Scenario): Promise<void> {
+async function theNumbers(at: Trial): Promise<void> {
   const found = new Map<string, number[]>();
   const note = (what: string, n: number) => found.set(what, [...(found.get(what) ?? []), n]);
-  const maker = await deviceOf(at).start(at.user);
+  const maker = await new Reader(at).start(at.user);
   const small = await maker.add("large", { pages: 10, bytes: 1_000_000 });
   const large = await maker.add("large", { pages: 1_000, bytes: 100_000_000 });
   const flat = await maker.add("large", { pages: 1_000, bytes: 100_000_000, isFlat: true });
@@ -2166,26 +1952,26 @@ async function theNumbers(at: Scenario): Promise<void> {
     const answer = first && (await maker.use("edit", [first, ...more]));
     at.holds(answer?.saved === true, "the annotations are stored", answer);
   }
-  await at.until(
+  await until(
     "the annotations at the server",
     async () => (await maker.use("state")).waiting === 0,
-    4 * patience,
+    "file",
   );
-  await maker.stop();
+  await maker.closeBrowser();
 
   for (let run = 0; run < runs; run += 1) {
-    const device = await deviceOf(at).start(at.user);
+    const device = await new Reader(at).start(at.user);
     const { tab } = device;
     for (const attachment of [small, large, flat, marked]) {
-      await at.until(
+      await until(
         "the attachments on the device",
         async () => (await device.use("isHere", attachment).catch(() => undefined)) !== undefined,
       );
     }
-    await at.until(
+    await until(
       "the annotations on the device",
       async () => (await device.annotations(marked)).length >= marksOfMany,
-      4 * patience,
+      "file",
     );
     const digests = new Map<RecordId, string>();
     for (const attachment of [small, large, flat]) {
@@ -2215,7 +2001,7 @@ async function theNumbers(at: Scenario): Promise<void> {
         window.readerOfTrial.open(attachment);
         return [await seen(".page[data-drawn]"), await seen("p.only-read")] as const;
       }, attachment);
-      const [page, text] = await at.within(`${what}, run ${run}`, opening);
+      const [page, text] = await within(`${what}, run ${run}`, opening);
       note(`${what}: first page, ms`, page);
       note(`${what}: its letters, ms`, text);
       if (delay !== null) {
@@ -2226,7 +2012,7 @@ async function theNumbers(at: Scenario): Promise<void> {
         what,
         asked,
       });
-      await device.close();
+      await device.leave();
       await sleep(500);
     };
     await open("1 MB, not on the device", small, 0);
@@ -2237,11 +2023,11 @@ async function theNumbers(at: Scenario): Promise<void> {
     server.files.meet = () => false;
     await device.use("open", large);
     await tab.getByRole("button", { name: "Keep it on this device" }).click({});
-    await at.until(
+    await until(
       "the whole file on the device",
       async () => (await device.use("isHere", large)) === true,
     );
-    await device.close();
+    await device.leave();
     await open("100 MB, on the device", large, null);
 
     await tab.reload();
@@ -2264,12 +2050,12 @@ async function theNumbers(at: Scenario): Promise<void> {
       }
       return performance.now() - from;
     });
-    const scrolled = await at.within(`1,000 pages, run ${run}`, scrolling, 4 * patience);
+    const scrolled = await within(`1,000 pages, run ${run}`, scrolling, "file");
     note("1,000 pages, seconds", scrolled / 1_000);
     note("memory after 1,000 pages, MB", device.memory());
     await sleep(5_000);
     note("memory 5 s later, MB", device.memory());
-    await device.close();
+    await device.leave();
     await sleep(5_000);
     note("memory after the reader, MB", device.memory());
 
@@ -2323,18 +2109,18 @@ async function theNumbers(at: Scenario): Promise<void> {
           },
           times + (attachment === marked ? 5 : 0),
         );
-        const [stored, shown] = await at.within(`a highlight with ${what}, run ${run}`, marking);
+        const [stored, shown] = await within(`a highlight with ${what}, run ${run}`, marking);
         note(`a highlight with ${what}: stored, ms`, stored);
         note(`a highlight with ${what}: on the page, ms`, shown);
-        await at.until(
+        await until(
           "the new annotation",
           async () => (await device.annotations(attachment)).length === before + 1,
         );
         await sleep(300);
       }
-      await device.close();
+      await device.leave();
     }
-    await device.stop();
+    await device.closeBrowser();
   }
   const all = Object.fromEntries([...found].map(([what, all]) => [what, middleOf(all)]));
   numbers["numbers"] = {
@@ -2343,7 +2129,7 @@ async function theNumbers(at: Scenario): Promise<void> {
   };
 }
 
-const scenarios: Record<Name, (at: Scenario) => Promise<void>> = {
+const scenarios: Partial<Record<Name, (at: Trial) => Promise<void>>> = {
   "each kind on each page": eachKind,
   "a finger": aFinger,
   "the keyboard": theKeyboard,
@@ -2356,48 +2142,9 @@ const scenarios: Record<Name, (at: Scenario) => Promise<void>> = {
   "another version": anotherVersion,
   "a hostile file": aHostileFile,
   "hostile annotations": hostileAnnotations,
+  "a picture with much behind it": swollenPicture,
   "a file without an end": withoutEnd,
-  numbers: theNumbers,
+  ...(runs > 0 ? { numbers: theNumbers } : {}),
 };
-const waiting = names.filter(
-  (name) => name.includes(given.only) && (name === "numbers") === runs > 0,
-);
-const passed: string[] = [];
-
-async function play(): Promise<void> {
-  for (let name = waiting.shift(); name !== undefined; name = waiting.shift()) {
-    const at = new Scenario(name);
-    const before = faults.length;
-    const from = Date.now();
-    try {
-      await server.addUser(at.user, password);
-      await at.online();
-      await scenarios[name](at);
-    } catch (failure) {
-      at.holds(false, "the trial did its work", String(Object(failure).stack ?? failure));
-      await at.lookBack();
-    } finally {
-      await at.finish();
-    }
-    const isRight = !faults.slice(before).some(({ scenario }) => scenario === name);
-    const took = Math.round((Date.now() - from) / 1000);
-    passed.push(`${isRight ? "right" : "WRONG"} ${name}, ${took} s`);
-  }
-}
-
-try {
-  await Promise.all([play(), play(), play()]);
-} finally {
-  await server.close();
-  childrenOf(process.pid).forEach(killTree);
-  await rm(work, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
-}
-const said = `${browser}\n${passed.join("\n")}\n${JSON.stringify(numbers, null, 1)}`;
-if (given.out !== undefined) {
-  writeFileSync(join(out, "result.txt"), said);
-}
-console.log(said);
-if (faults.length > 0) {
-  console.log(JSON.stringify(faults, null, 1).slice(0, 20_000));
-}
-process.exit(faults.length === 0 ? 0 : 1);
+await stage.run(scenarios, (name) => new Trial(stage, name));
+report(given, [stage], [JSON.stringify(numbers, null, 1)]);

@@ -1,12 +1,10 @@
-import { type ChildProcess, execFile, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, openSync, writeFileSync } from "node:fs";
-import { rm } from "node:fs/promises";
+import { mkdirSync, mkdtempSync } from "node:fs";
 import { type AddressInfo, connect, createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { parseArgs, promisify } from "node:util";
-import { build, type Plugin } from "vite";
+import { parseArgs } from "node:util";
+import type { Plugin } from "vite";
 import {
   type CommandId,
   type Epoch,
@@ -16,8 +14,10 @@ import {
   type Tokens,
 } from "../src/api/generated.ts";
 import type { Base } from "../src/core/command.ts";
-import { makeBucket } from "./bucket.ts";
+import { openBrowser } from "./browser.ts";
+import { patient } from "./limits.ts";
 import type { Trial } from "./page.ts";
+import { addressOf, bundle, openServer, password, removeFolder, type Server } from "./place.ts";
 import { openFiles } from "./proxy.ts";
 
 const { values: given } = parseArgs({
@@ -29,41 +29,13 @@ const { values: given } = parseArgs({
     minutes: { type: "string", default: String(limits.uploadMillis / 60_000) },
   },
 });
-const { browser } = given;
 const [size, rate, bound] = [
   Number(given.mib) * 2 ** 20,
   Number(given.kibs) * 1024,
   Number(given.minutes) * 60_000,
 ];
-const run = promisify(execFile);
 const work = mkdtempSync(join(tmpdir(), "slow-"));
 const host = "127.0.0.1";
-const freePort = () =>
-  new Promise<number>((resolve) => {
-    const server = createServer().listen(0, host, () => {
-      const { port } = server.address() as AddressInfo;
-      server.close(() => resolve(port));
-    });
-  });
-const [serverPort, bucketPort] = [await freePort(), await freePort()];
-const upstream = `http://${host}:${serverPort}`;
-const storage = `http://${host}:${bucketPort}`;
-const keys = { access: "trialaccess", secret: "trialsecret" };
-const password = "correct horse battery";
-const running: ChildProcess[] = [];
-
-async function patient<T>(work: () => Promise<T>): Promise<T> {
-  for (let tries = 0; ; tries += 1) {
-    try {
-      return await work();
-    } catch (failure) {
-      if (tries === 300) {
-        throw failure;
-      }
-      await sleep(100);
-    }
-  }
-}
 
 interface Line {
   readonly origin: string;
@@ -77,7 +49,8 @@ async function openLine(): Promise<Line> {
   const sockets = new Set<Socket>();
   const line = { origin: "", began: [] as number[], passed: 0, stops: Number.POSITIVE_INFINITY };
   const server = createServer({ highWaterMark: 16_384 }, (from) => {
-    const to = connect(bucketPort, host);
+    const [storage, port] = addressOf(0, 9000).split(":");
+    const to = connect(Number(port), storage);
     let isPost = false;
     let passed = 0;
     for (const socket of [from, to]) {
@@ -152,37 +125,9 @@ const plugins = (): Plugin[] => [
 ];
 
 const line = await openLine();
-const env = {
-  PATH: process.env["PATH"],
-  NO_COLOR: "1",
-  XOTERO_BIND: `${host}:${serverPort}`,
-  XOTERO_PUBLIC_URL: upstream,
-  XOTERO_DATABASE_URL: `postgres:///xotero?host=${work}&user=postgres`,
-  XOTERO_S3_ENDPOINT: line.origin,
-  XOTERO_S3_REGION: "us-east-1",
-  XOTERO_S3_BUCKET: "trial",
-  XOTERO_S3_ACCESS_KEY: keys.access,
-  XOTERO_S3_SECRET_KEY: keys.secret,
-  RUSTFS_CONSOLE_ENABLE: "false",
-  RUSTFS_CORS_ALLOWED_ORIGINS: "*",
-  RUST_LOG: "warn,rustfs=error",
-  HOME: work,
-};
-const start = (command: string, ...args: string[]) => {
-  const log = openSync(join(work, `${command}.log`), "a");
-  running.push(spawn(command, args, { env, stdio: ["ignore", log, log] }));
-};
-const sql = async (text: string, database = "xotero") => {
-  const args = ["--host", work, "--username=postgres", "--dbname", database, "--no-psqlrc"];
-  return (await run("psql", [...args, "-A", "-t", "-c", text])).stdout.trim();
-};
-const answers = (address: string) => async () => {
-  if (!(await fetch(address)).ok) {
-    throw new Error(`${address} is not ready`);
-  }
-};
-async function ask<T>(path: string, body: unknown, token = ""): Promise<T> {
-  const response = await fetch(upstream + path, {
+let server: Server | undefined;
+async function ask<T>(url: string, body: unknown, token = ""): Promise<T> {
+  const response = await fetch(url, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -192,64 +137,37 @@ async function ask<T>(path: string, body: unknown, token = ""): Promise<T> {
     body: JSON.stringify(body),
   });
   if (!response.ok) {
-    throw new Error(`${path}: ${response.status} ${await response.text()}`);
+    throw new Error(`${url}: ${response.status} ${await response.text()}`);
   }
   return (await response.json()) as T;
 }
 
 async function trial(): Promise<boolean> {
-  const pages = join(work, "pages");
-  await build({
-    root: import.meta.dirname,
-    configFile: false,
-    logLevel: "warn",
-    plugins: plugins(),
-    build: {
-      outDir: pages,
-      target: "esnext",
-      modulePreload: false,
-      rollupOptions: {
-        input: join(import.meta.dirname, "page.ts"),
-        output: { entryFileNames: "page.js" },
-      },
-    },
-    base: "./",
-    worker: { format: "es", plugins },
-  });
-  writeFileSync(join(pages, "index.html"), '<script type="module" src="page.js"></script>');
-  await run("initdb", ["--pgdata", join(work, "data"), "--username=postgres", "--auth=trust"]);
-  start("postgres", "-D", join(work, "data"), "-k", work, "-c", "listen_addresses=");
-  mkdirSync(join(work, "objects"));
-  const access = ["--access-key", keys.access, "--secret-key", keys.secret];
-  start("rustfs", "--address", `${host}:${bucketPort}`, ...access, join(work, "objects"));
-  await patient(() => sql("create database xotero", "postgres"));
-  await patient(answers(`${storage}/health/ready`));
-  await patient(() => makeBucket(storage, "trial", keys));
-  writeFileSync(join(work, "password"), password);
-  const secret = ["--password-file", join(work, "password")];
-  await run("xotero", ["migrate"], { env });
-  await run("xotero", ["init", "--username", "ann", "--display-name", "Ann", ...secret], { env });
-  start("xotero", "serve");
-  await patient(answers(`${upstream}/health/live`));
+  const [pages, logs, home] = [join(work, "pages"), join(work, "logs"), join(work, "home")];
+  mkdirSync(logs);
+  mkdirSync(home);
+  await bundle("page.ts", pages, plugins);
+  const environment = { XOTERO_S3_ENDPOINT: line.origin };
+  server = await openServer({ home, logs, environment });
+  const { origin: upstream, sql, addUser } = server;
+  await addUser("ann");
 
   const login = { username: "ann", password, remember: true };
-  const tokens = await ask<Tokens>("/v1/auth/login", login);
-  const library = (await sql("select library_id from personal_libraries")) as LibraryId;
+  const tokens = await ask<Tokens>(`${upstream}/v1/auth/login`, login);
+  const library = (await sql(`
+    select library_id from personal_libraries join users on users.id = user_id
+    where username = 'ann'`)) as LibraryId;
   const epoch = (await sql("select epoch from instance")) as Epoch;
   const attachment = "01a28dbe-7900-7c1a-9e44-000000000001" as RecordId;
   const time = Date.now().toString(16).padStart(12, "0");
   const id = `${time.slice(0, 8)}-${time.slice(8)}-7${crypto.randomUUID().slice(15)}` as CommandId;
   const create = { id, type: "attachment.create", attachment, parent: null, values: {} };
-  await ask(`/v1/libraries/${library}/commands`, { epoch, commands: [create] }, tokens.accessToken);
+  const commands = `${upstream}/v1/libraries/${library}/commands`;
+  await ask(commands, { epoch, commands: [create] }, tokens.accessToken);
 
-  const files = await openFiles(pages);
-  const { default: playwright } = await import(
-    join(process.env["PLAYWRIGHT_DRIVER"] ?? "", "index.mjs")
-  );
-  const context = await playwright[browser].launchPersistentContext(join(work, "profile"), {
-    headless: true,
-    args: browser === "chromium" ? ["--no-sandbox"] : [],
-  });
+  const files = await openFiles(pages, upstream);
+  const browser = await openBrowser(given.browser);
+  const context = await browser.launch(join(work, "profile"));
   try {
     const tab = await context.newPage();
     await tab.goto(files.origin);
@@ -293,7 +211,7 @@ async function trial(): Promise<boolean> {
       ms === undefined ? null : Math.round(ms / 100) / 10;
     console.log(
       JSON.stringify({
-        ...{ browser, case: given.case, mib: size / 2 ** 20, kibs: rate / 1024 },
+        ...{ browser: browser.name, case: given.case, mib: size / 2 ** 20, kibs: rate / 1024 },
         "bound in minutes": bound / 60_000,
         "the client says": why ?? (isThere ? "attached" : "nothing"),
         "seconds until then": seconds(ended - attached),
@@ -319,12 +237,8 @@ try {
   isRight = await trial();
 } finally {
   line.close();
-  const gone = running.map((child) => new Promise((done) => child.once("exit", done)));
-  for (const child of running) {
-    child.kill("SIGKILL");
-  }
-  await Promise.race([Promise.all(gone), sleep(5_000)]);
-  await rm(work, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+  await server?.close();
+  await removeFolder(work);
 }
 console.log(isRight ? "right" : "WRONG");
 process.exit(isRight ? 0 : 1);

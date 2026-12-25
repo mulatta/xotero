@@ -1,33 +1,30 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { call } from "../src/api/call.ts";
 import { limits, type RecordId } from "../src/api/generated.ts";
 import { line, pdf } from "../test/pdf.ts";
+import type { Locator, Tab, Upload } from "./browser.ts";
 import {
   choose,
   create as createBy,
-  type Device,
+  type ScreenDevice as Device,
   gridOf,
-  type Locator,
+  groupIn,
+  isOpen,
   lineOf,
   linesOf,
   newId,
-  options,
   paneOf,
-  password,
-  patience,
+  programIn,
   type Sent,
-  Stage,
   select,
-  synced,
-  type Tab,
-  type Trial,
-  type Upload,
-  until,
+  ScreenTrial as Trial,
   write,
 } from "./devices.ts";
+import { limits, until } from "./limits.ts";
+import { options, report, Stage, synced } from "./stage.ts";
 
 declare global {
   interface Window {
@@ -58,8 +55,10 @@ const names = [
   "pictures",
 ] as const;
 type Name = (typeof names)[number];
-const stage = await Stage.open("library", given, { names, devices: 2 });
-const { browser, server, faults, program, programOf, group } = stage;
+const stage = await Stage.open(given, { name: "library", names, sites: 2, isOpen });
+const { server, programOf } = stage;
+const program = programIn.bind(null, stage);
+const group = groupIn.bind(null, stage);
 
 const treeOf = (tab: Tab) => tab.getByRole("tree", { name: "Collections" });
 const shelfOf = (tab: Tab, name: string) =>
@@ -227,7 +226,7 @@ async function pictures(at: Trial): Promise<void> {
   await press(tab, "All items");
   await press(tab, "New item or file");
   if (given.pictures !== undefined) {
-    await tab.screenshot({ path: join(given.pictures, `8-menu-${browser}.png`) });
+    await tab.screenshot({ path: join(given.pictures, `8-menu-${stage.browser.name}.png`) });
   }
 }
 
@@ -322,27 +321,31 @@ async function works(at: Trial, tab: Tab): Promise<void> {
   await at.focused(tab, "after a creator moved");
   await gridOf(tab).focus();
   await lineOf(tab, "Alpha deltas").filter({ hasText: "Okafor" }).waitFor();
-  at.equal(await tab.getByLabel("Family name of creator 1").inputValue(), "Tanaka", "the order");
+  await at.becomesEqual(
+    () => tab.getByLabel("Family name of creator 1").inputValue(),
+    "Tanaka",
+    "the order",
+  );
   await shows(tab, "Alpha deltas", "Beta rivers");
 
   await select(tab, "Beta rivers");
   await write(tab, "PMID", "1234");
   await pane.getByLabel("Type").selectOption("book");
   await tab.getByRole("dialog", { name: "Change the type to Book?" }).waitFor();
-  at.equal(
-    await dialog.locator("li").allInnerTexts(),
+  await at.becomesEqual(
+    () => dialog.locator("li").allInnerTexts(),
     ["Issue: 4", "PMID: 1234"],
     "a change of the type names what it hides",
   );
   await at.named(tab, "a change of the type");
   await press(tab, "Cancel");
   await closed("after a question");
-  at.equal(await pane.getByLabel("Type").inputValue(), "article", "the type stays");
+  await at.becomesEqual(() => pane.getByLabel("Type").inputValue(), "article", "the type stays");
   await pane.getByLabel("Type").selectOption("book");
   await press(tab, "Change the type");
   await closed("after a change of the type");
   await until("the fields of a book", async () => (await pane.getByLabel("Issue").count()) === 0);
-  at.equal(await pane.getByLabel("ISBN").count(), 1, "a book has an ISBN");
+  await at.becomesEqual(() => pane.getByLabel("ISBN").count(), 1, "a book has an ISBN");
 
   await press(tab, "New collection");
   await dialog.getByLabel("Name").fill("Water");
@@ -519,7 +522,11 @@ async function works(at: Trial, tab: Tab): Promise<void> {
     const all = (await offered()).join();
     return all.includes("Alpha") && !all.includes("Beta");
   });
-  at.equal((await offered()).length, 1, "a file is not offered as a related item");
+  await at.becomesEqual(
+    async () => (await offered()).length,
+    1,
+    "a file is not offered as a related item",
+  );
   await press(tab, "Cancel");
   await closed("after a relation that did not happen");
   await shows(tab, "Alone.txt", "Alpha deltas", "Beta rivers", "Gamma to delete");
@@ -546,8 +553,8 @@ async function works(at: Trial, tab: Tab): Promise<void> {
   });
   await shows(tab, "Alone.txt", "Alpha deltas", "Beta rivers");
   await tab.getByText("1 entry moved to the trash").waitFor();
-  at.equal(
-    await tab.locator('tr[aria-selected="true"] .line-title').allInnerTexts(),
+  await at.becomesEqual(
+    () => tab.locator('tr[aria-selected="true"] .line-title').allInnerTexts(),
     ["Alone.txt"],
     "a deletion leaves a newer selection alone",
   );
@@ -577,11 +584,11 @@ async function works(at: Trial, tab: Tab): Promise<void> {
     ".pane input:not([type=file]), .pane textarea, .pane select, .pane .icon-button",
   );
   await pane.getByText("This entry is in the trash. Restore it to change it.").waitFor();
-  at.equal(await editable.count(), 0, "an item in the trash has no field");
+  await at.becomesEqual(() => editable.count(), 0, "an item in the trash has no field");
   await press(tab, "Show Gone.pdf");
   await tab.locator("#pane-back").waitFor();
   await tab.locator(".pane .file-name").waitFor();
-  at.equal(await editable.count(), 0, "a file of an item in the trash has no field");
+  await at.becomesEqual(() => editable.count(), 0, "a file of an item in the trash has no field");
   await drop(tab, ".drop", "Lost.txt");
   await sleep(300);
   await shows(tab, "Air", "Gamma to delete");
@@ -623,7 +630,7 @@ async function works(at: Trial, tab: Tab): Promise<void> {
   await press(tab, "Add");
   await closed("after a web address without an item");
   await shows(tab, "A loose page", "Alone.txt", "Alpha deltas", "Beta rivers");
-  at.equal(await selectedOf(tab), ["A loose page"], "a new entry is selected");
+  await at.becomesEqual(() => selectedOf(tab), ["A loose page"], "a new entry is selected");
   await at.named(tab, "the library");
 }
 
@@ -657,7 +664,7 @@ const scope = (isOnline: boolean) => async (at: Trial) => {
     await one.connect(tab, true);
     await synced(tab);
     await tab.locator(".part > .waits").first().waitFor({ state: "hidden" });
-    at.equal(await height(), before, "a change that waits moves nothing");
+    await at.becomesEqual(height, before, "a change that waits moves nothing");
   }
   await synced(tab);
   if (isOnline) {
@@ -665,11 +672,23 @@ const scope = (isOnline: boolean) => async (at: Trial) => {
   }
   const second = await other.open(at.user);
   await synced(second);
-  await until("the last change on the other device", async () => {
-    return (await second.getByRole("button", { name: "to read, 1 item" }).count()) > 0;
-  });
-  const [mine, theirs] = [await wholeOf(tab), await wholeOf(second)];
-  at.equal(theirs, mine, "two devices are equal");
+  await until(
+    "the last change on the other device",
+    async () => {
+      return (await second.getByRole("button", { name: "to read, 1 item" }).count()) > 0;
+    },
+    "sync",
+  );
+  let mine: unknown;
+  await at.becomes(
+    async () => {
+      mine = await wholeOf(tab);
+      return { mine, theirs: await wholeOf(second) };
+    },
+    ({ mine, theirs }) => JSON.stringify(theirs) === JSON.stringify(mine),
+    "two devices are equal",
+    "sync",
+  );
   at.holds(JSON.stringify(mine).includes("Tanaka"), "the comparison reads the entries", mine);
 
   await press(second, "All items");
@@ -976,7 +995,11 @@ async function byKeyboard(at: Trial): Promise<void> {
   await keyboard.press("Control+ArrowDown");
   await keyboard.press("Control+Space");
   await tab.getByText("2 selected").waitFor();
-  at.equal(await selectedOf(tab), ["Five", "One"], "the keys select two rows that are apart");
+  await at.becomesEqual(
+    () => selectedOf(tab),
+    ["Five", "One"],
+    "the keys select two rows that are apart",
+  );
   await keyboard.press("Control+ArrowUp");
   await keyboard.press("Space");
   await until("one row again", async () => (await selectedOf(tab)).join() === "Four");
@@ -1137,10 +1160,14 @@ async function textOfFiles(at: Trial): Promise<void> {
   await synced(tab);
   const { library } = await program(at.user);
   const to = await programOf(at.user);
-  await until("the text of the file at the server", async () => {
-    const found = await call(to, "search", { params: { library }, query: { q: "estuary" } });
-    return found.ok && found.answer.attachments.length === 1;
-  });
+  await until(
+    "the text of the file at the server",
+    async () => {
+      const found = await call(to, "search", { params: { library }, query: { q: "estuary" } });
+      return found.ok && found.answer.attachments.length === 1;
+    },
+    "sync",
+  );
   const search = searchOf(tab);
   const inFiles = async (words: string) => {
     await search.fill(words);
@@ -1197,7 +1224,7 @@ async function textOfFiles(at: Trial): Promise<void> {
 
 async function toRead(at: Trial): Promise<void> {
   const owner = `${at.user}owner`;
-  await server.addUser(owner, password);
+  await server.addUser(owner);
   await group(owner, at.user, { libraryEditing: "admins", fileEditing: "admins" });
   const { send } = await program(owner, "group");
   const [item, other, shelf] = [newId<RecordId>(), newId<RecordId>(), newId<RecordId>()];
@@ -1250,8 +1277,8 @@ async function toRead(at: Trial): Promise<void> {
     ...["Added", "All items", "Creator", "Export", "Search the title, creators, tags and numbers"],
     ...["Title▴", "Trash", "Unfiled", "Year", "shared, 1 item"],
   ];
-  at.equal(
-    await controls(),
+  await at.becomesEqual(
+    controls,
     [
       ...around,
       "Show A note to read",
@@ -1267,16 +1294,16 @@ async function toRead(at: Trial): Promise<void> {
   await press(tab, "Show A page");
   await tab.locator("#pane-back").waitFor();
   await paneOf(tab).getByText("https://example.org/", { exact: true }).waitFor();
-  at.equal(
-    await controls(),
+  await at.becomesEqual(
+    controls,
     [...around, "‹ Back to A shared book"].sort(),
     "a link in a library to read has no field",
   );
   await tab.locator("#pane-back").click();
   await press(tab, "Show A note to read");
   await paneOf(tab).locator(".note-text").getByText("A note to read").waitFor();
-  at.equal(
-    await controls(),
+  await at.becomesEqual(
+    controls,
     [...around, "‹ Back to A shared book"].sort(),
     "a note in a library to read has no editor",
   );
@@ -1304,11 +1331,12 @@ async function toRead(at: Trial): Promise<void> {
 
 async function withoutFiles(at: Trial): Promise<void> {
   const owner = `${at.user}owner`;
-  await server.addUser(owner, password);
+  await server.addUser(owner);
   await group(owner, at.user, { libraryEditing: "members", fileEditing: "none" });
   const tab = await at.device(0).open(at.user);
   await tab.getByRole("button", { name: /^Group / }).click();
   await press(tab, "New item or file");
+  await tab.getByRole("menuitem", { name: "Note", exact: true }).waitFor();
   const addFile = tab.getByRole("menuitem", { name: "File", exact: true });
   at.equal(await addFile.count(), 0, "no file from the menu");
   await tab.keyboard.press("Escape");
@@ -1340,11 +1368,11 @@ async function withoutFiles(at: Trial): Promise<void> {
   await at.device(0).connect(tab, true);
   await tab
     .getByRole("button", { name: "Download Paper.pdf" })
-    .waitFor({ state: "hidden", timeout: 60_000 });
+    .waitFor({ state: "hidden", timeout: limits.sync });
   await searchOf(tab).fill("book");
   await shows(tab, "A book with a file");
-  at.equal(
-    await tab.getByRole("button", { name: "Search in files" }).count(),
+  await at.becomesEqual(
+    () => tab.getByRole("button", { name: "Search in files" }).count(),
     0,
     "no search in files without the right to read them",
   );
@@ -1361,28 +1389,44 @@ async function twoAtOnce(at: Trial): Promise<void> {
   await write(second, "Title", "Written offline");
   await write(second, "Date", "2002");
   await write(first, "Title", "Written online");
-  await until("the title at the server", async () => {
-    return (
-      (await server.sql(`select count(*) from cells where value = '"Written online"'`)) === "1"
-    );
-  });
+  await until(
+    "the title at the server",
+    async () => {
+      return (
+        (await server.sql(`select count(*) from cells where value = '"Written online"'`)) === "1"
+      );
+    },
+    "sync",
+  );
   await other.connect(second, true);
   await lineOf(second, "Written online").waitFor();
   const pane = paneOf(second);
   await pane.getByText("A change of yours was not taken").waitFor();
-  at.equal(await pane.getByLabel("Date").inputValue(), "2002", "another field is not touched");
+  await at.becomesEqual(
+    () => pane.getByLabel("Date").inputValue(),
+    "2002",
+    "another field is not touched",
+  );
   await at.picture(second, "not-taken");
   await press(second, "Decide");
   await second.getByRole("heading", { name: "Changes to decide" }).waitFor();
-  await until("the date on the first device", async () => {
-    return (await paneOf(first).getByLabel("Date").inputValue()) === "2002";
-  });
+  await until(
+    "the date on the first device",
+    async () => {
+      return (await paneOf(first).getByLabel("Date").inputValue()) === "2002";
+    },
+    "sync",
+  );
 
   const title = paneOf(first).getByLabel("Title", { exact: true });
   await title.fill("x".repeat(70_000));
   await title.press("Tab");
   await paneOf(first).getByText("This is too long. The server does not take it.").waitFor();
-  at.equal(await title.getAttribute("aria-invalid"), "true", "a field says that it is wrong");
+  await at.becomesEqual(
+    () => title.getAttribute("aria-invalid"),
+    "true",
+    "a field says that it is wrong",
+  );
   await at.picture(first, "too-long");
   await synced(first);
   const isKept = await first.evaluate(
@@ -1402,7 +1446,11 @@ async function twoAtOnce(at: Trial): Promise<void> {
   );
   at.equal(await title.inputValue(), "하", "a key of an input method does not end the text");
   await first.keyboard.press("Escape");
-  at.equal(await title.inputValue(), "Written online", "Escape brings the stored value back");
+  await at.becomesEqual(
+    () => title.inputValue(),
+    "Written online",
+    "Escape brings the stored value back",
+  );
 }
 
 const books = (...titles: string[]): Sent[] =>
@@ -1496,7 +1544,7 @@ async function longList(at: Trial): Promise<void> {
   });
   await calm(tab);
   const words = () => tab.evaluate(() => [...(window.seen ?? [])].sort());
-  at.equal(await words(), ["no word", "rows"], "a place that was left does not come back");
+  await at.becomesEqual(words, ["no word", "rows"], "a place that was left does not come back");
   await shelfOf(tab, "Shelf").click();
   await tab.getByText(/^This collection is empty/).waitFor();
   await tab.getByRole("button", { name: "All items", exact: true }).evaluate((place) => {
@@ -1525,9 +1573,13 @@ async function longList(at: Trial): Promise<void> {
   at.equal(await tab.getByRole("dialog").count(), 0, "a deletion of too many asks nothing");
 }
 
-async function asked(tab: Tab, changes: number) {
+async function asked(at: Trial, tab: Tab, wanted: readonly object[], about: string) {
   await press(tab, /^Changes to decide/);
   await tab.getByRole("heading", { name: "Changes to decide" }).waitFor();
+  await at.becomesEqual<readonly object[]>(() => changesOf(tab, wanted.length), wanted, about);
+}
+
+async function changesOf(tab: Tab, changes: number) {
   const entries = tab.locator(".decide-entry");
   await until(`${changes} changes to decide`, async () => (await entries.count()) === changes);
   const found = [];
@@ -1608,7 +1660,7 @@ async function lateDeletion(at: Trial): Promise<void> {
   await shows(tab);
   await restore("Rivers");
   await one.connect(tab, true);
-  await until("a deletion that is refused", async () => (await undecided(tab)) > 0);
+  await until("a deletion that is refused", async () => (await undecided(tab)) > 0, "sync");
   await press(tab, "All items");
   await create(tab, "Book", "Added later");
   await press(second, "All items");
@@ -1635,7 +1687,7 @@ async function lateDeletion(at: Trial): Promise<void> {
     values: ["deleted for good", unknown],
     buttons,
   });
-  at.equal(await asked(tab, 1), [refused("Rivers")], "a deletion after a restore is asked about");
+  await asked(at, tab, [refused("Rivers")], "a deletion after a restore is asked about");
   await giveUp(tab);
 
   const heldOf = async (name: string) => {
@@ -1687,7 +1739,11 @@ async function lateDeletion(at: Trial): Promise<void> {
       await shows(device, ...trash);
       await press(device, "All items");
       await shows(device, ...library);
-      at.equal(await undecided(device), 0, `${about}: nothing is left to decide on ${name}`);
+      await at.becomesEqual(
+        () => undecided(device),
+        0,
+        `${about}: nothing is left to decide on ${name}`,
+      );
     }
   };
 
@@ -1698,19 +1754,23 @@ async function lateDeletion(at: Trial): Promise<void> {
   const lost = [await retitled("Deltas", false), await retitled("Fjords", true)];
   await deleted("Deltas", "Fjords");
   await synced(tab);
-  await until("the deletion at the server", async () => (await fjords()).lives === "0");
+  await until("the deletion at the server", async () => (await fjords()).lives === "0", "sync");
   await other.connect(second, true);
-  await until("two changes that are refused", async () => (await undecided(second)) > 0);
+  await until("two changes that are refused", async () => (await undecided(second)) > 0, "sync");
   const gone = lost.map((mine) => ({
     what: "Title of an entry that is no longer on this device",
     why: "The entry or the entry above it was deleted.",
     values: [mine, unknown],
     buttons,
   }));
-  at.equal(await asked(second, 2), gone, later);
+  await asked(at, second, gone, later);
   await giveUp(second);
   const nothing = { lives: "0", cells: "2", files: "0" };
-  at.equal([await deltas(), await fjords()], [nothing, nothing], `${later}: the server has none`);
+  await at.becomesEqual(
+    async () => [await deltas(), await fjords()],
+    [nothing, nothing],
+    `${later}: the server has none`,
+  );
   await ends(later, [], "Added later", "Bays", "Coves", "Lakes", "Rivers");
 
   const earlier = "a title that changed before the deletion";
@@ -1719,13 +1779,17 @@ async function lateDeletion(at: Trial): Promise<void> {
   await tab.getByText("You are offline").waitFor();
   await deleted("Bays", "Coves");
   const kept = [await retitled("Bays", false), await retitled("Coves", true)] as const;
-  await until("the titles at the server", async () => {
-    const titles = kept.map((title) => `'"${title}"'`).join(", ");
-    return (await server.sql(`select count(*) from cells where value in (${titles})`)) === "2";
-  });
+  await until(
+    "the titles at the server",
+    async () => {
+      const titles = kept.map((title) => `'"${title}"'`).join(", ");
+      return (await server.sql(`select count(*) from cells where value in (${titles})`)) === "2";
+    },
+    "sync",
+  );
   await one.connect(tab, true);
-  await until("two deletions that are refused", async () => (await undecided(tab)) > 0);
-  at.equal(await asked(tab, 2), [refused(kept[0]), refused("Coves")], earlier);
+  await until("two deletions that are refused", async () => (await undecided(tab)) > 0, "sync");
+  await asked(at, tab, [refused(kept[0]), refused("Coves")], earlier);
   await giveUp(tab);
   for (const [device, on] of both) {
     await press(device, "Trash");
@@ -1739,8 +1803,8 @@ async function lateDeletion(at: Trial): Promise<void> {
       at.holds(text.includes("estuary"), `${earlier}: ${title} keeps its file`, on);
     }
   }
-  const held = [await bays(), await coves()].map(({ lives, files }) => [lives, files]);
-  at.equal(held, Array(2).fill(["2", "1"]), `${earlier}: the server has all`);
+  const held = async () => [await bays(), await coves()].map(({ lives, files }) => [lives, files]);
+  await at.becomesEqual(held, Array(2).fill(["2", "1"]), `${earlier}: the server has all`);
   await ends(earlier, [kept[0], "Coves"], "Added later", "Lakes", "Rivers");
 }
 
@@ -1963,6 +2027,7 @@ async function inReader(at: Trial): Promise<void> {
   await read(tab, 1);
   await keyboard.press("c");
   await keyboard.press("Control+Shift+ArrowRight");
+  await tab.locator(".selected polygon").first().waitFor({ state: "attached" });
   await keyboard.press("u");
   await read(tab, 2);
   await keyboard.press("Delete");
@@ -1984,7 +2049,7 @@ async function inReader(at: Trial): Promise<void> {
   await second.keyboard.press("Enter");
   await read(second, 2);
   await press(tab, "Move Rivers.pdf to the trash");
-  const gone = { state: "detached", timeout: 2 * patience } as const;
+  const gone = { state: "detached", timeout: limits.sync } as const;
   await second.locator('[aria-label="Open Rivers.pdf"]').waitFor(gone);
   await second.getByRole("button", { name: "Close the file" }).click();
   await until("the focus on the list when the file went away", () =>
@@ -2043,7 +2108,7 @@ async function slowPress(at: Trial): Promise<void> {
   await tab.getByText("The browser may delete the copy on this device").waitFor();
 }
 
-const scenarios: Record<Name, (at: Trial) => Promise<void>> = {
+const scenarios: Partial<Record<Name, (at: Trial) => Promise<void>>> = {
   "the scope, online": scope(true),
   "the scope, offline": scope(false),
   "by keyboard alone": byKeyboard,
@@ -2058,18 +2123,7 @@ const scenarios: Record<Name, (at: Trial) => Promise<void>> = {
   "quick hands": quickHands,
   "a file in the reader": inReader,
   "a press while the page changes": slowPress,
-  pictures,
+  ...(given.pictures === undefined ? {} : { pictures }),
 };
-const waiting = names.filter(
-  (name) => name.includes(given.only) && (name !== "pictures" || given.pictures !== undefined),
-);
-const passed = await stage.run(waiting, scenarios);
-const said = `${browser}\n${passed.join("\n")}`;
-if (given.out !== undefined) {
-  writeFileSync(join(stage.out, "result.txt"), said);
-}
-console.log(said);
-if (faults.length > 0) {
-  console.log(JSON.stringify(faults, null, 1).slice(0, 20_000));
-}
-process.exit(faults.length === 0 ? 0 : 1);
+await stage.run(scenarios, (name) => new Trial(stage, name));
+report(given, [stage], []);
