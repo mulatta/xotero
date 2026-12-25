@@ -150,7 +150,8 @@ more. [DESIGN.md](DESIGN.md#files) says what each of them bounds.
 [words](DESIGN.md#words).
 
 1317 is done. [TESTING.md](TESTING.md) describes the runner, its limits of time and what it does with a
-click that the page loses.
+click that the page loses. `run.ts` and `slow-upload.ts` go without the stage of the runner, and the
+load has its own driver.
 
 1318 is done. [TESTING.md](TESTING.md#what-a-change-runs) says what a change of each file runs, with
 the times before and after.
@@ -159,7 +160,8 @@ the times before and after.
 differ in.
 
 1320 is done. [TESTING.md](TESTING.md#the-sync-model-against-the-server) says what holds the two servers
-together.
+together. `replace` needs no twin, and a twin is found by its title, so a twin whose steps changed still
+counts.
 
 1321 is done. [DESIGN.md](DESIGN.md#parts-that-load-later) says what loads late and what a screen does
 meanwhile, and [GATE.md](GATE.md) has the sizes and the times.

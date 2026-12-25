@@ -2126,7 +2126,7 @@ The row on the phone is not run again.
 The owner runs these rows on a laptop, once now and once on the candidate. Task 1401 did not
 run these steps on macOS.
 
-The four figures of the load come from `load.ts`. It needs Node and a browser, and no server.
+The figures of the load come from `load.ts`. It needs Node and a browser, and no server.
 `--binary` names the program of an installed browser, so the versions are those that a user has:
 
 ```sh
@@ -2139,11 +2139,16 @@ node trial/load.ts --browser=chromium --binary="$chrome" --runs=5
 node trial/load.ts --browser=firefox --binary="$firefox" --runs=10
 node trial/load.ts --browser=chromium --binary="$chrome" --runs=10 --items=10000 --without-box
 node trial/load.ts --browser=firefox --binary="$firefox" --runs=10 --items=10000 --without-box
+node trial/load.ts --browser=chromium --binary="$chrome" --runs=5 --screens
+node trial/load.ts --browser=firefox --binary="$firefox" --runs=5 --screens
 ```
 
 Close the other programs first. Each command prints one line for each run and then the median
-with the lowest and the highest value. A figure over its limit is marked `OVER`, and the command
-ends with status 1. Copy the last lines into [GATE.md](GATE.md), with the model of the laptop and
+with the lowest and the highest value. A run over its limit marks the figure `OVER`, also when
+it prints as the limit after rounding, and the command ends with status 1. The first four
+commands time the question for the list. The last two time the page, from opening the account
+to the first rows on the screen. The program has no limit for those. Copy the highest run too,
+because the gate asks for 1 second to the list and the two ways of timing differ. Copy the last lines into [GATE.md](GATE.md), with the model of the laptop and
 the versions of the browsers. The second command is the ten loads in Firefox that the
 [conditions](ROADMAP.md#conditions-of-the-acceptance) ask for.
 
@@ -2160,9 +2165,9 @@ The other two rows need the client of an installation, with a person at the keyb
    No change that the page showed as saved may be missing.
 6. In a new profile of Firefox, sign in with "Remember this device". Do not allow it when the
    browser asks whether the site may store data in persistent storage. After ten seconds the
-   notice "The browser may delete the copy on this device" comes. Change a title, wait until
-   nothing waits for the server, and end the browser with `kill -9`. The title is there after
-   the next start.
+   notice "The browser may delete the copy on this device" comes. Turn the network off, change
+   a title and end the browser with `kill -9`. Start it again with the network still off. The
+   title is there, and it waits for the server.
 
 ### The alpha criteria
 
@@ -2172,18 +2177,20 @@ The rows are the four points of the [alpha](ROADMAP.md#alpha).
 | --- | --- | --- |
 | The alpha scope works end to end on one candidate | The table below, and the demo, in which two browsers use one installation | `demo` |
 | A fresh installation was done from the documentation | The client VM installs with the module on two host names, runs `xotero init` and the start as the README has them, and signs in from Chromium and Firefox. `readmeModule` evaluates the module that the README prints | `nixos-client`, `nixos-install-config` |
-| An update of the client was done from the documentation | The same VM switches to a system with another client. The open page keeps its build and offers the update. The README names no command for it | `nixos-client` |
+| An update of the client was done from the documentation | The same VM switches to a system with another client. The open page keeps its build and offers the update. The VM switches with its own command and not with `nix flake update xotero` of the README | `nixos-client` |
 | A restore was done from the documentation | The operations VM, "an operator restores a backup by following the documentation", with the commands and the answers of the README | `nixos-operations` |
 | The permission tests and the tests of the security work pass | [The security work](#the-security-work), above | The checks of that table |
 | A change of the schema or the API comes with a migration | The operations VM compares the catalog and the checksum of the baseline, and the server refuses another checksum. `migrations.test.ts` wants a stored database for each local schema. `routes.rs`, `a_request_that_names_no_accepted_protocol_gets_426_where_its_row_asks_for_one` | `nixos-operations`, `client`, `integration` |
 
-[`nix/checks/readme.nix`](../nix/checks/readme.nix) lists twelve commands and options of the
-README: the question to the bucket, `xotero init`, the start, the stop, `pg_restore`, the name of
-the mark, `xotero-restored` with its four answers, and the start of the server and the timer.
+[`nix/checks/readme.nix`](../nix/checks/readme.nix) lists fifteen commands and options of the
+README: the question to the bucket, `xotero init`, the start, the stop, `pg_dump`, `dropdb`,
+`createdb`, `pg_restore`, the name of the mark, `xotero-restored` with its four answers, and the
+start of the server and the timer.
 The two VM checks take them from this list. Each one has to equal a code span of the README or
 a line of one of its code blocks. The evaluation of both checks fails for one that does not, and
 names it. So a changed command fails in the README, and a shorter one fails in the list. The
-README does not say how to make the dump. The check uses `pg_dump --format=custom`.
+checks compare commands. No record shows a person who installed and restored with the README
+alone, which is what task 1401 asks for.
 
 No check does a restore across two versions of the schema, because there is one version.
 

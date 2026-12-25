@@ -1,7 +1,7 @@
 // -*- mode: Bluespec; -*-
 // Offline clients that send commands and pull a change feed.
 //
-// Covers docs/adr/1002-commands-and-change-feed.md and docs/API-NEXT.md
+// Covers docs/adr/1002-commands-and-change-feed.md and docs/API.md
 // "Commands", "Changes" and "A new epoch". A client keeps a copy of a library
 // and a log of the commands that it made. The network can lose, repeat and
 // reorder messages.

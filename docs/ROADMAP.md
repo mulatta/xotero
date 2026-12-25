@@ -184,7 +184,7 @@ PostgreSQL and RustFS. Every cell of the permission table in ADR 1005 has a test
 
 ### Phase 2: client core
 
-Done in tasks 1201 to 1207.
+Done in tasks 1201 to 1207, except the rows of 1202 that the owner measures on a laptop.
 
 - The local database, the outbox, the sync, uploads and refused edits.
 - Accounts on a device, sign-out, lost access, a new epoch, an update of the local

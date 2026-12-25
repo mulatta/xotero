@@ -903,7 +903,7 @@ gives the reasons and the measurements.
   deletes nothing, and the queue grows.
 - Every 60 seconds, and once more at a clean stop, the server reads the object
   again before it writes. A server whose bucket was taken over therefore does
-  not undo that. It warns when it meets a foreign mark, and again only when the
+  not undo that, except in the case at the end of this point. It warns when it meets a foreign mark, and again only when the
   foreign mark names another database than before. When the foreign mark is gone,
   the server goes on as at a start. A take-over between the read and the write of the
   same minute is still overwritten. The server of the new owner then warns
