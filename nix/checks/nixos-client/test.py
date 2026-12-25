@@ -25,4 +25,8 @@ with subtest("nginx serves the files with their headers, and the API apart"):
 
 for browser in ("chromium", "firefox"):
     with subtest(f"{browser} signs in, starts offline and takes an update"):
-        print(machine.succeed(f"python3 -u /etc/xotero-test/journey.py {browser}"))
+        print(
+            machine.succeed(
+                f"python3 -u /etc/xotero-test/journey.py {browser}", timeout=900
+            )
+        )

@@ -13,14 +13,18 @@ FILE = "http://127.0.0.1:9000/zotero/none"
 OWN_SCRIPT = (
     "fetch(document.querySelector('script[src]').src).then((own) => own.status)"
 )
-IS_KEPT = """navigator.serviceWorker.ready.then(
-  ({ active }) =>
-    active.state === "activated" ||
-    new Promise((done) => {
-      active.onstatechange = () => done(active.state === "activated");
-    }),
-)"""
+WORKER_STATE = """async (patience) => {
+  const end = performance.now() + patience;
+  let state = "absent";
+  while (state !== "activated" && performance.now() < end) {
+    await new Promise((done) => setTimeout(done, 100));
+    const found = await navigator.serviceWorker.getRegistration();
+    state = (found?.active ?? found?.waiting ?? found?.installing)?.state ?? "absent";
+  }
+  return state;
+}"""
 PATIENCE = 60_000
+WORKER_PATIENCE = 300_000
 SYSTEMS = {
     "first": "/run/booted-system",
     "next": "/run/booted-system/specialisation/next",
@@ -105,7 +109,8 @@ with sync_playwright() as playwright:
         expect(page.get_by_text("Nothing waits for the server")).to_be_visible(
             timeout=PATIENCE
         )
-        assert page.evaluate(IS_KEPT)
+        state = page.evaluate(WORKER_STATE, WORKER_PATIENCE)
+        assert state == "activated", f"the worker is still {state}"
         first = build(page)
         assert page.evaluate("async (file) => (await fetch(file)).status", FILE) == 403
         say("signed in")
