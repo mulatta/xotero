@@ -1160,7 +1160,7 @@ these functions in a browser.
 | `host/room.ts` | Whether the disk is full, and which bytes go from it |
 | `host/leave.ts` | The end of an owner: it gives the database up, the user signs out, or an order deletes the copy |
 | `host/file.ts` | A file that is attached, opened, unpinned or linked |
-| `host/remote.ts` | What only the server answers: a search in the files, a translation and a change of a group |
+| `host/remote.ts` | What only the server answers: a search in the files, a translation, the members of a group and a change of a group |
 | `host/disk.ts`, `host/sqlite.ts` | The files of an account, and SQLite |
 | `host/translation.ts` | The reasons why a [lookup, a conversion or an export](#identifiers-files-of-references-and-export) brought nothing |
 | `host/text.ts`, `host/pdf.ts` | The text of a PDF. `pdf.ts` is a worker of its own with PDF.js. It also serves the reader |
@@ -1317,6 +1317,8 @@ asks again when something that the answer depends on has changed.
 | `tags` | The tags with their colour and the number of their items |
 | `kept` | The edits and files that need a decision |
 | `account` | The id of the account, or nothing before the first list of the libraries |
+| `creation` | The [new group](#groups-and-rights) that waits for the answer of the server, or nothing |
+| `losses` | The edits and files of one library that are not at the server |
 
 - A list holds items, and the notes and files without a parent. The server keeps the
   collections and tags for items only, so a list of either has only items. The trash has
@@ -1888,50 +1890,62 @@ function without side effects, and it follows the
 `libraries` holds its answer in `rights`. The flags of the server are not in the row, so a screen
 cannot decide by itself.
 
-The rights to records and files are the flags of `GET /v1/libraries`. The other rights need the
-role. The same answer has it in `role`, which the client does not read yet. The client works it out:
-
-- The owner is the account in `ownerUserID` of the group.
-- Another account is an admin if its flags are those of an admin under the rules of the group and
-  not those of a member. It is a member in the opposite case.
-- If the rules give both the same flags, the role is not known. This is so when every member may
-  change records, and files are open to every member or closed to all. The client then says "Member
-  or admin" and does not offer the settings, although the server lets an admin change them. An admin
-  who saves such a pair of rules loses the settings in the client, and the owner has to change the
-  rules back.
-
-The flags and the rules come in two answers, and a rule can change between them. New flags beside
-old rules would make a member look like an admin. The device therefore keeps, for each library, the
-rules that its flags belong to. These are the rules of the groups that arrived between two lists
-with the same flags. The role is told when those rules and the newest ones give the same role. With
-new flags it is not known until the groups and one more list have arrived.
+The rights to records and files are the flags of `GET /v1/libraries`. The other rights follow from
+`role` in the same answer. The table `library` keeps the role beside the flags, so the two are always
+of the same moment. The rules of the group come in another answer and decide nothing. The screens use
+them only to say why something is not allowed.
 
 **The groups on the device.** The row `groups` of the table `meta` holds the answer of
-`GET /v1/groups`, and the row `rules` holds the rules that the flags belong to. A list of the
-libraries that has a group sets the row `groups due`, and the lane of the groups asks while it is
-there. If a group has another version than the stored one, or its flags belong to no known rules,
-the device asks for the list of the libraries once more. A group that is missing from the answer
-keeps its record until the list lacks its library. A change of a role or a rule therefore reaches an
-open tab with the next list, which is at most 30 seconds away.
+`GET /v1/groups`. A list of the libraries that has a group sets the row `groups due`, and the lane of
+the groups asks while it is there. If a group has another version than the stored one, the device asks
+for the list of the libraries once more. A group that is missing from the answer keeps its record
+until the list lacks its library. A change of a role or a rule therefore reaches an open tab with the
+next list, which is at most 30 seconds away.
 
-**The dialog of a group.** `frame/group.tsx` creates a group, changes its name, its description and
-its two rules, adds, promotes and removes a member, hands the group over and deletes it. Each
-control is there only with its right. An open question goes away with the right to its answer. A
-text that the user types while a change is under way stays in its field. The client does not ask for
-the list of the members yet, so the owner types the account id of a person. A person finds their own
-id in this dialog and under "New group".
+**The dialog of a group.** `frame/group.tsx` shows the role of the user and the members. With the right
+to it, the user changes the name, the description and the two rules, manages the members and deletes the
+group. Each control is there only with its right. An open question goes away with the right to its
+answer. A text that the user types while a change is under way stays in its field.
 
-`Client.group` in `host/tab.ts` sends such a change once and never puts it into the outbox. Without
-a connection the dialog says that the change needs the server. The client does not repeat a request
-without an answer, because the server may have made the change. A browser can repeat it by itself
-when the connection breaks before the answer begins. The version stops a second change of a group.
-The worker makes an id for each creation, and the server makes one group for one id. A user who
-presses the button again after no answer came can get a second group. With or without an answer the
-worker asks for both lists. After an answer it answers the tab when the new groups are
-stored, or after 5 seconds. The next change then names the new version.
+The dialog asks for the [members](API.md#members-of-a-group) when it opens and when the version of the
+group changes. The device does not store them, so without a connection a new dialog has no list. Other
+people chose the names. The dialog shows a name as text, cut at 100 characters and without line breaks
+and marks that turn the direction of the text. Two people can have one name, so the account id is
+beside each. The owner picks a person in the list to change their role, to remove them or to
+make them the owner. To add a person, the owner types their account id. A person finds their own id in
+this dialog and under "New group".
+
+**Leaving.** An admin or a member leaves with a button in the dialog. The question before it says that
+the copies of the library are deleted, and counts the edits and files of this library that are not at the
+server (`losses`). They are not lost: they wait under the
+[changes to decide](#an-ended-session-an-order-and-lost-access), as after a removal. The owner has no
+such button, and the dialog says to hand the group over first.
+
+**One change, one request.** `Client.group` in `host/tab.ts` sends a change once and never puts it into
+the outbox. Without a connection the dialog says that the change needs the server. The client does not
+repeat a request without an answer, because the server may have made the change. A browser can repeat it
+by itself when the connection breaks before the answer begins. The version stops a second change of a
+group. With or without an answer the worker asks for both lists. After an answer it answers the tab when
+the new groups are stored, or after 5 seconds. The next change then names the new version. After a
+deletion and after leaving it does not wait.
+
+**One press, one group.** The dialog for a new group makes the id of the group and keeps it until the
+server has used it. Before the worker sends the request, it writes the id and the name into the row
+`creation` of `meta`. A press after a lost answer sends the same id, also when another tab has taken the
+database over. A page that opens again starts the dialog with the kept id and name. A tab without
+"Remember this device" loses the row when it closes.
+
+| What the server says to a [repeated id](API.md#a-new-group) | What the screen does |
+| --- | --- |
+| `201`, the answer of the first request | It opens the group |
+| `409`, because the first request had another name or the group was deleted since | It says that an earlier press made the group. The next press has a new id |
+| No answer, `500` or `503` | It keeps the id. After no answer it says that another press makes no second group |
+
+The row goes with a `201`, with a `409`, and when a list of the libraries has the group. An open dialog
+whose group arrives in the list closes and opens the group.
 
 **A group that is gone.** The page names each library that left the list and says that the group was
-deleted or the user was removed. The server does not tell the two apart. The line goes when the
+deleted, or the user left or was removed. The list does not tell these apart. The line goes when the
 library is back in the list. What happens to the copy and to the edits is under
 [lost access](#an-ended-session-an-order-and-lost-access).
 
