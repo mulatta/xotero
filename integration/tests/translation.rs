@@ -80,6 +80,7 @@ fn article() -> Value {
             "tags": [{"tag": "first tag", "type": 1}],
             "title": "A made-up title",
             "DOI": DOI,
+            "attachments": 2,
             "libraryCatalog": "Example",
             "publicationTitle": "Journal of Examples"
         },
@@ -130,7 +131,7 @@ async fn a_lookup_sends_the_identifier_alone_and_returns_values_that_a_creation_
             "values": article_values(),
             "tags": ["first tag"],
             "notes": ["<p>A note</p>"]
-        }]})
+        }], "dropped": {"fields": ["libraryCatalog"], "files": 2}})
     );
     let asked = lookups.asked();
     assert_eq!(asked.len(), 1);
@@ -403,7 +404,10 @@ async fn another_status_is_refused_and_no_result_is_an_empty_list() {
     }
     let nothing = looked_up(&rig, "5").await;
     assert_eq!(nothing.status, StatusCode::OK, "{nothing:?}");
-    assert_eq!(nothing.json(), json!({"items": []}));
+    assert_eq!(
+        nothing.json(),
+        json!({"items": [], "dropped": {"fields": [], "files": 0}})
+    );
 }
 
 #[tokio::test]
@@ -507,7 +511,10 @@ async fn a_third_lookup_waits_for_a_slot_and_is_served_when_one_is_free() {
     for request in [first, second] {
         let response = request.await.expect("a held lookup");
         assert_eq!(response.status, StatusCode::OK, "{response:?}");
-        assert_eq!(response.json(), json!({"items": []}));
+        assert_eq!(
+            response.json(),
+            json!({"items": [], "dropped": {"fields": [], "files": 0}})
+        );
     }
     let response = third.await.expect("the waiting lookup");
     assert_eq!(response.status, StatusCode::OK, "{response:?}");
@@ -583,7 +590,7 @@ async fn a_conversion_sends_the_file_alone_to_the_process_for_files() {
             "values": article_values(),
             "tags": ["first tag"],
             "notes": ["<p>A note</p>"]
-        }]})
+        }], "dropped": {"fields": ["libraryCatalog"], "files": 2}})
     );
     let asked = files.asked();
     assert_eq!(asked.len(), 1);
@@ -633,7 +640,7 @@ async fn a_hostile_answer_to_a_conversion_is_refused() {
         "5" => Reply::Whole(answer(
             "500 Internal Server Error",
             "text/plain",
-            b"No suitable translators found",
+            b"Internal Server Error",
         )),
         "6" => Reply::Whole(
             format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n[", MOST + 1).into_bytes(),
@@ -668,6 +675,46 @@ async fn a_hostile_answer_to_a_conversion_is_refused() {
     assert_eq!(slow.json(), json!({"code": "translation_slow"}));
     let lines: Vec<String> = files.asked().into_iter().map(|asked| asked.line).collect();
     assert_eq!(lines, ["POST /import HTTP/1.1"; 8]);
+}
+
+#[tokio::test]
+async fn a_file_that_no_translator_knows_is_told_from_a_service_that_fails() {
+    const UNKNOWN: &[u8] = b"No suitable translators found";
+    fn failing(asked: &Asked) -> Reply {
+        let failed =
+            |body: &[u8]| Reply::Whole(answer("500 Internal Server Error", "text/plain", body));
+        match asked.text().as_str() {
+            "2" => failed(b"Internal Server Error"),
+            "3" => failed(b"No suitable translators found. And more"),
+            "4" => failed(b"No suitable"),
+            "5" => Reply::Whole(answer("400 Bad Request", "text/plain", UNKNOWN)),
+            "6" => Reply::Whole(
+                b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 40\r\n\r\nNo suitable"
+                    .to_vec(),
+            ),
+            "7" => Reply::Endless(
+                b"HTTP/1.1 500 Internal Server Error\r\nTransfer-Encoding: chunked\r\n\r\n"
+                    .to_vec(),
+                format!("10000\r\n{}\r\n", "a".repeat(0x10000)).into_bytes(),
+                Duration::ZERO,
+            ),
+            _ => failed(UNKNOWN),
+        }
+    }
+    let (lookups, files) = (fake(failing).await, fake(failing).await);
+    let rig = rig(vec![(LOOKUP, lookups.socket()), (FILES, files.socket())]).await;
+
+    let unreadable = converted(&rig, b"1".to_vec()).await;
+    assert_eq!(
+        unreadable.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{unreadable:?}"
+    );
+    assert_eq!(unreadable.json(), json!({"code": "file_unreadable"}));
+    for file in ["2", "3", "4", "5", "6", "7"] {
+        refused(&converted(&rig, file.into()).await, "status");
+    }
+    refused(&looked_up(&rig, "1").await, "status");
 }
 
 #[tokio::test]

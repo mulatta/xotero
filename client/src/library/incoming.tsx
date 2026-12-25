@@ -8,18 +8,18 @@ import {
   useRef,
   useState,
 } from "react";
-import { type Creator, type RecordId, routes } from "../api/generated.ts";
+import { type Creator, type Dropped, type RecordId, routes } from "../api/generated.ts";
 import { texts } from "../frame/texts.ts";
 import type { Trouble } from "../host/tab.ts";
 import { clean, plainOf } from "../note/tree.ts";
 import { Button } from "../ui/button.tsx";
 import { Dialog } from "../ui/dialog.tsx";
 import {
+  type Arrived,
   addFound,
-  fileNamesIn,
+  arrivedOf,
   identifiersOf,
   type Incoming,
-  incomingOf,
   linesWithout,
   readReferences,
   type Unread,
@@ -35,6 +35,7 @@ import { useIsOpen, useStay, useTrouble } from "./waiting.ts";
 const MOST = 100;
 const FEW = 5;
 const BEGIN = 2_000;
+const NAMES = 60;
 
 export interface Adding {
   readonly place: RecordId | null;
@@ -82,8 +83,19 @@ function Item({ item: { values, tags, notes } }: { item: Incoming }) {
   );
 }
 
-export function LeftOut({ items, places }: { items: readonly Incoming[]; places: number }) {
-  const { leavesOut, left } = texts.incoming;
+const wordsOfField = (name: string): string =>
+  Object.hasOwn(texts.dropped, name)
+    ? texts.dropped[name as keyof typeof texts.dropped]
+    : plain(name, 40);
+
+export function LeftOut({
+  items,
+  dropped,
+}: {
+  items: readonly Incoming[];
+  dropped: readonly Dropped[];
+}) {
+  const { leavesOut, left, andMore } = texts.incoming;
   const [parts, unknown] = useMemo(
     () => [
       partsOf(...items.map(({ removed }) => removed)),
@@ -91,14 +103,22 @@ export function LeftOut({ items, places }: { items: readonly Incoming[]; places:
     ],
     [items],
   );
+  const fields = [...new Set(dropped.flatMap((one) => one.fields))];
+  const named = fields.slice(0, NAMES).map(wordsOfField).join(", ");
+  const files = dropped.reduce((sum, one) => sum + one.files, 0);
+  if (parts === null && unknown === "" && fields.length === 0 && files === 0) {
+    return null;
+  }
   return (
     <div className="left-out">
       <p>{leavesOut}</p>
       <ul>
-        {places > 0 && <li>{left.files(places)}</li>}
+        {files > 0 && <li>{left.files(files)}</li>}
         {parts !== null && <li>{left.parts(plain(parts))}</li>}
         {unknown !== "" && <li>{left.unknown(plain(unknown))}</li>}
-        <li>{left.other}</li>
+        {fields.length > 0 && (
+          <li>{left.fields(andMore(named, Math.max(0, fields.length - NAMES)))}</li>
+        )}
       </ul>
     </div>
   );
@@ -110,7 +130,7 @@ function IncomingDialog({
   onAdded,
   onStored,
   items,
-  places = 0,
+  dropped,
   said,
   isAsking,
   trouble,
@@ -122,7 +142,7 @@ function IncomingDialog({
   title: string;
   onStored?: (stored: ReadonlySet<Incoming>) => void;
   items: readonly Incoming[];
-  places?: number;
+  dropped: readonly Dropped[];
   said: string | null;
   isAsking: boolean;
   trouble: string | null;
@@ -214,15 +234,15 @@ function IncomingDialog({
           {isAdding ? incoming.adding : said}
         </p>
         {preview}
-        {items.length > 0 && <LeftOut items={items} places={places} />}
+        {items.length > 0 && <LeftOut items={items} dropped={dropped} />}
       </form>
     </Dialog>
   );
 }
 
-type Answered = readonly Incoming[] | Trouble;
-const isFound = (answer: Answered | undefined): answer is readonly Incoming[] =>
-  Array.isArray(answer);
+type Answered = Arrived | Trouble;
+const isFound = (answer: Answered | undefined): answer is Arrived =>
+  answer !== undefined && "items" in answer;
 const isFinal = (answer: Answered | undefined) =>
   isFound(answer) || answer?.why === "identifier" || answer?.why === "too large";
 
@@ -232,7 +252,7 @@ function answerWords(answer: Answered | undefined): string | null {
     return incoming.waits;
   }
   if (isFound(answer)) {
-    return answer.length === 0 ? incoming.nothing : null;
+    return answer.items.length === 0 ? incoming.nothing : null;
   }
   return answer.why === "too large" ? trouble.identifier : wordsOf(answer, "lookup");
 }
@@ -248,14 +268,11 @@ export function AddByIdentifier({ typed, ...adding }: Adding & { typed: RefObjec
   const [asking, setAsking] = useState<{ n: number; all: number } | null>(null);
   useStay(text.trim() !== "");
   const identifiers = useMemo(() => identifiersOf(text), [text]);
-  const items = useMemo(
-    () =>
-      identifiers.flatMap((one) => {
-        const answer = answers.get(one);
-        return isFound(answer) ? answer : [];
-      }),
+  const arrived = useMemo(
+    () => identifiers.map((one) => answers.get(one)).filter(isFound),
     [identifiers, answers],
   );
+  const items = useMemo(() => arrived.flatMap((answer) => answer.items), [arrived]);
   const open = identifiers.filter((one) => !isFinal(answers.get(one)));
   const wasAsked = identifiers.some((one) => answers.has(one));
   const canLookUp = canAsk && row.rights.records && asking === null && open.length > 0;
@@ -274,7 +291,7 @@ export function AddByIdentifier({ typed, ...adding }: Adding & { typed: RefObjec
         setTrouble(given.trouble);
         break;
       }
-      const answer = given.answer === null ? given.trouble : given.answer.items.map(incomingOf);
+      const answer = given.answer === null ? given.trouble : arrivedOf(given.answer);
       setAnswers((now) => new Map(now).set(identifier, answer));
     }
     setAsking(null);
@@ -287,11 +304,16 @@ export function AddByIdentifier({ typed, ...adding }: Adding & { typed: RefObjec
       onStored={(stored) => {
         typed.current = linesWithout(typed.current, (one) => {
           const answer = answers.get(one);
-          return isFound(answer) && answer.length > 0 && answer.every((item) => stored.has(item));
+          return (
+            isFound(answer) &&
+            answer.items.length > 0 &&
+            answer.items.every((item) => stored.has(item))
+          );
         });
         setText(typed.current);
       }}
       items={items}
+      dropped={arrived.map((answer) => answer.dropped)}
       isAsking={asking !== null}
       said={
         asking !== null
@@ -313,7 +335,7 @@ export function AddByIdentifier({ typed, ...adding }: Adding & { typed: RefObjec
                   <bdi className="identifier">{plain(one, 200)}</bdi>
                   {words !== null && <span className="quiet">{words}</span>}
                   {isFound(answer) &&
-                    answer
+                    answer.items
                       .slice(0, MOST)
                       .map((item, n) => <Item key={`${one} ${n}`} item={item} />)}
                 </li>
@@ -358,11 +380,6 @@ export function AddByIdentifier({ typed, ...adding }: Adding & { typed: RefObjec
   );
 }
 
-interface Read {
-  readonly items: readonly Incoming[];
-  readonly places: number;
-}
-
 function unreadWords(why: Unread, { name, size }: File): string {
   const { unread } = texts.incoming;
   const shown = plain(name, 100);
@@ -378,7 +395,7 @@ export function AddFromFile(adding: Adding) {
   const { trouble, canAsk, setTrouble } = useTrouble();
   const [file, setFile] = useState<File | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
-  const [read, setRead] = useState<Read | null>(null);
+  const [read, setRead] = useState<Arrived | null>(null);
   const [isReading, setIsReading] = useState(false);
   const last = useRef<File | null>(null);
   useStay(file !== null);
@@ -397,11 +414,12 @@ export function AddFromFile(adding: Adding) {
       if (!isLast()) {
         return;
       }
-      if (given.answer === null) {
-        setTrouble(given.trouble);
+      if (given.answer !== null) {
+        setRead(arrivedOf(given.answer));
+      } else if (given.trouble.why === "unreadable") {
+        setProblem(wordsOf(given.trouble, "convert"));
       } else {
-        const places = fileNamesIn(references.text);
-        setRead({ items: given.answer.items.map(incomingOf), places });
+        setTrouble(given.trouble);
       }
     }
     setIsReading(false);
@@ -428,7 +446,7 @@ export function AddFromFile(adding: Adding) {
       {...adding}
       title={incoming.byFile}
       items={items}
-      places={read?.places ?? 0}
+      dropped={read === null ? [] : [read.dropped]}
       isAsking={isReading}
       said={
         isReading

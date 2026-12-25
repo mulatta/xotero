@@ -1101,7 +1101,8 @@ A lookup and a conversion answer with the same body.
       "tags": ["first tag"],
       "notes": ["<p>A note of the entry</p>"]
     }
-  ]
+  ],
+  "dropped": {"fields": ["journalAbbreviation", "libraryCatalog"], "files": 1}
 }
 ```
 
@@ -1113,6 +1114,16 @@ A lookup and a conversion answer with the same body.
 - `notes` holds the texts of notes as HTML. A client sends one
   `note.create` for each, with the item as `parent`, and sanitizes the text
   as it does for any note.
+- `dropped` holds the names of the fields that xotero has no field for, and
+  the number of files that were left out. It speaks of all items together.
+  - `fields` has each name once, in Zotero's spelling and sorted. A field
+    without a value is not named. A newer server can send a name that a
+    client does not know.
+  - `files` counts the files that the translation server found for the items.
+    A page that it only links to is no file. The translation server tells
+    this number only with the
+    [change that xotero's package makes](DESIGN.md#two-processes). With
+    another build of it `files` is `0`.
 
 The translation server answers in Zotero's names. xotero maps each item
 type to one of its own types, each creator type to one of its four roles,
@@ -1121,8 +1132,9 @@ type without a counterpart becomes `document`, `report`, `chapter`,
 `article` or `webpage`. A creator type without a counterpart becomes
 `author` when it is the first creator type of its item type, and
 `contributor` otherwise. A field without a counterpart, such as
-`libraryCatalog`, is dropped, and so are files that the translation server
-names.
+`libraryCatalog`, is left out, and so are files. `dropped` names both. It does
+not name a type or a creator type that changed, nor what the translation
+server itself left out of a file or of the answer of another service.
 
 xotero refuses an answer as a whole when one part of it breaks a rule. The
 [answers to a whole request](#answers-of-the-three-routes) list the rules.
@@ -1135,10 +1147,22 @@ body that is empty or is not UTF-8 gets `400` with `{"code":"malformed"}`,
 and a larger body gets `413`.
 
 xotero passes the file on as it is and does not check that it is RIS or
-BibTeX. The translation server answers its status `500` both for a file
-that it cannot read and for a fault of its own, so both get `502` with the
-rule `status`. A file with one value above a limit is refused as a whole,
-with the rule `limit`.
+BibTeX. A file in no format that the translation server knows gets `422`
+with `{"code":"file_unreadable"}`. A service that fails gets `502`, `503` or
+`504`.
+
+Two kinds of damaged files get another answer:
+
+- A file that the translation server recognizes and then fails on gets `502`
+  with the rule `status`. An example is a BibTeX file with `@string{a = }`
+  before an entry. The translation server answers this file as it answers a
+  fault of its own, so xotero cannot tell the two apart. A process that ends
+  while it reads a file gives the rule `broken`, whatever ended it.
+- A file that the translation server reads in part gets `200` with the
+  entries that it found. The list can be empty.
+
+A file with one value above a limit is refused as a whole, with the rule
+`limit`.
 
 ### Export
 
@@ -1199,6 +1223,7 @@ of an account.
 | `400` | `{"code":"identifier"}` | The text has none of the four [forms](#lookup). |
 | `404` | Empty | The library of an export is unknown, or the credential does not reach it. |
 | `413` | Empty | The request is over one of the first six [limits](#limits-of-the-three-routes). |
+| `422` | `{"code":"file_unreadable"}` | The file to convert is in no format that the translation process knows. |
 | `502` | `{"code":"translation_refused","rule":"<rule>"}` | xotero refused the answer of the translation process. The table below lists the rules. |
 | `503` | `{"code":"translation_missing"}` | The deployment has no translation process for this route, or the process does not accept connections. The answer has no `Retry-After`. |
 | `503` | `{"code":"translation_busy"}` | The request waited 30 seconds for the translation process, with `Retry-After: 1`. |
@@ -1211,11 +1236,11 @@ can change the 30 seconds for an answer.
 
 | Rule | The answer of the translation process |
 | --- | --- |
-| `status` | Has another status than `200`. A redirect is one, and xotero does not follow it. A lookup takes `501` as "nothing found". |
+| `status` | Has another status than `200`. A redirect is one, and xotero does not follow it. A lookup takes `501` as "nothing found". A conversion takes `500` with the text `No suitable translators found` as a file that cannot be read. |
 | `broken` | Breaks off, or is not HTTP. |
 | `size` | Is larger than its limit, or holds more entries than the limit. |
 | `json` | Is not JSON. |
-| `shape` | Is JSON of another shape: no list, an item without a type, a value that is no text, a creator or a tag with another key, a note without its item, two fields that map to one field. An exported file that is not UTF-8 has this rule too. |
+| `shape` | Is JSON of another shape: no list, an item without a type, a value that is no text, a creator or a tag with another key, a note without its item, a number of files that is no whole number below 2^32, two fields that map to one field. An exported file that is not UTF-8 has this rule too. |
 | `field` | Names a field that the mapping does not know. |
 | `type` | Names an item type or a creator type that the mapping does not know. |
 | `limit` | Holds a value above a [limit](#limits) of a command. |

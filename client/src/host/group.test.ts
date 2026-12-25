@@ -151,6 +151,14 @@ describe("a change of a group", () => {
     expect(why).toEqual(refusals.map(([, why]) => ({ done: false, why })));
   });
 
+  test("stops the client when the server finds it too old", async () => {
+    const state = one.client.watch({ ask: "state" });
+    state.subscribe(() => {});
+    answers = [() => refusal(426, "client_too_old")];
+    const done = await ask(rename);
+    expect([done, state.get()?.tooOld]).toEqual([{ done: false, why: "too old" }, true]);
+  });
+
   test("says when the server was not reached, and sends nothing later", async () => {
     answers = [
       () => {

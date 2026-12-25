@@ -22,6 +22,7 @@ VL  - 12
 PY  - 2020
 KW  - first tag
 N1  - A note of the entry
+L1  - file:///home/a.pdf
 ER  - 
 """
 
@@ -159,7 +160,9 @@ with subtest("xotero converts and exports through the process for files"):
 
     status, body = request("/v1/convert", ris, token, "text/plain")
     assert status == "200", (status, body)
-    converted = json.loads(body)["items"]
+    answer = json.loads(body)
+    assert answer["dropped"] == {"fields": ["journalAbbreviation"], "files": 1}, answer
+    converted = answer["items"]
     assert converted == [
         {
             "values": {
@@ -174,6 +177,17 @@ with subtest("xotero converts and exports through the process for files"):
             "notes": ["<p>A note of the entry</p>"],
         }
     ], converted
+
+    for file, wanted, code in (
+        ("TY-JOUR\nTI-Broken", "422", {"code": "file_unreadable"}),
+        (
+            "\n@string{a = }\n@article{b, title = {T}}",
+            "502",
+            {"code": "translation_refused", "rule": "status"},
+        ),
+    ):
+        status, body = request("/v1/convert", file, token, "text/plain")
+        assert (status, json.loads(body)) == (wanted, code), (file, status, body)
 
     listed = json.loads(
         machine.succeed(

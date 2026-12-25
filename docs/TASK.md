@@ -171,6 +171,9 @@ answers, so they come before the candidate as well.
 The server part of 1322 is done. [API.md](API.md#a-new-group) describes the id of a new group and the
 [members](API.md#members-of-a-group). The client does not use them yet.
 
+1323 is done. [API.md](API.md#items-of-an-answer) says what an answer names as left out, and
+[Conversion](API.md#conversion) when a broken file and a failing service cannot be told apart.
+
 1327 is done. [DESIGN.md](DESIGN.md#changes-to-decide) says what a refused note holds until the user
 decides.
 

@@ -14,6 +14,7 @@ const groupRefusals: Partial<Record<number, Extract<GroupDone, { done: false }>[
   409: "conflict",
   412: "changed",
   413: "invalid",
+  426: "too old",
   428: "invalid",
   507: "too large",
 };
@@ -26,7 +27,7 @@ interface Around {
 }
 
 export function openRemote({ isDone }: Store, { stop, sessions, sync, isOnline }: Around) {
-  const { live, signed, stopTooOld } = sessions;
+  const { live, signed } = sessions;
 
   const searched = async ({ library, words }: Asks["search"]): Promise<Found | undefined> => {
     if (live() === null) {
@@ -43,11 +44,13 @@ export function openRemote({ isDone }: Store, { stop, sessions, sync, isOnline }
     const why =
       status === 401
         ? "signed out"
-        : status >= 500
-          ? "slow"
-          : status === 0
-            ? "not reached"
-            : "denied";
+        : status === 426
+          ? "too old"
+          : status >= 500
+            ? "slow"
+            : status === 0
+              ? "not reached"
+              : "denied";
     return { attachments: null, why };
   };
   const translated = async ({
@@ -69,11 +72,7 @@ export function openRemote({ isDone }: Store, { stop, sessions, sync, isOnline }
     if (result.ok) {
       return { answer: result.answer };
     }
-    const trouble = troubleOf(result.failure);
-    if (trouble.why === "too old") {
-      stopTooOld();
-    }
-    return { answer: null, trouble };
+    return { answer: null, trouble: troubleOf(result.failure) };
   };
   const sendGroup = (ask: GroupAsk): Promise<Result<CreatedGroup | null>> => {
     if (ask.do === "create") {

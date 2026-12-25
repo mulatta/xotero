@@ -24,6 +24,7 @@ pub(crate) enum Problem {
     TooManyWords,
     TextTooSlow,
     Identifier,
+    FileUnreadable,
     TranslationMissing,
     TranslationBusy,
     TranslationSlow,

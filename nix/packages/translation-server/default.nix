@@ -77,6 +77,11 @@ buildNpmPackage {
         chmod -R u+w ${path}
       '') gitlinks
     )}
+    # Upstream leaves the files of an item out of its answer and does not say so.
+    substituteInPlace modules/utilities/utilities_item.js --replace-fail \
+      'newItems = [newItem];' \
+      'newItems = [newItem];
+      newItem.attachments = (item.attachments || []).filter(({ snapshot }) => snapshot !== false).length;'
   '';
 
   # node-config resolves ./config from the CWD; bind to loopback unless the

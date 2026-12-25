@@ -76,6 +76,7 @@ export type Opened =
         | "no file"
         | "missing"
         | "denied"
+        | "too old"
         | "not reached"
         | "damaged"
         | "disk full"
@@ -91,6 +92,7 @@ export type Linked =
         | "no file"
         | "missing"
         | "denied"
+        | "too old"
         | "not reached"
         | "replaced"
         | "failed"
@@ -100,7 +102,14 @@ export type Found =
   | Matches
   | {
       readonly attachments: null;
-      readonly why: "denied" | "slow" | "not reached" | "signed out" | "failed" | Refused;
+      readonly why:
+        | "denied"
+        | "slow"
+        | "not reached"
+        | "signed out"
+        | "too old"
+        | "failed"
+        | Refused;
     };
 
 type OfGroup = { readonly group: GroupId; readonly version: number };
@@ -118,6 +127,7 @@ export type GroupDone =
       readonly done: false;
       readonly why:
         | "signed out"
+        | "too old"
         | "not reached"
         | "unanswered"
         | "denied"

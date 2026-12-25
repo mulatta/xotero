@@ -163,7 +163,8 @@ export function openFiles(
     library: LibraryId;
     attachment: RecordId;
   }): Promise<
-    { url: string } | { url: null; why: "denied" | "missing" | "no file" | "not reached" }
+    | { url: string }
+    | { url: null; why: "denied" | "missing" | "no file" | "too old" | "not reached" }
   > => {
     const result = await signed("download", { params });
     if (result.ok) {
@@ -177,7 +178,9 @@ export function openFiles(
           ? "missing"
           : status === 404
             ? "no file"
-            : "not reached";
+            : status === 426
+              ? "too old"
+              : "not reached";
     return { url: null, why };
   };
   const linked = async ({

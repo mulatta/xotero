@@ -9,13 +9,15 @@ use reqwest::StatusCode;
 use tokio::time::Instant;
 
 use super::identifier::Identifier;
-use super::zotero::{self, Item, Refusal};
+use super::zotero::{self, Found, Refusal};
 use crate::domain::UserId;
 use crate::http::routes::Work;
 use crate::limits::{CONVERT_ANSWER, EXPORT_ANSWER, LOOKUP_ANSWER};
 use crate::turns::{Pass, Turns};
 
 const SLOTS: usize = 2;
+// The import endpoint of Zotero's translation server gives this text with its status 500.
+const UNKNOWN: &[u8] = b"No suitable translators found";
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 enum Side {
@@ -45,6 +47,7 @@ pub(crate) enum Failure {
     Missing,
     Busy,
     Slow,
+    Unreadable,
     Refused(Refusal),
 }
 
@@ -128,6 +131,27 @@ impl Translation {
     }
 }
 
+async fn read(response: &mut reqwest::Response, most: usize) -> Result<Vec<u8>, Failure> {
+    if response
+        .content_length()
+        .is_some_and(|length| length > most as u64)
+    {
+        return Err(Failure::Refused(Refusal::Size));
+    }
+    let mut answer = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| Failure::Refused(Refusal::Broken))?
+    {
+        if chunk.len() > most - answer.len() {
+            return Err(Failure::Refused(Refusal::Size));
+        }
+        answer.extend_from_slice(&chunk);
+    }
+    Ok(answer)
+}
+
 struct Slot {
     http: reqwest::Client,
     time: Duration,
@@ -156,26 +180,13 @@ impl Slot {
                 }
             })?;
             let status = response.status();
-            if status != StatusCode::OK {
-                return Ok((status, Vec::new()));
-            }
-            if response
-                .content_length()
-                .is_some_and(|length| length > most as u64)
-            {
-                return Err(Failure::Refused(Refusal::Size));
-            }
-            let mut answer = Vec::new();
-            while let Some(chunk) = response
-                .chunk()
-                .await
-                .map_err(|_| Failure::Refused(Refusal::Broken))?
-            {
-                if chunk.len() > most - answer.len() {
-                    return Err(Failure::Refused(Refusal::Size));
+            let answer = match status {
+                StatusCode::OK => read(&mut response, most).await?,
+                StatusCode::INTERNAL_SERVER_ERROR => {
+                    read(&mut response, UNKNOWN.len()).await.unwrap_or_default()
                 }
-                answer.extend_from_slice(&chunk);
-            }
+                _ => Vec::new(),
+            };
             Ok((status, answer))
         };
         tokio::time::timeout(self.time, whole)
@@ -187,7 +198,7 @@ impl Slot {
 pub(crate) struct LookupSlot(Slot);
 
 impl LookupSlot {
-    pub(crate) async fn lookup(&self, identifier: &Identifier) -> Result<Vec<Item>, Failure> {
+    pub(crate) async fn lookup(&self, identifier: &Identifier) -> Result<Found, Failure> {
         let asked = Bytes::copy_from_slice(identifier.as_str().as_bytes());
         let (status, answer) = self
             .0
@@ -195,7 +206,7 @@ impl LookupSlot {
             .await?;
         match status {
             StatusCode::OK => zotero::parse(&answer).map_err(Failure::Refused),
-            StatusCode::NOT_IMPLEMENTED => Ok(Vec::new()),
+            StatusCode::NOT_IMPLEMENTED => Ok(Found::default()),
             _ => Err(Failure::Refused(Refusal::Status)),
         }
     }
@@ -204,13 +215,14 @@ impl LookupSlot {
 pub(crate) struct FilesSlot(Slot);
 
 impl FilesSlot {
-    pub(crate) async fn convert(&self, file: Bytes) -> Result<Vec<Item>, Failure> {
+    pub(crate) async fn convert(&self, file: Bytes) -> Result<Found, Failure> {
         let (status, answer) = self
             .0
             .exchange("/import", "text/plain; charset=utf-8", file, CONVERT_ANSWER)
             .await?;
         match status {
             StatusCode::OK => zotero::parse(&answer).map_err(Failure::Refused),
+            StatusCode::INTERNAL_SERVER_ERROR if answer == UNKNOWN => Err(Failure::Unreadable),
             _ => Err(Failure::Refused(Refusal::Status)),
         }
     }

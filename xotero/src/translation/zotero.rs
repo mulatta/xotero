@@ -1,5 +1,5 @@
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::marker::PhantomData;
 
 use serde::ser::SerializeMap;
@@ -54,6 +54,18 @@ pub struct Item {
     notes: Vec<String>,
 }
 
+#[derive(Default, serde::Serialize)]
+struct Dropped {
+    fields: BTreeSet<&'static str>,
+    files: u32,
+}
+
+#[derive(Default)]
+pub struct Found {
+    items: Vec<Item>,
+    dropped: Dropped,
+}
+
 struct Values {
     kind: &'static str,
     named: Vec<(&'static str, Value)>,
@@ -74,7 +86,7 @@ fn written(value: &impl serde::Serialize) -> String {
     serde_json::to_string(value).unwrap_or_default()
 }
 
-pub fn answer(items: Vec<Item>) -> String {
+pub fn answer(Found { items, dropped }: Found) -> String {
     let mut text = String::from(r#"{"items":["#);
     for (at, item) in items.into_iter().enumerate() {
         if at > 0 {
@@ -82,7 +94,9 @@ pub fn answer(items: Vec<Item>) -> String {
         }
         text.push_str(&written(&item));
     }
-    text.push_str("]}");
+    text.push_str(r#"],"dropped":"#);
+    text.push_str(&written(&dropped));
+    text.push('}');
     text
 }
 
@@ -159,6 +173,7 @@ struct Entry {
     key: Option<String>,
     parent: Option<String>,
     note: Option<String>,
+    attachments: Option<u32>,
     creators: Vec<Credited>,
     tags: Vec<Tagged>,
     fields: Vec<(String, String)>,
@@ -192,6 +207,7 @@ impl<'de> serde::Deserialize<'de> for Entry {
                         "key" => once(&mut entry.key, map.next_value()?)?,
                         "parentItem" => once(&mut entry.parent, map.next_value()?)?,
                         "note" => once(&mut entry.note, map.next_value()?)?,
+                        "attachments" => once(&mut entry.attachments, map.next_value()?)?,
                         "version" => once(&mut version, map.next_value::<u64>()?)?,
                         "creators" => once(&mut creators, map.next_value::<Counted<Credited>>()?)?,
                         "tags" => once(&mut tags, map.next_value::<Counted<Tagged>>()?)?,
@@ -254,7 +270,7 @@ fn creator(credited: Credited) -> Result<Option<Creator>, Refusal> {
     })
 }
 
-fn item(entry: Entry) -> Result<Item, Refusal> {
+fn item(entry: Entry, dropped: &mut Dropped) -> Result<Item, Refusal> {
     if entry.parent.is_some() || entry.note.is_some() {
         return Err(Refusal::Shape);
     }
@@ -262,12 +278,19 @@ fn item(entry: Entry) -> Result<Item, Refusal> {
     let creators = usize::from(!entry.creators.is_empty());
     let mut values = Vec::with_capacity(entry.fields.len() + creators);
     let mut bytes = kind.len();
+    dropped.files = dropped
+        .files
+        .saturating_add(entry.attachments.unwrap_or_default());
     for (name, text) in entry.fields {
         let Some(field) = named(&FIELDS, &name) else {
-            if DROPPED.contains(&name.as_str()) {
-                continue;
+            let field = DROPPED
+                .iter()
+                .find(|field| **field == name)
+                .ok_or(Refusal::Field)?;
+            if !text.is_empty() {
+                dropped.fields.insert(field);
             }
-            return Err(Refusal::Field);
+            continue;
         };
         if text.is_empty() {
             continue;
@@ -311,7 +334,7 @@ fn item(entry: Entry) -> Result<Item, Refusal> {
 
 #[derive(Default)]
 struct Items {
-    found: Vec<Item>,
+    found: Found,
     keys: HashMap<String, usize>,
 }
 
@@ -324,18 +347,19 @@ impl Items {
             let parent = *self.keys.get(&parent).ok_or(Refusal::Shape)?;
             let note = Value::Text(text);
             schema::bytes(Form::NoteText, &note)?;
-            let (Value::Text(text), Some(parent)) = (note, self.found.get_mut(parent)) else {
+            let (Value::Text(text), Some(parent)) = (note, self.found.items.get_mut(parent)) else {
                 return Err(Refusal::Shape);
             };
             parent.notes.push(text);
             return Ok(());
         }
         if let Some(key) = entry.key.take() {
-            if self.keys.insert(key, self.found.len()).is_some() {
+            if self.keys.insert(key, self.found.items.len()).is_some() {
                 return Err(Refusal::Shape);
             }
         }
-        self.found.push(item(entry)?);
+        let item = item(entry, &mut self.found.dropped)?;
+        self.found.items.push(item);
         Ok(())
     }
 }
@@ -366,7 +390,7 @@ impl<'de> serde::Deserialize<'de> for Items {
     }
 }
 
-pub fn parse(answer: &[u8]) -> Result<Vec<Item>, Refusal> {
+pub fn parse(answer: &[u8]) -> Result<Found, Refusal> {
     LEFT.with(|left| left.set(ANSWER_ENTRIES));
     REFUSED.with(|refused| refused.set(None));
     match serde_json::from_slice::<Items>(answer) {
@@ -579,7 +603,7 @@ const FIELDS: [(&str, &str); 62] = [
     ("websiteTitle", "publication"),
 ];
 
-const DROPPED: [&str; 59] = [
+pub const DROPPED: [&str; 59] = [
     "PMCID",
     "applicationNumber",
     "archiveLocation",
@@ -1092,7 +1116,47 @@ mod tests {
                 },
                 "tags": ["first tag", "second tag"],
                 "notes": ["<p>A note</p>"]
-            }]}))
+            }], "dropped": {"fields": ["journalAbbreviation", "libraryCatalog"], "files": 0}}))
+        );
+    }
+
+    #[test]
+    fn a_field_without_a_counterpart_is_named_once_and_files_are_counted() {
+        let answer = json!([
+            {"itemType": "book", "title": "A", "numPages": "12", "attachments": 2},
+            {"itemType": "map", "title": "B", "scale": "1:100", "mapType": "", "attachments": 0},
+            {"itemType": "book", "title": "C", "numPages": "34", "attachments": 1}
+        ]);
+        assert_eq!(
+            parsed(&answer).expect("an answer")["dropped"],
+            json!({"fields": ["numPages", "scale"], "files": 3})
+        );
+        let most = json!([
+            {"itemType": "book", "attachments": u32::MAX},
+            {"itemType": "book", "attachments": u32::MAX}
+        ]);
+        assert_eq!(
+            parsed(&most).expect("an answer")["dropped"]["files"],
+            json!(u32::MAX)
+        );
+        for files in [
+            json!(-1),
+            json!(1.5),
+            json!("1"),
+            json!([{"title": "x"}]),
+            json!(1_u64 << 32),
+        ] {
+            let answer = json!([{"itemType": "book", "attachments": files}]);
+            assert_eq!(refused(&answer), Refusal::Shape, "{answer}");
+        }
+        let every: serde_json::Map<String, Json> = DROPPED
+            .iter()
+            .map(|name| ((*name).to_owned(), json!("a value")))
+            .chain([("itemType".to_owned(), json!("document"))])
+            .collect();
+        assert_eq!(
+            parsed(&json!([every])).expect("an answer")["dropped"]["fields"],
+            json!(DROPPED.as_slice())
         );
     }
 
@@ -1116,7 +1180,7 @@ mod tests {
                 {"values": {"type": "chapter", "publication": "A book"}, "tags": [], "notes": []},
                 {"values": {"type": "patent", "number": "7", "date": "2001"},
                  "tags": [], "notes": []}
-            ]}))
+            ], "dropped": {"fields": [], "files": 0}}))
         );
     }
 
@@ -1240,7 +1304,7 @@ mod tests {
             Some(Refusal::Size)
         );
         assert_eq!(
-            parse(entries(ANSWER_ENTRIES).as_bytes()).map(|items| items.len()),
+            parse(entries(ANSWER_ENTRIES).as_bytes()).map(|found| found.items.len()),
             Ok(ANSWER_ENTRIES)
         );
         let tags = format!(
@@ -1368,7 +1432,7 @@ mod tests {
                            "creators": [{"role": "author", "family": "Doe", "given": "Jane"}]},
                 "tags": ["t"],
                 "notes": []
-            }]}))
+            }], "dropped": {"fields": [], "files": 0}}))
         );
     }
 }

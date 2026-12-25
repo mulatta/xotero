@@ -505,6 +505,12 @@ translation server takes it from `NODE_CONFIG` as `{"port": {"fd": 3}}`. A
 process starts at the first connection. A Unix socket is the transport
 because the process for files has no network at all, loopback included.
 
+`pkgs.translation-server` changes two places of the pinned source. The limit
+of a JSON body is 32 MB, so that an export fits. Each item of an answer has
+`attachments`, the number of its files, because the upstream program leaves
+the files out and does not say so. A link to a page, which the translators
+mark with `snapshot: false`, does not count.
+
 xotero reads the two paths from `XOTERO_TRANSLATION_LOOKUP_SOCKET` and
 `XOTERO_TRANSLATION_FILES_SOCKET`. A route whose variable is not set answers
 503 with `translation_missing`.
@@ -550,13 +556,14 @@ the internet and was not measured.
 - **To the process for files.** A conversion sends the bytes of the file.
   An export sends the item type, the fields, the creators and the present
   tags of each item, in Zotero's names.
-- **From either process.** xotero reads at most the limit of bytes and
-  waits at most the time limit. It follows no redirect and takes status 200
-  only. `zotero::parse` reads the answer into typed structs with a limit on
-  the number of entries, and builds no general JSON tree. It maps each
-  name through the tables and checks each value with the rules of
-  `item.create` in `sync/schema.rs`. One name that the tables lack, or one
-  value above a limit, refuses the whole answer.
+- **From either process.** xotero reads at most the limit of bytes and waits
+  at most the time limit. It follows no redirect and takes an answer from
+  status 200 only. Of a `500` it reads at most 29 bytes, the length of the
+  text that no translator knows the file. `zotero::parse` reads the answer
+  into typed structs with a limit on the number of entries, and builds no
+  general JSON tree. It maps each name through the tables and checks each
+  value with the rules of `item.create` in `sync/schema.rs`. One name that
+  the tables lack, or one value above a limit, refuses the whole answer.
 
 A request carries `Content-Type` and the body and no credential. xotero
 opens a new connection for each request to a translation process.
@@ -569,7 +576,9 @@ four tables, written by hand.
 
 - `ITEM_TYPES` maps each of Zotero's item types to one of the 14 types.
 - `FIELDS` maps a Zotero field to a field of xotero, and `DROPPED` lists the
-  Zotero fields that have none.
+  Zotero fields that have none. The answer names a field with the text of
+  this table, so no text of the translation server gets into
+  [`dropped`](API.md#items-of-an-answer).
 - `ROLES` maps each creator type to one of the four roles.
 - `SHAPES` gives, for each of the 14 types, the Zotero type that an export
   sends, the creator type of an author, and the Zotero name of each field
@@ -578,7 +587,8 @@ four tables, written by hand.
 The tables cover version 44 of Zotero's schema, which the pinned
 translation server brings. Nothing in the repository compares the tables
 with that schema. When the pin moves, a new name of the schema refuses the
-answers that hold it until the tables follow.
+answers that hold it until the tables follow. The text of the `500` can
+change too, and `nixos-translation` then fails.
 
 An export needs the name of the type, because the pinned RIS translator
 ignores a base name such as `publisher` on a thesis. A field that the Zotero
@@ -1363,6 +1373,11 @@ aside, for changes and for the texts of large notes. The list of the libraries, 
 | `409` | It asks for the list of the libraries, which names the new epoch |
 | `426` | All lanes stop, and `state` says that the client is too old. The user can go on editing, and the outbox goes out after the update |
 
+A `426` to a request that a user waits for stops the lanes too. `signed` in `host/session.ts` sends
+a search in the files, a change of a group, a download, a link and a translation, and it is the one
+place that hears a `426` for them. The answer to the user says that the client is too old, and no
+other reason.
+
 An edit put aside after `500` is tried again after a minute, and the wait doubles up to an
 hour. After `400` or `413` it is tried once a day. A new build of the client tries all of
 them at once.
@@ -1922,12 +1937,13 @@ until the user clicks "Add". It names what is left out:
   form.
 - Fields and types that this version of the client does not know. An unknown type becomes
   `document`.
-- The number of places in the file that name an attached file. The server drops these files and does
-  not say so, so the client counts the lines `L1`, `L2` and `L4` of RIS and the fields `file`, `pdf`,
-  `path` and `sentelink` of BibTeX, from which the translation server makes files. It reads the
-  brackets and quotes of a BibTeX entry, so the layout of the file does not matter.
-- Fields without a counterpart in xotero. The server drops them too, so the dialog can only say that
-  this happens.
+- The number of files that the service named, and the fields that xotero has no field for, both from
+  [`dropped`](API.md#items-of-an-answer). `texts.dropped` has words for each field that the server
+  can name. The type of `droppedFields` in the generated types makes a missing one an error of the
+  compiler. A name that this version does not know is shown as it is, cut at 40 letters. The line has
+  at most 60 names and says how many more there are.
+
+When nothing is left out, the dialog says nothing about it.
 
 **Adding.** Each item becomes an `item.create`, one `item.tag` for each tag, one `note.create` for
 each note, and an `item.collect` when a collection is open. They go into the log of edits like the
@@ -1954,7 +1970,9 @@ already. The file lacks changes that have not reached the server, and the dialog
 | No service | `translation_missing` | Offers "Try again" |
 | Busy | `translation_busy`, or another `503` with `Retry-After` | "Try again" waits for the seconds that the server names |
 | Too slow | `504` | Offers "Try again" |
-| Refused answer | `translation_refused` | Says that the file could not be read for the rule `status` of a file, and else names the rule |
+| Broken file | `file_unreadable` | Says that the file is damaged or no RIS or BibTeX. It does not offer "Try again", because the same file gets the same answer |
+| Failed service | `translation_refused` with the rule `status` or `broken` for a file | Says that the service failed on this file, offers "Try again", and says that an entry may be damaged if it fails again. The two [cannot be told apart](API.md#conversion) |
+| Refused answer | `translation_refused` with another rule, or for an identifier | Names the rule |
 | Signed out | The session has ended, or `401` after a refresh | Says so at once, and sends nothing once the device knows |
 | No right to add | The account may not change the records | Says so in the open dialog, and "Add" does nothing. Without the right the menu "New" is not there |
 

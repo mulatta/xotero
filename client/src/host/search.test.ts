@@ -87,4 +87,12 @@ describe("a search in the text of the files", () => {
     answers = [() => refusal(401), () => refusal(401)];
     expect(await search("a")).toEqual({ attachments: null, why: "signed out" });
   });
+
+  test("stops the client when the server finds it too old", async () => {
+    const state = one.client.watch({ ask: "state" });
+    state.subscribe(() => {});
+    answers = [() => refusal(426, "client_too_old")];
+    const found = await search("a");
+    expect([found, state.get()?.tooOld]).toEqual([{ attachments: null, why: "too old" }, true]);
+  });
 });

@@ -64,6 +64,68 @@ export const itemTypes = [
   "webpage",
 ] as const;
 
+export const droppedFields = [
+  "PMCID",
+  "applicationNumber",
+  "archiveLocation",
+  "artworkMedium",
+  "artworkSize",
+  "assignee",
+  "audioFileType",
+  "audioRecordingFormat",
+  "code",
+  "codeNumber",
+  "committee",
+  "conferenceName",
+  "country",
+  "court",
+  "eventPlace",
+  "filingDate",
+  "format",
+  "genre",
+  "history",
+  "interviewMedium",
+  "issuingAuthority",
+  "journalAbbreviation",
+  "legalStatus",
+  "legislativeBody",
+  "letterType",
+  "libraryCatalog",
+  "manuscriptType",
+  "mapType",
+  "meetingName",
+  "numPages",
+  "numberOfVolumes",
+  "organization",
+  "originalDate",
+  "originalPlace",
+  "originalPublisher",
+  "partNumber",
+  "partTitle",
+  "postType",
+  "presentationType",
+  "priorityDate",
+  "priorityNumbers",
+  "programmingLanguage",
+  "references",
+  "reportType",
+  "reporter",
+  "runningTime",
+  "scale",
+  "section",
+  "seriesNumber",
+  "seriesText",
+  "seriesTitle",
+  "session",
+  "status",
+  "system",
+  "thesisType",
+  "type",
+  "versionNumber",
+  "videoRecordingFormat",
+  "websiteType",
+] as const;
+
 export type ItemType = (typeof itemTypes)[number];
 
 export const creatorRoles = [
@@ -223,7 +285,8 @@ export type Matches = { attachments: Array<RecordId>, more: boolean, };
 
 export type Lookup = { identifier: string, };
 export type FoundItem = { values: Values<"item">, tags: Array<string>, notes: Array<string>, };
-export type FoundItems = { items: Array<FoundItem>, };
+export type Dropped = { fields: Array<string>, files: number, };
+export type FoundItems = { items: Array<FoundItem>, dropped: Dropped, };
 export type ExportFormat = "ris" | "bibtex";
 export type Export = { records: Array<RecordId>, format: ExportFormat, };
 
@@ -266,6 +329,7 @@ export const problemCodes = [
   "too_many_words",
   "text_too_slow",
   "identifier",
+  "file_unreadable",
   "translation_missing",
   "translation_busy",
   "translation_slow",
@@ -273,7 +337,7 @@ export const problemCodes = [
 ] as const;
 
 export type TranslationRule = "status" | "broken" | "size" | "json" | "shape" | "field" | "type" | "limit";
-export type Problem = { "code": "malformed" } | { "code": "epoch_changed" } | { "code": "denied" } | { "code": "client_too_old", lowest: number, } | { "code": "delete_copy" } | { "code": "file_too_large" } | { "code": "not_uploaded" } | { "code": "file_missing" } | { "code": "file_changed" } | { "code": "too_many_words" } | { "code": "text_too_slow" } | { "code": "identifier" } | { "code": "translation_missing" } | { "code": "translation_busy" } | { "code": "translation_slow" } | { "code": "translation_refused", rule: TranslationRule, };
+export type Problem = { "code": "malformed" } | { "code": "epoch_changed" } | { "code": "denied" } | { "code": "client_too_old", lowest: number, } | { "code": "delete_copy" } | { "code": "file_too_large" } | { "code": "not_uploaded" } | { "code": "file_missing" } | { "code": "file_changed" } | { "code": "too_many_words" } | { "code": "text_too_slow" } | { "code": "identifier" } | { "code": "file_unreadable" } | { "code": "translation_missing" } | { "code": "translation_busy" } | { "code": "translation_slow" } | { "code": "translation_refused", rule: TranslationRule, };
 
 export const routes = {
   login: { method: "POST", path: "/v1/auth/login", signed: false, sends: "json", answers: "json", bytes: 65536 },

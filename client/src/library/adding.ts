@@ -1,4 +1,12 @@
-import { type FoundItem, fields, itemTypes, type RecordId, routes } from "../api/generated.ts";
+import {
+  type Dropped,
+  type FoundItem,
+  type FoundItems,
+  fields,
+  itemTypes,
+  type RecordId,
+  routes,
+} from "../api/generated.ts";
 import type { Draft, Many } from "../core/command.ts";
 import { unset } from "../host/tab.ts";
 import { clean, htmlOf } from "../note/tree.ts";
@@ -73,6 +81,16 @@ export function incomingOf({ values, tags, notes }: FoundItem): Incoming {
     removed,
   };
 }
+
+export interface Arrived {
+  readonly items: readonly Incoming[];
+  readonly dropped: Dropped;
+}
+
+export const arrivedOf = ({ items, dropped }: FoundItems): Arrived => ({
+  items: items.map(incomingOf),
+  dropped,
+});
 
 function draftsOf(
   { client, library }: At,
@@ -160,50 +178,3 @@ export async function readReferences(
   }
   return isReferences(text) ? { text } : { why: "format" };
 }
-
-const attaching = new Set(["file", "path", "pdf", "sentelink"]);
-
-function filesOfBibtex(text: string): number {
-  let count = 0;
-  let depth = 0;
-  let closer = "}";
-  let field = "";
-  let isQuoted = false;
-  let isAwaited = false;
-  for (const [token] of text.matchAll(/\\.|@[a-z]+\s*[{(]|[{}"=,)]|[^\\@{}"=,)]+|[\\@]/gis)) {
-    const isBetween = depth === 1 && !isQuoted;
-    if (depth === 0) {
-      if (/^@(?!string|preamble|comment)./i.test(token)) {
-        depth = 1;
-        closer = token.endsWith("(") ? ")" : "}";
-        field = "";
-        isQuoted = false;
-        isAwaited = false;
-      }
-    } else if (isBetween && token === closer) {
-      depth = 0;
-    } else if (isBetween && token === ",") {
-      field = "";
-      isAwaited = false;
-    } else if (isBetween && token === "=") {
-      isAwaited = attaching.has(field.trim().toLowerCase());
-    } else if (depth === 1 && token === '"') {
-      isQuoted = !isQuoted;
-    } else if (token === "}") {
-      depth = Math.max(1, depth - 1);
-    } else if (token === "{") {
-      depth += 1;
-    } else {
-      if (isAwaited && token.trim() !== "") {
-        count += 1;
-        isAwaited = false;
-      }
-      field += isBetween ? token : "";
-      depth += token.startsWith("@") && token.endsWith("{") ? 1 : 0;
-    }
-  }
-  return count;
-}
-
-export const fileNamesIn = (text: string): number =>
-  [...text.matchAll(/^[ \t]*L[124][ \t]*-[ \t]*\S/gim)].length + filesOfBibtex(text);
