@@ -15,7 +15,8 @@ const ROOM = 134_217_728;
 
 const DICTIONARY = 256;
 
-let room = Number.POSITIVE_INFINITY;
+let isCounting = false;
+let room = ROOM;
 const take = (bytes: number) => {
   room -= bytes;
   if (room < 0) {
@@ -23,21 +24,26 @@ const take = (bytes: number) => {
   }
 };
 
-// PDF.js unpacks into a Uint8Array once it finds no DecompressionStream, and has a Map in each dictionary.
+// PDF.js unpacks as it reads, and into a Uint8Array, only when it finds no DecompressionStream.
 Reflect.deleteProperty(globalThis, "DecompressionStream");
-globalThis.Uint8Array = new Proxy(Uint8Array, {
-  construct: (made, given, asked) => {
-    const array = Reflect.construct(made, given, asked);
-    take(given[0] instanceof ArrayBuffer ? 0 : array.byteLength);
-    return array;
-  },
-});
-globalThis.Map = new Proxy(Map, {
-  construct: (made, given, asked) => {
-    take(DICTIONARY);
-    return Reflect.construct(made, given, asked);
-  },
-});
+
+function countBytes(): void {
+  isCounting = true;
+  globalThis.Uint8Array = new Proxy(Uint8Array, {
+    construct: (made, given, asked) => {
+      const array = Reflect.construct(made, given, asked);
+      take(given[0] instanceof ArrayBuffer ? 0 : array.byteLength);
+      return array;
+    },
+  });
+  // PDF.js has a Map in each dictionary.
+  globalThis.Map = new Proxy(Map, {
+    construct: (made, given, asked) => {
+      take(DICTIONARY);
+      return Reflect.construct(made, given, asked);
+    },
+  });
+}
 
 class CharacterMaps extends Shipped {
   override fetch(asked: { kind: string; filename: string }): Promise<Uint8Array> {
@@ -68,6 +74,9 @@ const textOf = ({ items }: TextContent) =>
   items.map((item) => ("str" in item ? item.str + (item.hasEOL ? "\n" : "") : "")).join("");
 
 export async function* textsOf(file: Blob): AsyncGenerator<string> {
+  if (!isCounting) {
+    countBytes();
+  }
   room = ROOM + file.size;
   const { promise } = getDocument({
     range: new Stored(file),
