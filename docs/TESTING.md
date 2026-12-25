@@ -1343,8 +1343,8 @@ writes through the API makes what a scenario starts with.
   and the focus then goes to the list. The first device deletes the item permanently. Afterwards
   neither device has an entry in the library or in the trash, and none has a change to decide.
 - **A press while the page changes.** The mouse is down on a button for 11 seconds. Meanwhile the item
-  gets a file, and the notice about the copy on the device is due. The click counts, and the page
-  shows both afterwards.
+  gets a file, and the notice about the copy on the device is due. The page shows neither before the
+  click, the click counts, and the page shows both afterwards.
 
 The trial looks for controls without a name at several places. Not covered are a screen reader,
 phones, and a file that is dragged from the desktop, for which the trial makes the event itself.
@@ -1430,7 +1430,9 @@ and opens the reader. [`papers.ts`](../client/trial/papers.ts) makes the files. 
   except a drawing.
 - **The mouse.** It moves and widens an area, selects a word and a line, copies them, and follows a link
   inside the file, a small page and a row of the list. A highlight that is too long is refused.
-- **A comment.** A text that is too long stays in its field, and the reader asks before it closes. A text
+- **A comment.** A text that is too long stays in its field, and the reader asks before it closes. The
+  notice about it comes above the next annotation while the mouse is down on that one, and the click still
+  counts. A text
   that is typed slowly is stored without a click and is there after `SIGKILL`.
 - **Two devices.** They mark at once, then both without a connection. One deletes a mark while the
   other comments on it, and both comment on one mark. In the end they show the same, and the second

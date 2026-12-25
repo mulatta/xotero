@@ -1767,7 +1767,9 @@ When that part goes away too, as with a whole library, the heading of the page g
 A notice or a new line moves what is below it. A browser drops a click when the mouse goes up over
 another element than the one it went down on. While the main button of the mouse is down on a
 button, a link, a row or a collection, the page therefore keeps showing the answers that it has.
-`ui/press.ts` hears the press, and `useLive` shows the new answers after the click.
+`ui/press.ts` hears the press, and `useLive` shows the new answers after the click. The press itself
+takes the focus from a field and so begins a save. The promises that the client gives the page, such as
+that save, therefore settle after the click too (`calmed`).
 
 ### What happens to a failure
 
