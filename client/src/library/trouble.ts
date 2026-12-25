@@ -1,7 +1,7 @@
 import type { Calls } from "../api/generated.ts";
-import type { StateAnswer } from "../core/read.ts";
-import { texts } from "../frame/texts.ts";
+import type { StateAnswer } from "../core/read/state.ts";
 import type { Client, Translated, Translation, Trouble } from "../host/tab.ts";
+import { texts } from "./texts.ts";
 
 export async function translate<R extends Translation>(
   client: Client,

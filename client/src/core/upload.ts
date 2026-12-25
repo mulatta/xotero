@@ -109,6 +109,7 @@ const PDF = "application/pdf";
 const goesOn: Heard = { then: "go on", held: null };
 const waits: Heard = { then: "wait", held: null };
 
+export const everyUpload = `upload u cross join library l on l.id = u.library left join edit d on d.id = u.edit`;
 export const keptUpload = `(u.cause is not null or (l.state = 'lost' and u.state <> 'text')
   or (u.state = 'commanded' and d.state in ('aside', 'expired', 'refused')))`;
 

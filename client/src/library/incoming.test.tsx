@@ -1,9 +1,9 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, test } from "vitest";
 import { type Dropped, droppedFields, type FoundItem } from "../api/generated.ts";
-import { texts } from "../frame/texts.ts";
 import { incomingOf } from "./adding.ts";
 import { LeftOut } from "./incoming.tsx";
+import { texts } from "./texts.ts";
 
 const book = incomingOf({ values: { type: "book" }, tags: [], notes: [] });
 const shown = (items: Parameters<typeof LeftOut>[0]["items"], ...dropped: Dropped[]) =>

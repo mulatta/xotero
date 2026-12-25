@@ -23,9 +23,10 @@ import {
   useRef,
   useState,
 } from "react";
-import { texts } from "../frame/texts.ts";
+import { shared } from "../ui/texts.ts";
 import { isEmpty, schema, sliceOf, sliceOfPlain } from "./doc.ts";
 import { fromData, type Picture, type Pictures, pictureOf, readType } from "./images.ts";
+import { texts } from "./texts.ts";
 import { clean, linkOf } from "./tree.ts";
 
 export interface Handle {
@@ -181,7 +182,6 @@ export function Editor({
   addPicture,
   say,
 }: EditorProps) {
-  const { note } = texts;
   const mount = useRef<HTMLDivElement>(null);
   const bar = useRef<HTMLDivElement>(null);
   const shown = useRef<EditorView | null>(null);
@@ -198,15 +198,15 @@ export function Editor({
       return;
     }
     if (!hooks.current.canAddPictures) {
-      hooks.current.say(note.picture.noRight);
+      hooks.current.say(texts.picture.noRight);
       return;
     }
     for (const file of files) {
-      const name = file instanceof File ? file.name : note.picture.label;
+      const name = file instanceof File ? file.name : texts.picture.label;
       const type = await readType(file);
       if (type === null || type === "unread") {
-        const { unread } = texts.file.refused;
-        hooks.current.say((type === null ? note.picture.refused : unread)(name));
+        const { unread } = shared.notAdded;
+        hooks.current.say((type === null ? texts.picture.refused : unread)(name));
         continue;
       }
       const attachment = hooks.current.addPicture(file, name, type);
@@ -240,14 +240,14 @@ export function Editor({
         const type = bytes === null ? null : pictureOf(bytes);
         return bytes === null || type === null || !hooks.current.canAddPictures
           ? null
-          : hooks.current.addPicture(new Blob([bytes]), note.picture.label, type);
+          : hooks.current.addPicture(new Blob([bytes]), texts.picture.label, type);
       });
       const slice = sliceOf(tree);
       if (slice.size > 0) {
         put(slice);
         const lacking = removed.get("image") ?? 0;
         if (lacking > 0) {
-          hooks.current.say(note.picture.left(lacking));
+          hooks.current.say(texts.picture.left(lacking));
         }
         return;
       }
@@ -258,7 +258,7 @@ export function Editor({
     } else if (text !== "") {
       put(sliceOfPlain(text));
     } else if (data.files.length > 0) {
-      hooks.current.say(note.picture.refused(data.files[0]?.name ?? ""));
+      hooks.current.say(texts.picture.refused(data.files[0]?.name ?? ""));
     }
   };
 
@@ -314,7 +314,7 @@ export function Editor({
         role: "textbox",
         "aria-multiline": "true",
         "aria-label": label,
-        "data-placeholder": note.placeholder,
+        "data-placeholder": texts.placeholder,
         ...(isEmpty(state.doc) ? { "data-empty": "" } : {}),
       }),
       nodeViews: {
@@ -323,7 +323,7 @@ export function Editor({
           const attachment = String(node.attrs["attachment"]);
           const alt = String(node.attrs["alt"]);
           dom.className = "note-picture";
-          dom.alt = alt || note.picture.loading;
+          dom.alt = alt || texts.picture.loading;
           for (const side of ["width", "height"] as const) {
             if (node.attrs[side] !== null) {
               dom[side] = Number(node.attrs[side]);
@@ -334,7 +334,7 @@ export function Editor({
               dom.src = shot.address;
               dom.alt = alt;
             } else if (shot.state === "none") {
-              dom.alt = alt || note.picture.none[shot.why];
+              dom.alt = alt || texts.picture.none[shot.why];
             }
           };
           show(pictures.get(attachment));
@@ -427,7 +427,7 @@ export function Editor({
       stops[(at + step + stops.length) % stops.length]?.focus();
     }
   };
-  const toggles: readonly (readonly [keyof typeof note.marks, MarkType])[] = [
+  const toggles: readonly (readonly [keyof typeof texts.marks, MarkType])[] = [
     ["strong", marks.strong],
     ["em", marks.em],
     ["underline", marks.underline],
@@ -443,7 +443,7 @@ export function Editor({
     const typed = linking.href.trim();
     const href = typed === "" ? null : (linkOf(typed) ?? linkOf(`https://${typed}`));
     if (typed !== "" && href === null) {
-      setLinking({ ...linking, why: note.link.wrong });
+      setLinking({ ...linking, why: texts.link.wrong });
       return;
     }
     link(view, href);
@@ -457,19 +457,19 @@ export function Editor({
         ref={bar}
         className="note-bar"
         role="toolbar"
-        aria-label={note.bar}
+        aria-label={texts.bar}
         aria-orientation="horizontal"
         onKeyDown={onBarKey}
       >
         <select
-          aria-label={note.style}
+          aria-label={texts.style}
           tabIndex={0}
           value={state === undefined ? "paragraph null" : styleOf(state)}
           onChange={({ target }) => run(setStyle(target.value))}
         >
           {STYLES.map(([name, level]) => (
             <option key={`${name} ${level}`} value={`${name} ${level}`}>
-              {name === "heading" ? note.styles.heading(level) : note.styles[name]}
+              {name === "heading" ? texts.styles.heading(level) : texts.styles[name]}
             </option>
           ))}
         </select>
@@ -480,12 +480,12 @@ export function Editor({
             tabIndex={-1}
             className={`note-tool note-tool-${name}`}
             aria-pressed={state !== undefined && isMarked(state, type)}
-            aria-label={note.marks[name]}
-            title={note.marks[name]}
+            aria-label={texts.marks[name]}
+            title={texts.marks[name]}
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => run(toggleMark(type))}
           >
-            {note.signs[name]}
+            {texts.signs[name]}
           </button>
         ))}
         <button
@@ -493,7 +493,7 @@ export function Editor({
           tabIndex={-1}
           className="note-tool"
           aria-pressed={state !== undefined && linkedOf(state) !== null}
-          title={note.link.title}
+          title={texts.link.title}
           onMouseDown={(event) => event.preventDefault()}
           onClick={() =>
             view !== null &&
@@ -501,7 +501,7 @@ export function Editor({
             setLinking({ href: linkedOf(view.state)?.href ?? "", why: null })
           }
         >
-          {note.link.button}
+          {texts.link.button}
         </button>
         {(
           [
@@ -516,11 +516,11 @@ export function Editor({
             tabIndex={-1}
             className="note-tool"
             aria-pressed={state !== undefined && isInside(state, type)}
-            title={note.blocks[name].title}
+            title={texts.blocks[name].title}
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => run(command)}
           >
-            {note.blocks[name].button}
+            {texts.blocks[name].button}
           </button>
         ))}
         {canAddPictures && (
@@ -528,11 +528,11 @@ export function Editor({
             type="button"
             tabIndex={-1}
             className="note-tool"
-            title={note.picture.title}
+            title={texts.picture.title}
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => document.getElementById(chooser)?.click()}
           >
-            {note.picture.button}
+            {texts.picture.button}
           </button>
         )}
         <button
@@ -540,22 +540,22 @@ export function Editor({
           tabIndex={-1}
           className="note-tool"
           disabled={!can(undo)}
-          title={note.undo.title}
+          title={texts.undo.title}
           onMouseDown={(event) => event.preventDefault()}
           onClick={() => run(undo)}
         >
-          {note.undo.button}
+          {texts.undo.button}
         </button>
         <button
           type="button"
           tabIndex={-1}
           className="note-tool"
           disabled={!can(redo)}
-          title={note.redo.title}
+          title={texts.redo.title}
           onMouseDown={(event) => event.preventDefault()}
           onClick={() => run(redo)}
         >
-          {note.redo.button}
+          {texts.redo.button}
         </button>
         <input
           id={chooser}
@@ -563,7 +563,7 @@ export function Editor({
           accept="image/png,image/jpeg,image/gif,image/webp"
           multiple
           hidden
-          aria-label={note.picture.title}
+          aria-label={texts.picture.title}
           onChange={({ target }) => {
             const files = [...(target.files ?? [])];
             target.value = "";
@@ -573,7 +573,7 @@ export function Editor({
       </div>
       {linking !== null && (
         <div className="note-link">
-          <label htmlFor={address}>{note.link.address}</label>
+          <label htmlFor={address}>{texts.link.address}</label>
           <input
             id={address}
             value={linking.href}
@@ -596,7 +596,7 @@ export function Editor({
             }}
           />
           <button type="button" className="text-button" onClick={applyLink}>
-            {linking.href.trim() === "" ? note.link.remove : note.link.apply}
+            {linking.href.trim() === "" ? texts.link.remove : texts.link.apply}
           </button>
           {linking.why !== null && (
             <p id={`${address}-why`} className="why" role="alert">

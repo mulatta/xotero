@@ -67,14 +67,6 @@ export const texts = {
     ink: "Draw",
   },
   unknownType: "Annotation of another kind",
-  colours: {
-    "#f5c400": "Yellow",
-    "#e5484d": "Red",
-    "#30a46c": "Green",
-    "#0b84d8": "Blue",
-    "#8e4ec6": "Purple",
-    "#7c7f88": "Grey",
-  } as Readonly<Record<string, string>>,
 
   selection: {
     label: "The selected text",

@@ -1,6 +1,5 @@
 import { type FormEvent, useId, useRef, useState } from "react";
 import type { ExportFormat, RecordId } from "../api/generated.ts";
-import { texts } from "../frame/texts.ts";
 import { Button } from "../ui/button.tsx";
 import { Dialog } from "../ui/dialog.tsx";
 import { useAnswer } from "../ui/live.ts";
@@ -10,6 +9,7 @@ import { familyOf } from "./edits.ts";
 import { Collected, collectExport, fileNameOf } from "./exporting.ts";
 import { orderOf } from "./list.tsx";
 import { download, plain } from "./plain.ts";
+import { texts } from "./texts.ts";
 import { wordsOf } from "./trouble.ts";
 import { useIsOpen, useTrouble } from "./waiting.ts";
 

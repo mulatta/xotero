@@ -1,11 +1,13 @@
 import { type RefObject, useEffect, useId, useState } from "react";
 import type { ItemType, RecordId } from "../api/generated.ts";
 import { itemTypes } from "../api/generated.ts";
+import type { Cell } from "../core/cells.ts";
 import type { Draft } from "../core/command.ts";
-import type { Cell, ChildRow, CollectionRow, RecordAnswer } from "../core/read.ts";
-import { texts } from "../frame/texts.ts";
+import type { ChildRow, RecordAnswer } from "../core/read/record.ts";
+import type { CollectionRow } from "../core/scope.ts";
 import { Button } from "../ui/button.tsx";
 import { useAnswer } from "../ui/live.ts";
+import { shared } from "../ui/texts.ts";
 import { useLast } from "./ask.ts";
 import { useChain } from "./chain.ts";
 import { Creators } from "./creators.tsx";
@@ -21,6 +23,7 @@ import { dayOf, plain } from "./plain.ts";
 import type { Selection } from "./selection.ts";
 import { AddFiles, OpenAddress, type Shown, textOf } from "./shown.tsx";
 import { Tags } from "./tags.tsx";
+import { texts } from "./texts.ts";
 import { fieldsOf, hiddenBy, type TextField } from "./types.ts";
 
 const long: readonly TextField[] = ["title", "abstract", "extra", "rights"];
@@ -193,7 +196,7 @@ function ItemPart({
     <Field
       key={name}
       id={`${item} ${name}`}
-      label={texts.fields[name]}
+      label={shared.fields[name]}
       cell={cells[name]}
       isLong={long.includes(name)}
       isReadOnly={isReadOnly}
@@ -263,7 +266,7 @@ function Type({ answer, isReadOnly }: { answer: Shown<"item">; isReadOnly: boole
       </label>
       {isReadOnly ? (
         <span id={id} className="field-text">
-          {from === null ? texts.item.noType : texts.types[from]}
+          {from === null ? texts.item.noType : shared.types[from]}
         </span>
       ) : (
         <select
@@ -274,7 +277,7 @@ function Type({ answer, isReadOnly }: { answer: Shown<"item">; isReadOnly: boole
           {from === null && <option value="">{texts.item.noType}</option>}
           {itemTypes.map((type) => (
             <option key={type} value={type}>
-              {texts.types[type]}
+              {shared.types[type]}
             </option>
           ))}
         </select>

@@ -9,17 +9,17 @@ import {
   useState,
 } from "react";
 import { type Creator, type Dropped, type RecordId, routes } from "../api/generated.ts";
-import { texts } from "../frame/texts.ts";
 import type { Trouble } from "../host/tab.ts";
 import { clean, plainOf } from "../note/tree.ts";
 import { Button } from "../ui/button.tsx";
 import { Dialog } from "../ui/dialog.tsx";
+import { shared } from "../ui/texts.ts";
 import {
   type Arrived,
   addFound,
   arrivedOf,
-  identifiersOf,
   type Incoming,
+  identifiersOf,
   linesWithout,
   readReferences,
   type Unread,
@@ -29,6 +29,7 @@ import type { Changed } from "./edits.ts";
 import { partsOf } from "./note.tsx";
 import { plain, sizeOf } from "./plain.ts";
 import { AddFiles } from "./shown.tsx";
+import { texts } from "./texts.ts";
 import { stopsAll, translate, wordsOf } from "./trouble.ts";
 import { useIsOpen, useStay, useTrouble } from "./waiting.ts";
 
@@ -46,7 +47,8 @@ const nameOf = ({ name, family, given }: Creator) =>
   name ?? [family, given].filter(Boolean).join(", ");
 
 function Item({ item: { values, tags, notes } }: { item: Incoming }) {
-  const { incoming, types, list } = texts;
+  const { incoming, list } = texts;
+  const { types } = shared;
   const { type = "document", title = "", creators = [], date = "", publication = "" } = values;
   const [first] = creators;
   const about = [

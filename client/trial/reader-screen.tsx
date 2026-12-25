@@ -1,7 +1,9 @@
 import { useState } from "react";
 import type { LibraryId, RecordId } from "../src/api/generated.ts";
 import type { Draft, Many } from "../src/core/command.ts";
-import type { Answer, AnnotationRow, LibraryRow, Question } from "../src/core/read.ts";
+import type { AnnotationRow } from "../src/core/read/annotations.ts";
+import type { LibraryRow } from "../src/core/read/libraries.ts";
+import type { Answer, Question } from "../src/core/read.ts";
 import type { ContentProps } from "../src/frame/content.tsx";
 import type { Client, Live } from "../src/host/tab.ts";
 import { Reader } from "../src/reader/reader.tsx";

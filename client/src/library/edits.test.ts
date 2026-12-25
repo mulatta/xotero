@@ -2,8 +2,12 @@ import { describe, expect, test, vi } from "vitest";
 import { homeId, recordId } from "../../test/rows.ts";
 import { live } from "../../test/situations.ts";
 import type { CommandId, Kind, RecordId } from "../api/generated.ts";
+import type { Cell } from "../core/cells.ts";
 import type { Base, Draft, Seen } from "../core/command.ts";
-import type { Cell, CellOfRecord, CollectionRow, FamilyRow, Question } from "../core/read.ts";
+import type { CellOfRecord } from "../core/read/cell.ts";
+import type { FamilyRow } from "../core/read/family.ts";
+import type { Question } from "../core/read.ts";
+import type { CollectionRow } from "../core/scope.ts";
 import type { Attached, Client, Saved } from "../host/tab.ts";
 import {
   addFiles,

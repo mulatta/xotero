@@ -17,7 +17,8 @@ import type {
   UserId,
 } from "../api/generated.ts";
 import type { Creation } from "../core/copy.ts";
-import type { LibraryRow, StateAnswer } from "../core/read.ts";
+import type { LibraryRow } from "../core/read/libraries.ts";
+import type { StateAnswer } from "../core/read/state.ts";
 import type { Team } from "../core/rights.ts";
 import type { Client, GroupAsk, GroupDone } from "../host/tab.ts";
 import { useKeptFocus } from "../library/focus.ts";

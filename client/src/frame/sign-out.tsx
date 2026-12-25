@@ -2,7 +2,8 @@ import { useEffect, useState } from "react";
 import type { Client } from "../host/tab.ts";
 import { Button } from "../ui/button.tsx";
 import { Dialog } from "../ui/dialog.tsx";
-import { texts, type Work } from "./texts.ts";
+import type { Work } from "../ui/format.ts";
+import { texts } from "./texts.ts";
 
 type Losses = Awaited<ReturnType<Client["losses"]>>;
 

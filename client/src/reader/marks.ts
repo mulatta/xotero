@@ -1,6 +1,8 @@
 import type { Fields, LibraryId, RecordId, Sha256 } from "../api/generated.ts";
+import type { Cell } from "../core/cells.ts";
 import type { Draft, Many } from "../core/command.ts";
-import type { AnnotationRow, Cell, KeptEdit } from "../core/read.ts";
+import type { AnnotationRow } from "../core/read/annotations.ts";
+import type { KeptEdit } from "../core/read/kept.ts";
 import { type MarkType, type Place, pagesOf, positionOf, writtenPosition } from "./position.ts";
 
 export const colours = ["#f5c400", "#e5484d", "#30a46c", "#0b84d8", "#8e4ec6", "#7c7f88"] as const;

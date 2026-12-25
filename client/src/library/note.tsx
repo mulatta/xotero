@@ -1,6 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { type LibraryId, limits } from "../api/generated.ts";
-import { texts } from "../frame/texts.ts";
 import type { Client } from "../host/tab.ts";
 import { docOf, treeOf } from "../note/doc.ts";
 import { Editor, type Handle } from "../note/editor.tsx";
@@ -12,6 +11,7 @@ import { useDesk } from "./desk.ts";
 import { addImage, saveText } from "./edits.ts";
 import { About } from "./field.tsx";
 import type { Shown } from "./shown.tsx";
+import { texts } from "./texts.ts";
 import type { Here } from "./typing.ts";
 
 const MOST_PARTS = 8;

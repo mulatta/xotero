@@ -1,5 +1,5 @@
 import type { GroupChange, LibraryId, UserId } from "../api/generated.ts";
-import type { LibraryRow } from "../core/read.ts";
+import type { LibraryRow } from "../core/read/libraries.ts";
 import type { Team } from "../core/rights.ts";
 import type { GroupAsk, GroupDone } from "../host/tab.ts";
 import { plain } from "../library/plain.ts";

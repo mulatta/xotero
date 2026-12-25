@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import type { GroupId, LibraryId, Role, UserId } from "../api/generated.ts";
-import type { LibraryRow } from "../core/read.ts";
+import type { LibraryRow } from "../core/read/libraries.ts";
 import { rightsOf, type Team } from "../core/rights.ts";
 import type { GroupDone } from "../host/tab.ts";
 import {

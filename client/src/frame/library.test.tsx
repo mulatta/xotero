@@ -1,10 +1,11 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, test } from "vitest";
+import { live, stateWith } from "../../test/situations.ts";
 import type { GroupId, LibraryId } from "../api/generated.ts";
-import type { LibraryRow, StateAnswer } from "../core/read.ts";
+import type { LibraryRow } from "../core/read/libraries.ts";
+import type { StateAnswer } from "../core/read/state.ts";
 import { rightsOf, type Team } from "../core/rights.ts";
 import type { Client } from "../host/tab.ts";
-import { live, stateWith } from "../../test/situations.ts";
 import { Library } from "./library.tsx";
 import { noticesOf, type Situation, summaryOf } from "./notices.ts";
 import type { Frame } from "./place.ts";

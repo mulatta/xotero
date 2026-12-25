@@ -1,0 +1,72 @@
+import { count } from "../ui/format.ts";
+
+export const texts = {
+  placeholder: "Write a note",
+  bar: "Form of the text",
+  style: "Kind of paragraph",
+  styles: {
+    paragraph: "Paragraph",
+    heading: (level: number | null) => `Heading ${level}`,
+    code_block: "Code",
+  },
+  marks: {
+    strong: "Bold (Ctrl+B)",
+    em: "Italic (Ctrl+I)",
+    underline: "Underline (Ctrl+U)",
+    strike: "Strike through (Ctrl+Shift+X)",
+    code: "Code (Ctrl+E)",
+    sub: "Subscript (Ctrl+,)",
+    sup: "Superscript (Ctrl+.)",
+  },
+  signs: {
+    strong: "B",
+    em: "I",
+    underline: "U",
+    strike: "S",
+    code: "</>",
+    sub: "x₂",
+    sup: "x²",
+  },
+  blocks: {
+    bullets: { button: "• List", title: "List (Ctrl+Shift+8)" },
+    numbers: { button: "1. List", title: "Numbered list (Ctrl+Shift+7)" },
+    quote: { button: "Quote", title: "Quote (Ctrl+Shift+9)" },
+  },
+  link: {
+    button: "Link",
+    title: "Link (Ctrl+K)",
+    address: "Address of the link",
+    apply: "Set the link",
+    remove: "Remove the link",
+    wrong: "A link needs a web address, such as https://example.org.",
+  },
+  undo: { button: "Undo", title: "Undo (Ctrl+Z)" },
+  redo: { button: "Redo", title: "Redo (Ctrl+Y)" },
+  picture: {
+    button: "Image",
+    title: "Add an image",
+    label: "Image",
+    loading: "Image is loading",
+    none: {
+      "no file": "This image has no file yet",
+      missing: "The file of this image is lost on the server",
+      denied: "You may not read the files of this library",
+      "too old": "This version is too old for the server to send this image. Update it first",
+      "not reached": "This image is not on this device, and the server did not answer",
+      damaged: "The file of this image is damaged",
+      "disk full": "The disk is full, so this image cannot be loaded",
+      failed: "This image could not be loaded",
+      "no picture": "This file is not an image that xotero shows",
+      "too large": "This image is too large to show",
+      "another copy": "This tab can no longer load the image",
+      "another build": "This tab can no longer load the image",
+      "signing out": "This tab can no longer load the image",
+      "deleted by order": "This tab can no longer load the image",
+    },
+    noRight: "You may not add files to this library, so the image is not added.",
+    refused: (name: string) =>
+      `${name} is not added. A note takes images as PNG, JPEG, GIF or WebP.`,
+    left: (n: number) =>
+      `${count(n, "image")} of another site ${n === 1 ? "is" : "are"} left out. xotero loads no image from other sites. Save the image and add it as a file.`,
+  },
+};

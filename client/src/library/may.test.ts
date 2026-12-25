@@ -1,8 +1,8 @@
 import { expect, test } from "vitest";
 import type { GroupId, LibraryId } from "../api/generated.ts";
 import { rightsOf, type Team } from "../core/rights.ts";
-import { texts } from "../frame/texts.ts";
 import { whyNot } from "./may.ts";
+import { texts } from "./texts.ts";
 
 const said = texts.rights;
 

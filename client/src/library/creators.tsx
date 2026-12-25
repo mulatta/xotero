@@ -1,11 +1,11 @@
 import { type FocusEvent, useId, useRef, useState } from "react";
 import { type Creator, type CreatorRole, creatorRoles } from "../api/generated.ts";
-import type { Cell } from "../core/read.ts";
-import { texts } from "../frame/texts.ts";
+import type { Cell } from "../core/cells.ts";
 import { MenuButton } from "../ui/menu.tsx";
 import { cleanedCreators } from "./edits.ts";
 import { About, useTyping } from "./field.tsx";
 import { plain } from "./plain.ts";
+import { texts } from "./texts.ts";
 import type { Here, Store } from "./typing.ts";
 
 const SHOWN = 30;

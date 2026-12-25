@@ -1,0 +1,91 @@
+import type { Group, GroupId, LibraryId, LibraryKind, Role } from "../../api/generated.ts";
+import type { Look } from "../db.ts";
+import { type CopyId, keptJson, uuid } from "../ids.ts";
+import { type Id, type Query } from "../question.ts";
+import { type Rights, rightsOf, type Team } from "../rights.ts";
+import type { Skew } from "../time.ts";
+
+export interface LibraryRow {
+  readonly library: LibraryId;
+  readonly kind: LibraryKind;
+  readonly group: GroupId | null;
+  readonly state: "open" | "hidden" | "lost" | "halted";
+  readonly team: Team | null;
+  readonly rights: Rights;
+  readonly skew: Skew;
+  readonly shown: boolean;
+  readonly whole: boolean;
+  readonly loading: { readonly cursor: number; readonly goal: number | null } | null;
+}
+
+function teams(look: Look): Team[] {
+  const groups = keptJson<readonly Group[]>(look, "groups") ?? [];
+  return groups.map((group) => ({
+    group: group.groupID,
+    library: group.libraryID,
+    version: group.version,
+    name: group.name,
+    description: group.description,
+    libraryEditing: group.libraryEditing,
+    fileEditing: group.fileEditing,
+  }));
+}
+
+function libraries(look: Look): LibraryRow[] {
+  const known = teams(look);
+  return look
+    .all<
+      Pick<LibraryRow, "kind" | "state" | "skew"> & {
+        uid: Id;
+        team: Id | null;
+        role: Role | null;
+        write: number;
+        files: number;
+        writeFiles: number;
+        shown: CopyId | null;
+        lacking: number;
+        newest: CopyId | null;
+        cursor: number;
+        goal: number | null;
+      }
+    >(
+      `select l.uid, l.kind, l.team, l.state, l.skew, l.shown, l.role, l.can_write as write,
+         l.can_read_files as files, l.can_write_files as writeFiles, c.id as newest, c.cursor, c.goal,
+         exists(select 1 from cell t indexed by cell_missing
+           where t.copy = l.shown and t.value is null and t.name = 'text') as lacking
+       from library l left join copy c on c.id = (select max(id) from copy where library = l.id)
+       order by l.id`,
+    )
+    .map((row) => {
+      const library = uuid<LibraryId>(row.uid);
+      const team = known.find((each) => each.library === library) ?? null;
+      const listed = {
+        kind: row.kind,
+        state: row.state,
+        role: row.role,
+        write: row.write === 1,
+        files: row.files === 1,
+        writeFiles: row.writeFiles === 1,
+      };
+      return {
+        library,
+        kind: row.kind,
+        group: row.team && uuid<GroupId>(row.team),
+        state: row.state,
+        team,
+        rights: rightsOf(listed),
+        skew: row.skew,
+        shown: row.shown !== null,
+        whole: row.shown !== null && row.lacking === 0,
+        loading:
+          row.newest === row.shown || row.state === "lost"
+            ? null
+            : { cursor: row.cursor, goal: row.goal },
+      };
+    });
+}
+
+export const query: Query<{ readonly ask: "libraries" }, readonly LibraryRow[]> = {
+  answer: libraries,
+  concerns: (_, { changes, state }) => state || [...changes.values()].includes("all"),
+};

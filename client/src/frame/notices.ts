@@ -1,5 +1,7 @@
-import type { LibraryRow, StateAnswer } from "../core/read.ts";
-import { texts, type Work } from "./texts.ts";
+import type { LibraryRow } from "../core/read/libraries.ts";
+import type { StateAnswer } from "../core/read/state.ts";
+import type { Work } from "../ui/format.ts";
+import { texts } from "./texts.ts";
 
 export type Action = keyof typeof texts.actions;
 

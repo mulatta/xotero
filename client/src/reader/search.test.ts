@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { type Book, NoAnswer } from "../host/book.ts";
-import { countAll, type Counted, saidOf } from "./search.ts";
+import { type Counted, countAll, saidOf } from "./search.ts";
 
 const book = (texts: readonly (string | null)[]) => {
   const asked: number[] = [];

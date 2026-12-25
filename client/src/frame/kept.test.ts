@@ -1,7 +1,8 @@
 import { describe, expect, test } from "vitest";
 import type { Command, CommandId, LibraryId, RecordId } from "../api/generated.ts";
+import type { Cell } from "../core/cells.ts";
 import type { Base } from "../core/command.ts";
-import type { Cell, KeptEdit } from "../core/read.ts";
+import type { KeptEdit } from "../core/read/kept.ts";
 import type { ServerMs } from "../core/time.ts";
 import { again, fileOf, lineOf, namedIn, retaken, whenOf, whyOf } from "./kept.ts";
 

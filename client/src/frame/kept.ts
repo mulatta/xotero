@@ -1,9 +1,9 @@
 import type { Creator, ItemType, RecordId } from "../api/generated.ts";
 import type { Draft, Many } from "../core/command.ts";
-import type { KeptEdit } from "../core/read.ts";
+import type { KeptEdit } from "../core/read/kept.ts";
 import { plain } from "../library/plain.ts";
 import { clean, plainOf } from "../note/tree.ts";
-import { texts as ofReader } from "../reader/texts.ts";
+import { shared } from "../ui/texts.ts";
 import { texts } from "./texts.ts";
 
 export type Names = (record: RecordId) => string | undefined;
@@ -43,7 +43,8 @@ const creatorOf = ({ name, family, given }: Creator) =>
   name ?? [family, given].filter(Boolean).join(", ");
 
 function shownOf(field: string, value: unknown): string {
-  const { decide, types } = texts;
+  const { decide } = texts;
+  const { types } = shared;
   if (value === null || value === undefined || value === "") {
     return decide.empty;
   }
@@ -59,7 +60,8 @@ function shownOf(field: string, value: unknown): string {
 const firstLine = (html: string) => plain(plainOf(clean(html).nodes).split("\n")[0] ?? "", TITLE);
 
 export function lineOf({ command, server, entry }: KeptEdit, names: Names): Line {
-  const { decide, fields } = texts;
+  const { decide } = texts;
+  const { fields } = shared;
   const { what, values } = decide;
   const titled = (title: string | undefined) =>
     title === undefined
@@ -98,7 +100,7 @@ export function lineOf({ command, server, entry }: KeptEdit, names: Names): Line
       present === undefined ? null : shownOf(name, present),
     );
   const colour = (value: unknown) =>
-    typeof value === "string" ? (ofReader.colours[value.toLowerCase()] ?? value) : decide.empty;
+    typeof value === "string" ? (shared.colours[value.toLowerCase()] ?? value) : decide.empty;
   switch (command.type) {
     case "item.set":
     case "attachment.set":

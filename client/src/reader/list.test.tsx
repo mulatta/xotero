@@ -1,7 +1,8 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, test } from "vitest";
 import type { Command, CommandId, Fields, LibraryId, RecordId, Sha256 } from "../api/generated.ts";
-import type { AnnotationRow, KeptEdit } from "../core/read.ts";
+import type { AnnotationRow } from "../core/read/annotations.ts";
+import type { KeptEdit } from "../core/read/kept.ts";
 import { type Changes, List } from "./list.tsx";
 import { marksOf, moveOf } from "./marks.ts";
 import { Writing } from "./writing.ts";

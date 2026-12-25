@@ -1,8 +1,10 @@
 import { Fragment, memo, useEffect, useId, useRef, useState } from "react";
 import type { LibraryId, RecordId } from "../api/generated.ts";
 import type { Base } from "../core/command.ts";
-import type { AnnotationRow, KeptEdit } from "../core/read.ts";
+import type { AnnotationRow } from "../core/read/annotations.ts";
+import type { KeptEdit } from "../core/read/kept.ts";
 import { Button } from "../ui/button.tsx";
+import { shared } from "../ui/texts.ts";
 import { Icon } from "./icons.tsx";
 import { colours, isOnPages, type Mark, refusedOf } from "./marks.ts";
 import { texts } from "./texts.ts";
@@ -315,7 +317,7 @@ function Editor({ mark, isFresh, changes }: { mark: Mark; isFresh: boolean; chan
               type="button"
               className="swatch"
               style={{ backgroundColor: colour }}
-              aria-label={texts.colours[colour]}
+              aria-label={shared.colours[colour]}
               aria-pressed={mark.colour === colour}
               onClick={() => changes.colour(mark, colour)}
             />
