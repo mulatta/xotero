@@ -303,6 +303,8 @@ The test files under `integration/tests/` cover these API areas:
   not go back across a restart of the server
 - `traces.rs` and `rules.rs`: the traces and the rules of the
   [sync model](#the-sync-model-against-the-server)
+- `ticket_replay.rs`: the replayer for sampled traces of the
+  [ticket model](#the-ticket-model-against-the-server)
 - `uploads.rs`: a signed form with its upload row, `finish` before and after
   the bytes are in the bucket and a second time, bytes that the bucket
   refuses under the form, an upload of another account or of another
@@ -577,26 +579,15 @@ it has no step of the server. A test fails when the spec gains a trace that
 the table lacks.
 
 The traces are translated by hand and are not ITF traces that a tool
-replays, for three reasons.
-
-- The model counts 90 days as three units of time and a day as one. No scale
-  maps these stamps onto real time so that `early`, `expired` and a forgotten
-  outcome all agree. A trace with time could run only against a server whose
-  limits a test can set.
-- The model forgets an outcome at any time after 91 days, and the server
-  forgets it at 91 days. A sampled trace that forgets later differs from the
-  server although both are right.
-- The replayer would need `quint` in the integration check.
+replays. The model counts 90 days as three units of time and a day as one. No
+scale maps these stamps onto real time so that `early`, `expired` and a
+forgotten outcome all agree. A trace with time could run only against a server
+whose limits a test can set. The ticket model takes the limits as constants,
+so [its traces are replayed](#the-ticket-model-against-the-server).
 
 The cost is that a translation can drift from the model. The table catches a
 trace that has no test. It does not catch a test that no longer follows its
 trace.
-
-[Task 1405](TASK.md#phase-4-alpha-candidate) adds a replayer for sampled traces of the ticket
-model beside these tests. A prototype showed that the first and the third reason do not
-stand in its way: the ticket model takes the limits of the server as constants, and the
-replayer reads files that another derivation sampled. The second reason needs a guard in the
-step of the test. The traces by hand stay, because samples do not reach their scenarios.
 
 A restore in a trace is done by the test in SQL. `Play::save` copies `cells`,
 `outcomes` and `head` and `time_ms` of the library rows aside.
@@ -613,6 +604,78 @@ back, because the server does not let the time go back. A stored time ahead
 of the clock is also what the server sees after its clock went back, which
 `the_time_of_the_server_never_goes_back_across_a_restart` and the trace
 `clockBackTest` use.
+
+##### The ticket model against the server
+
+`ticket_replay.rs` plays sampled traces of
+[`spec/tickets.qnt`](../spec/tickets.qnt) against a real server and a real
+database. So the server meets orders of events that nobody wrote down by hand.
+The hand-written traces above stay, because the ticket model has no client, no
+feed and no conflict.
+
+The module `ticketsServer` of the spec has the limits of the server, with one
+day as the unit: 90 days, one day ahead and 91 days kept. Its variable `event`
+names each step and what the server answers to a delivery. The integration
+check gets the traces from a derivation of its own, which runs `quint run` with
+a fixed seed and samples 100 traces of 25 steps. The traces are the same in
+each build, and none is in the repository. The sampling fails when a trace
+breaks an invariant of the model.
+
+| Step of a trace | What the replayer does |
+| --- | --- |
+| `forward`, `back` | Remembers the time of the clock. The server sees it at the next request |
+| `create` | Makes a command with an ID of that time. It creates an item, so a second decision would be a `conflict` |
+| `deliver` | Sends the command. If the clock is ahead of the stored time, `pin` writes the time of the clock first |
+| `sweep` | Sends another command that is 90 days old. The request removes the outcomes that are due |
+| `restart` | Stops the server and starts it again |
+| `save`, `restore` | `save` and `restore` of `support/play.rs`, as in the traces above |
+
+After each step the replayer compares the answer, the stored time of the
+library, the stored outcomes with their times of decision, and the records that
+exist. On a difference it prints the trace up to that step and both states.
+
+The model may forget an outcome at any time after 91 days, and each request to
+the server removes all that are due. So the step of `ticketsServer` delivers no
+command whose own outcome is due, and the replayer accepts that an outcome
+which is due is already gone from the server.
+
+A second test lists what the sample has to reach: each step, each answer, both
+sides of the 90 days and of the day ahead, a repeat 90 days after the decision,
+a sweep at 91 days, a delivery while the clock is behind the stored time, and a
+command that is decided again after a restore. It fails when a change of the
+model or of the seed loses one of them. Then choose another seed or more
+traces.
+
+A third test plants one fault for each rule that a variant of the model drops,
+and fails when the replayer finds no difference.
+
+| Variant of the model | Planted fault |
+| --- | --- |
+| `ticketsNoExpiry` | The answer `expired` becomes `decided` |
+| `ticketsNoFutureCheck` | The answer `early` becomes `decided` |
+| `ticketsNoTolerance` | A command that is ahead and was decided becomes `early` |
+| `ticketsExpireFirst` | The outcome of a command that is 90 days old is deleted before the command arrives again |
+| `ticketsNoFloor` | The stored time goes back with the clock |
+| `ticketsShortKeep` | Outcomes are deleted 90 days after the decision |
+
+The replayer does not move the clock of the machine. It writes the stored time,
+as `tickets.rs` does, so it does not notice a server that never stores the time
+itself. `the_time_of_the_server_never_goes_back_across_a_restart` tests that.
+Every time in a trace is a whole day. `tickets.rs` tests the limits to the
+millisecond.
+
+Without `XOTERO_TICKET_TRACES` the three tests are ignored, and `cargo test`
+prints that there are no traces. The Nix check runs ignored tests too and fails
+when a test is still ignored. To run the replayer with cargo, build the server
+and the traces first:
+
+```sh
+cargo build -p xotero
+export XOTERO_BIN=$PWD/target/debug/xotero
+export XOTERO_TICKET_TRACES=$(nix build --no-link --print-out-paths \
+  .#checks.x86_64-linux.integration.XOTERO_TICKET_TRACES)
+cargo test -p xotero-integration -- ticket_replay --include-ignored
+```
 
 ##### The fake translation server
 

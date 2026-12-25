@@ -232,7 +232,8 @@ before the candidate, because its evidence has to hold for the code that is rele
   phase 3 are stable.
 - A replayer of our own reads sampled traces of the [ticket model](../spec/tickets.qnt) as ITF
   files and plays them against the server, beside the traces that are translated by hand.
-  A prototype did this with 50 traces and caught five of five planted faults. The sync model
+  It plays 100 traces in the integration check and catches a planted fault for each rule that a
+  variant of the model drops. The sync model
   and the upload model follow only after a new decision, when the ticket model has run in
   the checks for a while.
 
