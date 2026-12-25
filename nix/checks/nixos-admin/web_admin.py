@@ -36,6 +36,10 @@ def fixture_id(number):
     return str(uuid.UUID(int=number))
 
 
+def new_group(name, **fields):
+    return {"groupID": str(uuid.uuid4()), "name": name, **fields}
+
+
 def is_id(value):
     return isinstance(value, str) and ID.fullmatch(value) is not None
 
@@ -350,6 +354,7 @@ try:
             "id": owner_library,
             "kind": "personal",
             "group": None,
+            "role": None,
             "head": 0,
             "write": True,
             "files": True,
@@ -491,6 +496,7 @@ try:
             "id": created["libraryID"],
             "kind": "personal",
             "group": None,
+            "role": None,
             "head": 0,
             "write": False,
             "files": False,
@@ -580,6 +586,7 @@ try:
         "id": key_group_library,
         "kind": "group",
         "group": KEY_GROUP,
+        "role": None,
         "head": 0,
         "write": True,
         "files": True,
@@ -821,7 +828,7 @@ try:
         "POST",
         "/v1/groups",
         group_owner,
-        body={"name": "Membership transitions"},
+        body=new_group("Membership transitions"),
     )
     assert status == 201, (status, body)
     transition_group = json.loads(body)
@@ -973,7 +980,7 @@ try:
     transition("POST", "/owner", {"ownerUserID": ABSENT}, expected=404)
     for method, suffix, payload in (
         ("PUT", "/members/" + OWNER, {"role": "member"}),
-        ("DELETE", "/members/" + SECOND, None),
+        ("DELETE", "/members/" + str(target), None),
         ("POST", "/owner", {"ownerUserID": SECOND}),
     ):
         transition(method, suffix, payload, transition_member, expected=403)
@@ -995,7 +1002,7 @@ try:
     )
     transition(
         "DELETE",
-        "/members/" + SECOND,
+        "/members/" + str(target),
         session=transition_member,
         expected=403,
     )
@@ -1321,7 +1328,7 @@ try:
         "POST",
         "/v1/groups",
         group_owner,
-        body={"name": "Managed private group"},
+        body=new_group("Managed private group"),
     )
     assert status == 201, ("checkpoint17 supported group create", status, body)
     managed_group = json.loads(body)
@@ -1479,7 +1486,7 @@ try:
         )
     before = (sql("select count(*) from library"), sql("select count(*) from groups"))
     assert group_api("PATCH", payload={"name": "Rollback"}, version=3)[0] == 500
-    assert group_api("POST", "/v1/groups", {"name": "Rollback create"})[0] == 500
+    assert group_api("POST", "/v1/groups", new_group("Rollback create"))[0] == 500
     assert (
         sql("select count(*) from library"),
         sql("select count(*) from groups"),
@@ -1493,7 +1500,7 @@ try:
     secrets.append("private-group-audit-failure")
     group_receipts["audit_failure_rolls_back_metadata_and_allocation"] = True
     assert (
-        group_api("POST", "/v1/admin/groups", {"name": "Missing owner"}, operator)[
+        group_api("POST", "/v1/admin/groups", new_group("Missing owner"), operator)[
             0
         ]
         == 400
@@ -1503,7 +1510,7 @@ try:
             group_api(
                 "POST",
                 "/v1/admin/groups",
-                {"name": "Invalid owner", "ownerUserID": owner},
+                new_group("Invalid owner", ownerUserID=owner),
                 operator,
             )[0]
             == status
@@ -1511,7 +1518,7 @@ try:
     status, body, _ = group_api(
         "POST",
         "/v1/admin/groups",
-        {"name": "Allocated by operator", "ownerUserID": SECOND},
+        new_group("Allocated by operator", ownerUserID=SECOND),
         operator,
     )
     assert status == 201, (status, body)
@@ -1685,7 +1692,7 @@ try:
             group_api,
             "POST",
             "/v1/admin/groups",
-            {"name": "Disabled create contender", "ownerUserID": SECOND},
+            new_group("Disabled create contender", ownerUserID=SECOND),
             operator,
         )
         wait_edge(blocker.info.backend_pid)
@@ -1740,6 +1747,7 @@ try:
     personal_reach = {
         "kind": "personal",
         "group": None,
+        "role": None,
         "head": 0,
         "write": True,
         "files": True,
@@ -1751,7 +1759,8 @@ try:
     for session, library in ((web_owner, owner_library), (web_member, second_library)):
         status, body, _ = web_read("/v1/libraries", session)
         assert status == 200, status
-        assert {**personal_reach, "id": library} in json.loads(body)["libraries"], body
+        own_library = {**personal_reach, "id": library, "role": "owner"}
+        assert own_library in json.loads(body)["libraries"], body
         assert credential.encode() not in body
         assert session.access.encode() not in body
     web_receipts["login_session_lists_its_libraries_and_hands_out_no_token"] = True

@@ -8,10 +8,12 @@ use super::handle::WriterTurn;
 use super::lock_plan::{LockPlan, Mode};
 use super::{Db, Listing, Tx};
 use crate::domain::{
-    AccessToken, AdminAudit, GroupAction, GroupChanges, GroupId, GroupTarget, LibraryId, UserId,
+    AccessToken, AdminAudit, GroupAction, GroupChanges, GroupId, GroupTarget, LibraryId, Role,
+    UserId,
 };
 use crate::http::routes::Needs;
 use crate::limits::MAX_GROUPS;
+use crate::sync::parse::Print;
 
 pub enum GroupDenial {
     Unauthenticated,
@@ -36,6 +38,16 @@ struct Binding {
     library: LibraryId,
     owner: UserId,
     membership: bool,
+}
+
+#[derive(serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct Member {
+    #[serde(rename = "userID")]
+    user_id: UserId,
+    #[serde(rename = "displayName")]
+    display_name: String,
+    role: Role,
 }
 
 /// A live transaction, not an actor-ID capability. Its complete lock plan is
@@ -211,11 +223,12 @@ pub async fn group_guard(
     Ok(Ok(guard))
 }
 
-fn role_allows(needs: Needs, role: Option<&str>) -> bool {
+fn role_allows(needs: Needs, role: Option<Role>, on_self: bool) -> bool {
     match needs {
         Needs::Member => role.is_some(),
-        Needs::Manager => matches!(role, Some("owner" | "admin")),
-        Needs::Owner => role == Some("owner"),
+        Needs::Manager => matches!(role, Some(Role::Owner | Role::Admin)),
+        Needs::Owner => role == Some(Role::Owner),
+        Needs::OwnerOrSelf => role == Some(Role::Owner) || (role.is_some() && on_self),
         Needs::Nothing
         | Needs::SignedIn
         | Needs::Reach
@@ -229,15 +242,16 @@ pub async fn group_allows(
     conn: &mut PgConnection,
     user: UserId,
     group: Option<GroupId>,
+    member: Option<UserId>,
     needs: Needs,
 ) -> sqlx::Result<bool> {
-    let role: Option<String> =
+    let role: Option<Role> =
         sqlx::query_scalar("select role from group_memberships where group_id=$1 and user_id=$2")
             .bind(group)
             .bind(user)
             .fetch_optional(conn)
             .await?;
-    Ok(role_allows(needs, role.as_deref()))
+    Ok(role_allows(needs, role, member == Some(user)))
 }
 
 impl GroupGuard {
@@ -284,16 +298,20 @@ impl GroupGuard {
                 return Ok(Err(GroupDenial::Conflict));
             }
             if !self.target.admin {
-                let role: Option<String> = current.try_get("role")?;
+                let role: Option<Role> = current.try_get("role")?;
+                let on_self = self.target.member == Some(self.session.user());
                 let allowed = group.membership
                     && match self.target.needs {
                         Needs::Nothing => {
                             matches!(self.target.action, GroupAction::List) && role.is_some()
                         }
-                        needs => role_allows(needs, role.as_deref()),
+                        needs => role_allows(needs, role, on_self),
                     };
                 if !allowed {
-                    return Ok(Err(GroupDenial::Unauthorized));
+                    return Ok(Err(match self.target.action {
+                        GroupAction::ListMembers => GroupDenial::Missing,
+                        _ => GroupDenial::Unauthorized,
+                    }));
                 }
             }
             if let Some(expected) = self.target.expected {
@@ -368,6 +386,27 @@ impl GroupGuard {
         Ok(groups)
     }
 
+    pub async fn members(mut self) -> sqlx::Result<Listing> {
+        let mut members = Listing::new();
+        sqlx::query(
+            "select m.user_id,u.display_name,m.role from group_memberships m \
+             join users u on u.id=m.user_id where m.group_id=$1 order by m.created_at,m.user_id",
+        )
+        .bind(self.target.id)
+        .try_map(|row: PgRow| {
+            members.add(&Member {
+                user_id: row.try_get("user_id")?,
+                display_name: row.try_get("display_name")?,
+                role: row.try_get("role")?,
+            });
+            Ok(())
+        })
+        .fetch_all(&mut *self.tx)
+        .await?;
+        self.finish(AuditOutcome::Success).await?;
+        Ok(members)
+    }
+
     pub async fn mutate(
         mut self,
         caller: &AccessToken,
@@ -402,18 +441,15 @@ impl GroupGuard {
             .execute(&mut *self.tx)
             .await?;
         let (result, outcome) = match self.apply(changes, &file_keys).await {
-            Ok(result) => result,
+            Ok(Some(result)) => result,
+            Ok(None) => return self.conflict().await,
             Err(sqlx::Error::Database(error))
                 if matches!(
                     error.code().as_deref(),
                     Some("23503" | "23505" | "23514" | "22003")
                 ) =>
             {
-                sqlx::query("rollback to savepoint group_mutation")
-                    .execute(&mut *self.tx)
-                    .await?;
-                self.finish(AuditOutcome::Denied).await?;
-                return Ok(Err(GroupDenial::Conflict));
+                return self.conflict().await;
             }
             Err(error) => return Err(error),
         };
@@ -445,48 +481,87 @@ impl GroupGuard {
         Ok(Ok(result))
     }
 
+    async fn conflict<T>(mut self) -> sqlx::Result<Result<T, GroupDenial>> {
+        sqlx::query("rollback to savepoint group_mutation")
+            .execute(&mut *self.tx)
+            .await?;
+        self.finish(AuditOutcome::Denied).await?;
+        Ok(Err(GroupDenial::Conflict))
+    }
+
+    async fn create(
+        &mut self,
+        changes: &GroupChanges,
+    ) -> sqlx::Result<Option<(LibraryId, AuditOutcome)>> {
+        let (Some(group), Some(owner)) = (self.target.created, self.target.owner) else {
+            return Err(sqlx::Error::Protocol(
+                "group creation needs an id and an owner".into(),
+            ));
+        };
+        let fingerprint = fingerprint(changes, owner);
+        let first = sqlx::query(
+            "insert into group_creations(group_id,account_id,fingerprint) values($1,$2,$3) \
+             on conflict(group_id) do nothing",
+        )
+        .bind(group)
+        .bind(self.session.user())
+        .bind(fingerprint)
+        .execute(&mut *self.tx)
+        .await?
+        .rows_affected()
+            != 0;
+        if !first {
+            let made: Option<LibraryId> = sqlx::query_scalar(
+                "select g.library_id from group_creations c join groups g on g.id=c.group_id \
+                 where c.group_id=$1 and c.account_id=$2 and c.fingerprint=$3",
+            )
+            .bind(group)
+            .bind(self.session.user())
+            .bind(fingerprint)
+            .fetch_optional(&mut *self.tx)
+            .await?;
+            return Ok(made.map(|library| (library, AuditOutcome::Noop)));
+        }
+        let library: LibraryId =
+            sqlx::query_scalar("insert into library(kind) values('group') returning id")
+                .fetch_one(&mut *self.tx)
+                .await?;
+        sqlx::query(
+            "insert into groups(id,library_id,owner_user_id,name,description,url, \
+             library_editing,file_editing) values($1,$2,$3,$4,coalesce($5,''), \
+             coalesce($6,''),coalesce($7,'members'),coalesce($8,'members'))",
+        )
+        .bind(group)
+        .bind(library)
+        .bind(owner)
+        .bind(&changes.name)
+        .bind(&changes.description)
+        .bind(&changes.url)
+        .bind(&changes.library_editing)
+        .bind(&changes.file_editing)
+        .execute(&mut *self.tx)
+        .await?;
+        sqlx::query("insert into group_memberships(group_id,user_id,role) values($1,$2,'owner')")
+            .bind(group)
+            .bind(owner)
+            .execute(&mut *self.tx)
+            .await?;
+        Ok(Some((library, AuditOutcome::Success)))
+    }
+
     async fn apply(
         &mut self,
         changes: GroupChanges,
         file_keys: &[String],
-    ) -> sqlx::Result<(Option<Value>, AuditOutcome)> {
-        Ok(match self.target.action {
+    ) -> sqlx::Result<Option<(Option<Value>, AuditOutcome)>> {
+        Ok(Some(match self.target.action {
             GroupAction::Create => {
-                let owner = self
-                    .target
-                    .owner
-                    .ok_or_else(|| sqlx::Error::Protocol("group creation owner required".into()))?;
-                let library: LibraryId =
-                    sqlx::query_scalar("insert into library(kind) values('group') returning id")
-                        .fetch_one(&mut *self.tx)
-                        .await?;
-                let group: GroupId = sqlx::query_scalar(
-                    "insert into groups(library_id,owner_user_id,name,description,url, \
-                     library_editing,file_editing) values($1,$2,$3,coalesce($4,''), \
-                     coalesce($5,''),coalesce($6,'members'),coalesce($7,'members')) \
-                     returning id",
-                )
-                .bind(library)
-                .bind(owner)
-                .bind(&changes.name)
-                .bind(&changes.description)
-                .bind(&changes.url)
-                .bind(&changes.library_editing)
-                .bind(&changes.file_editing)
-                .fetch_one(&mut *self.tx)
-                .await?;
-                sqlx::query(
-                    "insert into group_memberships(group_id,user_id,role) values($1,$2,'owner')",
-                )
-                .bind(group)
-                .bind(owner)
-                .execute(&mut *self.tx)
-                .await?;
-                self.target.id = Some(group);
-                (
-                    Some(json!({"groupID":group,"libraryID":library})),
-                    AuditOutcome::Success,
-                )
+                let Some((library, outcome)) = self.create(&changes).await? else {
+                    return Ok(None);
+                };
+                let group = self.target.created;
+                self.target.id = group;
+                (Some(json!({"groupID":group,"libraryID":library})), outcome)
             }
             GroupAction::Update => {
                 let changed = sqlx::query(
@@ -593,6 +668,7 @@ impl GroupGuard {
                     }
                     GroupAction::List
                     | GroupAction::Read
+                    | GroupAction::ListMembers
                     | GroupAction::Create
                     | GroupAction::Update
                     | GroupAction::Delete => {
@@ -616,9 +692,24 @@ impl GroupGuard {
                     },
                 )
             }
-            GroupAction::List | GroupAction::Read => {
+            GroupAction::List | GroupAction::Read | GroupAction::ListMembers => {
                 return Err(sqlx::Error::Protocol("unexpected group mutation".into()));
             }
-        })
+        }))
     }
+}
+
+fn fingerprint(changes: &GroupChanges, owner: UserId) -> [u8; 16] {
+    let mut print = Print::of("group");
+    for text in [
+        &changes.name,
+        &changes.description,
+        &changes.url,
+        &changes.library_editing,
+        &changes.file_editing,
+    ] {
+        print.part(text.as_deref().unwrap_or_default().as_bytes());
+    }
+    print.part(owner.to_string().as_bytes());
+    print.done()
 }

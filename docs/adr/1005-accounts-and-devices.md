@@ -50,6 +50,8 @@ Permissions, checked in the transaction that decides a command or reads a page:
 | Change files and their text | Yes | Unless files are off | Unless files are off | If members may change files | No | If it has write and files |
 | Change name, description and editing rules | | Yes | Yes | No | No | No |
 | Add, remove and promote members, delete, hand over | | Yes | No | No | No | No |
+| List the members with their names and roles | | Yes | Yes | Yes | No | No |
+| Leave the group | | After handing it over | Yes | Yes | No | No |
 | Lookup and conversion | Any signed-in account | | | | | No |
 
 A member who may not change records changes no files. A purge of an attachment that has a
@@ -68,8 +70,14 @@ request carries no live credential: none, or one that is malformed, unknown, exp
 revoked. It is `403` when the request carries a live one of a kind that the route does not
 take. A client therefore knows from the status alone whether a new login helps.
 
+The list of the libraries names the role of the account to a session. A key gets no role,
+because no role gives it a right. The list of the members gives the account id, the name
+and the role of each. It answers `404` to every account outside the group. A member leaves by
+removing their own membership. The owner hands the group over first, so a group always
+has an owner.
+
 An instance administrator manages every group as its owner does and reads no library
-without being a member.
+and no list of members without being a member.
 The two settings for editing records and files exist today and are kept. The server lets
 a member who may change records change the annotations of others too. The client offers
 this for one's own annotations only, as Web Library does today. A key never has more

@@ -401,7 +401,7 @@ async function trial(
   const group = await ask<{ groupID: string; libraryID: LibraryId }>(
     "POST",
     "/v1/groups",
-    { name: "Trial" },
+    { groupID: crypto.randomUUID(), name: "Trial" },
     own,
   );
   const library = group.libraryID;

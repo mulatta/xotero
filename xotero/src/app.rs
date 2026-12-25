@@ -138,6 +138,7 @@ fn endpoint(route: &Route) -> MethodRouter<AppState> {
         | Id::Group
         | Id::ChangeGroup
         | Id::DeleteGroup
+        | Id::Members
         | Id::SetMember
         | Id::RemoveMember
         | Id::HandOver

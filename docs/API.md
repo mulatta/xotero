@@ -13,8 +13,9 @@ management and instance administration come from the first generation and
 moved under `/v1` in task 1117. No path of the first generation answers.
 
 Every ID of a user, a library, a group, an API key and a session is a random
-UUID. JSON carries it as a string and a path as one segment, in lowercase
-with hyphens, as in `8d4b6f0a-2c1e-4a39-b7f5-1e3c5a7d9b02`.
+UUID. The client chooses the ID of a [new group](#a-new-group), and the server
+makes the others. JSON carries an ID as a string and a path as one segment, in
+lowercase with hyphens, as in `8d4b6f0a-2c1e-4a39-b7f5-1e3c5a7d9b02`.
 
 ## Authentication
 
@@ -91,6 +92,7 @@ learn the epoch, its account and how far each library has got.
       "id": "8d4b6f0a-2c1e-4a39-b7f5-1e3c5a7d9b02",
       "kind": "personal",
       "group": null,
+      "role": "owner",
       "head": 1014,
       "write": true,
       "files": true,
@@ -100,6 +102,7 @@ learn the epoch, its account and how far each library has got.
       "id": "5a0c8e2f-9d6b-4b17-a3c4-e6f8a0b2d4c6",
       "kind": "group",
       "group": "b1e7c3a9-4f2d-4c68-8e0b-7a9d1c3e5f24",
+      "role": "member",
       "head": 0,
       "write": false,
       "files": true,
@@ -127,6 +130,12 @@ that the user is a member of, in the order of the library IDs. `kind` is
 may read files, and `write_files` whether it may change files. An API key
 gets only the libraries that it [names](#api-keys), and each flag is the
 lower of the key's flag and of what the user may do in the library now.
+
+`role` is the role of the user in the library, for a session. In the library of
+a group it is `owner`, `admin` or `member`. In the personal library it is
+`owner`. For an API key it is `null`: a key can use no route of a
+[group](#group-management), so no role gives it a right, and the three flags say
+all that it may do.
 
 ## Routes
 
@@ -176,8 +185,9 @@ and the tests read that list, and a test compares it with the rows below.
 | `GET /v1/groups/<id>` | Session | Member | 0 | Yes |
 | `PATCH /v1/groups/<id>` | Session | Owner or admin | 64 KiB | Yes |
 | `DELETE /v1/groups/<id>` | Session | Owner | 0 | Yes |
+| `GET /v1/groups/<id>/members` | Session | Member | 0 | Yes |
 | `PUT /v1/groups/<id>/members/<userId>` | Session | Owner | 64 KiB | Yes |
-| `DELETE /v1/groups/<id>/members/<userId>` | Session | Owner | 0 | Yes |
+| `DELETE /v1/groups/<id>/members/<userId>` | Session | Owner, or the member of the path | 0 | Yes |
 | `POST /v1/groups/<id>/owner` | Session | Owner | 64 KiB | Yes |
 | `GET /v1/admin/groups` | Administrator |  | 0 | Yes |
 | `POST /v1/admin/groups` | Administrator |  | 64 KiB | Yes |
@@ -204,7 +214,8 @@ and the tests read that list, and a test compares it with the rows below.
 - Needs. What the credential must be allowed to do, which
   [Permissions](#permissions) explains. `Reach`, `files` and `write_files`
   are rights in the library of the path. `Member`, `Owner or admin` and
-  `Owner` are roles in the group of the path.
+  `Owner` are roles in the group of the path. `Owner, or the member of the
+  path` also lets a member name their own ID.
 - Body. The most bytes of a body that the server reads, after decoding when
   the body is sent with gzip. A larger body gets `413`. A route with `0`
   takes no body. A route whose credential is `None` or `Session or key`
@@ -231,9 +242,9 @@ xotero sets no limit on the requests or the bytes of an account.
 
 | Limit | Value | Past the limit |
 | --- | --- | --- |
-| A list of libraries, groups, sessions, keys or users, in its JSON form | 4 MiB | `507` |
+| A list of libraries, groups, members, sessions, keys or users, in its JSON form | 4 MiB | `507` |
 | Groups in a list of groups | 10,000 | `507` |
-| Files with different bytes in a group that is deleted | 20,000 | `507` |
+| Files with different bytes in a group that is deleted | 5,000 | `507` |
 
 The `507` has no body and means that the server refused the whole request.
 A list is never cut short. To delete a group with more files, purge some of
@@ -289,6 +300,8 @@ command or reads a page, and each cell of the table has a test.
 | Change files and their text | `uploads`, `uploads/<upload>/finish`, `files/<attachment>/text`, the command `attachment.set_file` | Who changes records, unless `fileEditing` is `none`. A member also needs `fileEditing` to be `members`. A key needs `write` and `files` | `404` out of reach, else `403` with `{"code":"denied"}`, and the outcome `denied` for the command |
 | Change name, description and editing rules | `PATCH /v1/groups/<id>` | The owner and the admins of the group | `403` with `{"code":"denied"}` |
 | Add, remove and promote members, delete, hand over | The other routes that change a group | The owner of the group | `403` with `{"code":"denied"}` |
+| List the members with their names and roles | `GET /v1/groups/<id>/members` | Every member of the group | `404`, as for an unknown group |
+| Leave the group | `DELETE /v1/groups/<id>/members/<userId>` with the user's own ID | The admins and the members of the group. The owner after handing it over | `409` for the owner, `403` with `{"code":"denied"}` outside the group |
 | Lookup and conversion | `POST /v1/lookup`, `POST /v1/convert` | Any session, and no key | `403` with `{"code":"denied"}` |
 
 - `write`, `files` and `write_files` of
@@ -303,7 +316,8 @@ command or reads a page, and each cell of the table has a test.
   changes, with the name, the size and the SHA-256 of the file. It cannot
   get the bytes.
 - An instance administrator manages every group through `/v1/admin/groups`
-  as its owner does, and reads no library without being a member.
+  as its owner does, and reads no library and no list of members without being
+  a member.
 - The server applies the permission of the moment at which a request
   arrives. [Results](#results) says what becomes of a command that was
   denied.
@@ -1537,27 +1551,28 @@ stays in the list.
 
 `/v1/groups` manages the groups of the session's user by the user's role
 in each group. `/v1/admin/groups` takes the same requests for every
-group and requires an instance administrator, who needs no membership. Send
-an access token as `Authorization: Bearer`.
+group, except the list of members, and requires an instance administrator, who
+needs no membership. Send an access token as `Authorization: Bearer`.
 
 | Request | Role | Response |
 | --- | --- | --- |
 | `GET /v1/groups` | Any | `200` with an array of group records for the user's groups, and their number in `Total-Results`. The admin route lists every group. |
-| `POST /v1/groups` | Any | `201` with `groupID` and `libraryID`. The caller becomes the owner. |
+| `POST /v1/groups` | Any | `201` with `groupID` and `libraryID`. The caller becomes the owner. A [repeat](#a-new-group) gets the same answer. |
 | `GET /v1/groups/<id>` | Member | `200` with the group record and its version in `ETag`. |
 | `PATCH /v1/groups/<id>` | Owner or admin | `204`. |
 | `DELETE /v1/groups/<id>` | Owner | `204`. Deletes the group and the data of its library. |
+| `GET /v1/groups/<id>/members` | Member | `200` with an array of [members](#members-of-a-group), and their number in `Total-Results`. |
 | `PUT /v1/groups/<id>/members/<userId>` | Owner | `204`. JSON with `role`, which is `member` or `admin`. Adds the user or changes the role. |
-| `DELETE /v1/groups/<id>/members/<userId>` | Owner | `204`. Removes the member. The member's keys keep their entries for the library of the group. |
+| `DELETE /v1/groups/<id>/members/<userId>` | Owner, or the member | `204`. Removes the member, or lets the user [leave](#members-of-a-group). The member's keys keep their entries for the library of the group. |
 | `POST /v1/groups/<id>/owner` | Owner | `204`. JSON with `ownerUserID`, which names a current member. The earlier owner becomes an admin. |
 
 A group record has `groupID`, `libraryID`, `ownerUserID`, `version`, `name`,
 `description`, `url`, `libraryEditing` and `fileEditing`.
 
-A creation body has `name` and can have `description`, `url`,
+A creation body has `groupID` and `name` and can have `description`, `url`,
 `libraryEditing` and `fileEditing`. `POST /v1/admin/groups` also
 requires `ownerUserID`, and the ordinary route refuses that field. A `PATCH`
-body has one or more of the five fields. `name` has at most 255 bytes,
+body has one or more of the last five fields. `name` has at most 255 bytes,
 `description` at most 1024 characters and `url` at most 2048 bytes.
 `libraryEditing` is `members` or `admins`. `fileEditing` is `members`,
 `admins` or `none`. A `null` value or an unknown field returns `400`.
@@ -1572,10 +1587,68 @@ the version. Read the group again to get the new value.
 | `400` | A malformed ID, body or `If-Match` value, such as a bare `4`. |
 | `413` | A body over 64 KiB, or any body on a `DELETE`. |
 | `403` | `{"code":"denied"}` in the body. The user is not a member, or the role does not allow the request. On the admin routes, the user is not an instance administrator. |
-| `404` | An unknown group, or an unknown user in the path or in `ownerUserID`. |
-| `409` | The request names the owner as the member to change or remove, a disabled user as a member or owner, or a new owner who is not a member. |
+| `404` | An unknown group, or an unknown user in the path or in `ownerUserID`. For the list of members also a group that the user is not a member of. |
+| `409` | The request names the owner as the member to change or remove, also when the owner asks to leave. It names a disabled user as a member or owner, or a new owner who is not a member. Or the `groupID` of a creation was used. |
 | `412` | `If-Match` names another version. |
 | `428` | `If-Match` is missing. |
+
+### A new group
+
+The client chooses the ID of a new group and sends it as `groupID`:
+
+```json
+{
+  "groupID": "c4d8e1f6-5a2b-4c97-8d30-1f6b9e7a2c54",
+  "name": "Reading circle"
+}
+```
+
+`groupID` is a UUID in lowercase, and a creation without it returns `400`. A
+client makes a random one for each group that its user creates, and sends the
+same body again when no answer came.
+
+The server remembers each `groupID` with the account that sent it and with a
+fingerprint of the other fields. It keeps this for good, also after the group
+was deleted.
+
+- A repeat by the same account with the same values returns the `201` of the
+  first request and makes nothing. This holds while the group exists, also after
+  it was renamed or handed over.
+- Every other use of the ID returns `409` with no body and makes nothing: by
+  another account, with another value, or after the group was deleted. The
+  answer does not say which of these it was. The client chooses a new ID.
+
+### Members of a group
+
+```http
+GET /v1/groups/<id>/members
+```
+
+```json
+[
+  {
+    "userID": "6f2a9c14-3b58-4e07-a1d6-9c4e2f7b5a83",
+    "displayName": "Alice",
+    "role": "owner"
+  },
+  {
+    "userID": "9c4e7a02-6d1b-4f58-a3e9-0b7d5c2f8e14",
+    "displayName": "Bob",
+    "role": "member"
+  }
+]
+```
+
+`role` is `owner`, `admin` or `member`. The list is in the order in which the
+members joined. A member whose account is disabled stays in it. Every account
+outside the group gets the `404` of an unknown group, also that of an instance
+administrator. The [limit of a list](#lists-that-are-too-long) holds here.
+
+An admin or a member leaves a group by removing their own membership, with their
+own ID as `<userId>` and the version of the group in `If-Match`. The effect is
+that of a removal by the owner. The library leaves the user's list and answers
+`404` to their session and their keys, and what they wrote stays in it. The
+owner gets `409` and first [hands the group over](#group-management).
 
 ## Instance administration
 

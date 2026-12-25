@@ -205,6 +205,7 @@ const list = (head: number, epoch: Epoch = epochs[0]): ReplyTo<"libraries"> => (
         id: homeId,
         kind: "personal",
         group: null,
+        role: "owner",
         head: head as ChangeNumber,
         write: true,
         files: true,

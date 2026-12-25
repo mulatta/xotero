@@ -40,4 +40,4 @@ pub const MAX_FORM: usize = 64 * KIB;
 pub const MAX_PASSWORD_CHANGE: usize = 16 * KIB;
 pub const MAX_LIST: usize = 4 * MIB;
 pub const MAX_GROUPS: usize = 10_000;
-pub const MAX_FILES_DELETED: usize = 20_000;
+pub const MAX_FILES_DELETED: usize = 5_000;

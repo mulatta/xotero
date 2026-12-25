@@ -627,6 +627,7 @@ async function lostAccess(at: Scenario): Promise<void> {
     return response.status === 201 ? await response.json() : null;
   };
   const { groupID, libraryID } = await groups("POST", "", {
+    groupID: crypto.randomUUID(),
     name: "Trial",
     fileEditing: "members",
     libraryEditing: "members",

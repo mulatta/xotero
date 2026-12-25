@@ -226,6 +226,7 @@ const plain: Record<string, Respond> = {
           id: home,
           kind: "personal",
           group: null,
+          role: "owner",
           head: 0,
           write: true,
           files: true,

@@ -7,6 +7,7 @@ use crate::support::ids::ApiToken;
 use crate::support::seed::{BOB, GROUP};
 use crate::support::server::Server;
 use crate::support::sessions::{log_in, log_out, password_session, renew, set_password, PASSWORD};
+use crate::support::sync::id;
 
 const ELSEWHERE: &str = "https://elsewhere.example.test";
 
@@ -67,12 +68,13 @@ fn every_route(owner: &str) -> Vec<Call> {
     let user = format!("/v1/admin/users/{BOB}");
     vec![
         call(Method::GET, "/v1/groups"),
-        call(Method::POST, "/v1/groups").json(json!({"name": "Refused"})),
+        call(Method::POST, "/v1/groups").json(json!({"groupID": id(), "name": "Refused"})),
         call(Method::GET, &group),
         call(Method::PATCH, &group)
             .at(1)
             .json(json!({"name": "Refused"})),
         call(Method::DELETE, &group).at(1),
+        call(Method::GET, &format!("{group}/members")),
         call(Method::PUT, &format!("{group}/members/{BOB}"))
             .at(1)
             .json(json!({"role": "member"})),
@@ -81,7 +83,8 @@ fn every_route(owner: &str) -> Vec<Call> {
             .at(1)
             .json(json!({"ownerUserID": BOB})),
         call(Method::GET, "/v1/admin/groups"),
-        call(Method::POST, "/v1/admin/groups").json(json!({"name": "Refused", "ownerUserID": BOB})),
+        call(Method::POST, "/v1/admin/groups")
+            .json(json!({"groupID": id(), "name": "Refused", "ownerUserID": BOB})),
         call(Method::GET, &admin_group),
         call(Method::PATCH, &admin_group)
             .at(1)
@@ -207,7 +210,7 @@ async fn a_session_manages_groups_with_its_users_roles() {
     }
 
     let created = call(Method::POST, "/v1/groups")
-        .json(json!({"name": "Reading circle"}))
+        .json(json!({"groupID": id(), "name": "Reading circle"}))
         .by(&api, &alice)
         .await;
     assert_eq!(created.status, StatusCode::CREATED, "{created:?}");
@@ -409,7 +412,7 @@ async fn a_session_administers_only_as_an_instance_admin() {
     assert_eq!(groups.status, StatusCode::OK, "{groups:?}");
     assert_eq!(groups.single("Total-Results"), Ok("1"), "{groups:?}");
     let allocated = call(Method::POST, "/v1/admin/groups")
-        .json(json!({"name": "Allocated", "ownerUserID": BOB}))
+        .json(json!({"groupID": id(), "name": "Allocated", "ownerUserID": BOB}))
         .by(&api, &alice)
         .await;
     assert_eq!(allocated.status, StatusCode::CREATED, "{allocated:?}");
@@ -579,7 +582,7 @@ async fn the_management_routes_answer_any_origin_without_credentials() {
         .post("/v1/groups")
         .bearer(&alice.access)
         .header("Origin", ELSEWHERE)
-        .json(&json!({"name": "From elsewhere"}))
+        .json(&json!({"groupID": id(), "name": "From elsewhere"}))
         .send()
         .await;
     assert_eq!(created.status, StatusCode::CREATED, "{created:?}");

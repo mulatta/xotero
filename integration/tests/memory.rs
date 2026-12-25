@@ -52,11 +52,6 @@ async fn measured(work: Work, case: Case) -> (Id, Option<String>) {
     let request = (case.make)(&rig);
     let route = called(&request);
     assert_eq!(route.work, work, "{}: {route:?}", case.name);
-    let _alone = if case.fills_lock_table {
-        Some(worst::LOCK_TABLE.lock().await)
-    } else {
-        None
-    };
     tokio::time::sleep(SETTLED).await;
     let before = resident.now();
     resident.forget_peak();
@@ -394,12 +389,22 @@ async fn a_request_that_waits_for_memory_has_its_right_checked_and_its_body_unre
 async fn a_right_of_an_account_is_checked_before_a_wait_for_memory() {
     let rig = with_the_least_total(CONNECTIONS, 60).await;
     let other = rig.beside(1).await;
+    let member = rig.beside(2).await;
     worst::fill(&rig);
     let unread = worst::unread_note(&rig).await;
     let ahead = send(small(&other, Work::Commands));
     still_waits(&ahead).await;
 
     let group = format!("/v1/groups/{GROUP}");
+    let members = format!("{group}/members");
+    let account = rig.server.sql(&format!(
+        "insert into group_memberships (group_id, user_id, role) \
+         select '{GROUP}', id, 'member' from users where username = 'member2' returning user_id"
+    ));
+    let account = account.lines().next().expect("the account of the member");
+    let own_place = |who: &Rig| {
+        worst::api(who, Method::DELETE, &format!("{members}/{account}")).header("If-Match", "\"1\"")
+    };
     let dead = ApiToken::new(&format!("xoa{}", "0".repeat(64)));
     let sessions = "/v1/me/sessions";
     for (request, status) in [
@@ -419,6 +424,11 @@ async fn a_right_of_an_account_is_checked_before_a_wait_for_memory() {
             worst::api(&other, Method::GET, &group),
             StatusCode::FORBIDDEN,
         ),
+        (
+            worst::api(&other, Method::GET, &members),
+            StatusCode::NOT_FOUND,
+        ),
+        (own_place(&other), StatusCode::FORBIDDEN),
     ] {
         let answered = request.within(Duration::from_secs(5)).send().await;
         assert_eq!(answered.status, status, "{answered:?}");
@@ -428,12 +438,16 @@ async fn a_right_of_an_account_is_checked_before_a_wait_for_memory() {
         send(worst::api(&other, Method::GET, sessions)),
         send(worst::api(&rig, Method::GET, "/v1/admin/users")),
         send(worst::api(&rig, Method::GET, &group)),
+        send(worst::api(&rig, Method::GET, &members)),
     ];
-    for sent in &allowed {
+    let leaves = send(own_place(&member));
+    for sent in allowed.iter().chain([&leaves]) {
         still_waits(sent).await;
     }
     drop(unread);
     finishes(ahead).await;
+    let left = leaves.await.expect("a request ends");
+    assert_eq!(left.status, StatusCode::NO_CONTENT, "{left:?}");
     for sent in allowed {
         finishes(sent).await;
     }

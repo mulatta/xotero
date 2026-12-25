@@ -10,6 +10,7 @@ mod delete_copy;
 mod devices;
 mod files;
 mod generation;
+mod groups;
 mod harness;
 mod invitations;
 mod key_expiry;

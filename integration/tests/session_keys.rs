@@ -589,7 +589,7 @@ async fn a_key_is_issued_for_libraries_its_user_reaches_with_both_flags_named() 
     assert_eq!(
         libraries(scoped).await,
         json!([{
-            "id": own, "kind": "personal", "group": null, "head": 0,
+            "id": own, "kind": "personal", "group": null, "role": null, "head": 0,
             "write": false, "files": true, "write_files": false,
         }])
     );
@@ -607,7 +607,7 @@ async fn a_key_is_issued_for_libraries_its_user_reaches_with_both_flags_named() 
     assert_eq!(
         libraries(lowered).await,
         json!([{
-            "id": GROUP_LIBRARY, "kind": "group", "group": GROUP, "head": 0,
+            "id": GROUP_LIBRARY, "kind": "group", "group": GROUP, "role": null, "head": 0,
             "write": false, "files": true, "write_files": false,
         }])
     );

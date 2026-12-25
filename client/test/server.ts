@@ -681,6 +681,7 @@ export function modelServer(clock: number): ModelServer {
                     id,
                     kind,
                     group: kind === "group" ? team : null,
+                    role: kind === "group" ? "member" : "owner",
                     head: head as ChangeNumber,
                     write: right.write,
                     files: true,

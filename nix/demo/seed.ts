@@ -5,6 +5,7 @@ import {
   type CommandId,
   type Commands,
   type Creator,
+  type GroupId,
   type ItemType,
   type LibraryId,
   limits,
@@ -185,8 +186,9 @@ class Writer {
 
   async share(name: string, description: string, member: UserId): Promise<LibraryId> {
     const rules = { libraryEditing: "members", fileEditing: "members" } as const;
-    const body = { name, description, ...rules };
-    const { groupID, libraryID } = await answer(call(this.#server, "createGroup", { body }));
+    const groupID = crypto.randomUUID() as string as GroupId;
+    const body = { groupID, name, description, ...rules };
+    const { libraryID } = await answer(call(this.#server, "createGroup", { body }));
     const params = { id: groupID, userId: member };
     const asked = { params, version: 1, body: { role: "member" } } as const;
     await answer(call(this.#server, "setMember", asked));

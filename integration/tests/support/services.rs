@@ -37,6 +37,7 @@ pub fn bucket_name(name: &str) -> String {
 }
 const SESSION_TIMEOUT: Duration = Duration::from_secs(30);
 const POSTGRES_READY: &str = "database system is ready to accept connections";
+const FOR_MANY_SERVERS: &[&str] = &["-c", "max_connections=300"];
 
 static SHARED: OnceCell<Services> = OnceCell::const_new();
 static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -88,7 +89,7 @@ impl Services {
     pub async fn shared() -> &'static Services {
         SHARED
             .get_or_init(|| async {
-                let services = Services::start().await;
+                let services = Services::start(FOR_MANY_SERVERS).await;
                 unsafe { libc::atexit(stop_shared) };
                 services
             })
@@ -96,10 +97,14 @@ impl Services {
     }
 
     pub async fn dedicated() -> Dedicated {
-        Dedicated(Services::start().await)
+        Dedicated(Services::start(FOR_MANY_SERVERS).await)
     }
 
-    async fn start() -> Services {
+    pub async fn with_default_postgres() -> Dedicated {
+        Dedicated(Services::start(&[]).await)
+    }
+
+    async fn start(settings: &[&str]) -> Services {
         let root = std::env::temp_dir().join(format!(
             "xit-{}-{}",
             std::process::id(),
@@ -107,7 +112,7 @@ impl Services {
         ));
         std::fs::create_dir(&root).unwrap_or_else(|e| panic!("create {}: {e}", root.display()));
         let root = Root(root);
-        let postgres = start_postgres(&root.0).await;
+        let postgres = start_postgres(&root.0, settings).await;
         let (rustfs, s3_endpoint) = match std::env::var(OTHER_BUCKET) {
             Ok(endpoint) => (None, endpoint),
             Err(_) => {
@@ -318,7 +323,7 @@ pub fn free_port() -> u16 {
         .port()
 }
 
-async fn start_postgres(root: &Path) -> Process {
+async fn start_postgres(root: &Path, settings: &[&str]) -> Process {
     let data = root.join("postgres");
     let output = Command::new("initdb")
         .arg("--pgdata")
@@ -339,7 +344,7 @@ async fn start_postgres(root: &Path) -> Process {
             .arg("-k")
             .arg(root)
             .args(["-c", "listen_addresses=", "-c", "fsync=off"])
-            .args(["-c", "max_connections=300"])
+            .args(settings)
             .args(["-c", "log_line_prefix=%d|%e|"]),
         &root.join("postgres.log"),
     );

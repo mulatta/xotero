@@ -34,6 +34,8 @@ pub use files::{
     ask_upload, finish_upload, held_file, pending_upload, put_text, search_text, Asked, Found,
     Held, Pending, Texted,
 };
+#[cfg(test)]
+pub use group_management::Member;
 pub use group_management::{deny_group, group_allows, group_guard, GroupDenial};
 pub use handle::{Db, Holder, Store, Tx};
 pub use identity::{

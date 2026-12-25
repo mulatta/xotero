@@ -1367,7 +1367,8 @@ function own(place: Place, setting: Setting): Owner {
   };
   const sendGroup = (ask: GroupAsk): Promise<Result<CreatedGroup | null>> => {
     if (ask.do === "create") {
-      return signed("createGroup", { body: { name: ask.name } });
+      const groupID = crypto.randomUUID() as string as GroupId;
+      return signed("createGroup", { body: { groupID, name: ask.name } });
     }
     const { group: id, version } = ask;
     switch (ask.do) {

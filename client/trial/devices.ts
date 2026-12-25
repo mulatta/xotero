@@ -317,8 +317,11 @@ export class Stage {
         },
         body: JSON.stringify(body),
       });
-    const made = await ask("POST", "/v1/groups", { name: "Group of the trial", ...rules });
-    const { groupID } = (await made.json()) as { groupID: string };
+    const groupID = crypto.randomUUID();
+    const made = await ask("POST", "/v1/groups", { groupID, name: "Group of the trial", ...rules });
+    if (!made.ok) {
+      throw new Error(`the group was not made: ${made.status} ${await made.text()}`);
+    }
     const id = await this.server.sql(`select id from users where username = '${member}'`);
     const path = `/v1/groups/${groupID}/members/${id}`;
     const added = await ask("PUT", path, { role: "member" }, { "If-Match": '"1"' });

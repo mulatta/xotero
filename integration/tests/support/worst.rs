@@ -6,7 +6,6 @@ use reqwest::{Method, StatusCode};
 use sha2::{Digest as _, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpSocket, TcpStream};
-use tokio::sync::Mutex;
 
 use super::api::Request;
 use super::ids::ApiToken;
@@ -48,10 +47,7 @@ pub struct Case {
     pub translated: fn() -> String,
     pub make: fn(&Rig) -> Request,
     pub status: StatusCode,
-    pub fills_lock_table: bool,
 }
-
-pub static LOCK_TABLE: Mutex<()> = Mutex::const_new(());
 
 pub fn nothing() -> String {
     "[]".to_owned()
@@ -398,6 +394,15 @@ fn users(rig: &Rig, count: usize) {
     ));
 }
 
+fn members(rig: &Rig, count: usize) {
+    rig.server.sql(&format!(
+        "with u as (insert into users (username, display_name) \
+                    select 'member' || g, repeat('m', 255) from generate_series(1, {count}) g \
+                    returning id) \
+         insert into group_memberships (group_id, user_id, role) select '{GROUP}', id, 'member' from u"
+    ));
+}
+
 fn finished_uploads(rig: &Rig, count: usize) {
     rig.server.sql(&format!(
         "insert into uploads (expires_at, size, account_id, library_id, finished, sha256) \
@@ -651,7 +656,6 @@ fn case(name: &'static str, make: fn(&Rig) -> Request) -> Case {
         translated: nothing,
         make,
         status: StatusCode::OK,
-        fills_lock_table: false,
     }
 }
 
@@ -697,7 +701,7 @@ pub fn worst(work: Work) -> Vec<Case> {
                 api(rig, Method::GET, "/v1/groups")
             }),
             case("libraries up to the limit of a list", |rig| {
-                groups(rig, MAX_LIST / 165, 1);
+                groups(rig, MAX_LIST / 180, 1);
                 api(rig, Method::GET, "/v1/libraries")
             }),
             case("sessions up to the limit of a list", |rig| {
@@ -707,6 +711,10 @@ pub fn worst(work: Work) -> Vec<Case> {
             case("users up to the limit of a list", |rig| {
                 users(rig, MAX_LIST / 420);
                 api(rig, Method::GET, "/v1/admin/users")
+            }),
+            case("members up to the limit of a list", |rig| {
+                members(rig, MAX_LIST / 370);
+                api(rig, Method::GET, &format!("/v1/groups/{GROUP}/members"))
             }),
             case("groups up to the limit, for an administrator", |rig| {
                 groups(rig, MAX_LIST / 600, 100);
@@ -752,6 +760,13 @@ pub fn worst(work: Work) -> Vec<Case> {
             },
             Case {
                 status: StatusCode::INSUFFICIENT_STORAGE,
+                ..case("members far above the limit of a list", |rig| {
+                    members(rig, MAX_LIST / 50);
+                    api(rig, Method::GET, &format!("/v1/groups/{GROUP}/members"))
+                })
+            },
+            Case {
+                status: StatusCode::INSUFFICIENT_STORAGE,
                 ..case("a group with more files than a deletion takes", |rig| {
                     files(rig, 3 * MAX_FILES_DELETED);
                     delete_group(rig, "/v1/groups")
@@ -759,7 +774,6 @@ pub fn worst(work: Work) -> Vec<Case> {
             },
             Case {
                 status: StatusCode::NO_CONTENT,
-                fills_lock_table: true,
                 ..case("a group with as many files as a deletion takes", |rig| {
                     files(rig, MAX_FILES_DELETED);
                     delete_group(rig, "/v1/groups")
@@ -767,7 +781,6 @@ pub fn worst(work: Work) -> Vec<Case> {
             },
             Case {
                 status: StatusCode::NO_CONTENT,
-                fills_lock_table: true,
                 ..case("the same group, for an administrator", |rig| {
                     files(rig, MAX_FILES_DELETED);
                     delete_group(rig, "/v1/admin/groups")

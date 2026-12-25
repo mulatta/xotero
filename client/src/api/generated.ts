@@ -207,7 +207,8 @@ export type Entry = {
 export type Cursor = { epoch: Epoch, after: ChangeNumber, };
 export type NoteText = { epoch: Epoch, version: CommandId, number: ChangeNumber, text: string, };
 export type LibraryKind = "personal" | "group";
-export type Library = { id: LibraryId, kind: LibraryKind, group: GroupId | null, head: ChangeNumber, write: boolean, files: boolean, write_files: boolean, };
+export type Role = "owner" | "admin" | "member";
+export type Library = { id: LibraryId, kind: LibraryKind, group: GroupId | null, role: Role | null, head: ChangeNumber, write: boolean, files: boolean, write_files: boolean, };
 export type Libraries = { epoch: Epoch, account: UserId, libraries: Array<Library>, };
 
 export type UploadRequest = { sha256: Sha256, size: number, };
@@ -244,8 +245,9 @@ export type LibraryEditing = "members" | "admins";
 export type FileEditing = "members" | "admins" | "none";
 export type MemberRole = "member" | "admin";
 export type Group = { groupID: GroupId, libraryID: LibraryId, ownerUserID: UserId, version: number, name: string, description: string, url: string, libraryEditing: LibraryEditing, fileEditing: FileEditing, };
+export type Member = { userID: UserId, displayName: string, role: Role, };
 export type CreatedGroup = { groupID: GroupId, libraryID: LibraryId, };
-export type NewGroup = { name: string, description?: string, url?: string, libraryEditing?: LibraryEditing, fileEditing?: FileEditing, };
+export type NewGroup = { groupID: GroupId, name: string, description?: string, url?: string, libraryEditing?: LibraryEditing, fileEditing?: FileEditing, };
 export type GroupChange = { name?: string, description?: string, url?: string, libraryEditing?: LibraryEditing, fileEditing?: FileEditing, };
 export type Membership = { role: MemberRole, };
 export type NewOwner = { ownerUserID: UserId, };
@@ -301,6 +303,7 @@ export const routes = {
   createGroup: { method: "POST", path: "/v1/groups", signed: true, sends: "json", answers: "json", bytes: 65536 },
   changeGroup: { method: "PATCH", path: "/v1/groups/{id}", signed: true, sends: "json", answers: null, bytes: 65536 },
   deleteGroup: { method: "DELETE", path: "/v1/groups/{id}", signed: true, sends: null, answers: null, bytes: 0 },
+  members: { method: "GET", path: "/v1/groups/{id}/members", signed: true, sends: null, answers: "json", bytes: 0 },
   setMember: { method: "PUT", path: "/v1/groups/{id}/members/{userId}", signed: true, sends: "json", answers: null, bytes: 65536 },
   removeMember: { method: "DELETE", path: "/v1/groups/{id}/members/{userId}", signed: true, sends: null, answers: null, bytes: 0 },
   handOver: { method: "POST", path: "/v1/groups/{id}/owner", signed: true, sends: "json", answers: null, bytes: 65536 },
@@ -335,6 +338,7 @@ export interface Calls {
   createGroup: { request: { body: NewGroup }; answer: CreatedGroup };
   changeGroup: { request: { params: { id: GroupId }; version: number; body: GroupChange }; answer: null };
   deleteGroup: { request: { params: { id: GroupId }; version: number }; answer: null };
+  members: { request: { params: { id: GroupId } }; answer: Array<Member> };
   setMember: { request: { params: { id: GroupId; userId: UserId }; version: number; body: Membership }; answer: null };
   removeMember: { request: { params: { id: GroupId; userId: UserId }; version: number }; answer: null };
   handOver: { request: { params: { id: GroupId }; version: number; body: NewOwner }; answer: null };

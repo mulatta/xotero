@@ -508,6 +508,7 @@ const home = (head: number, rest: Partial<Library> = {}): Library => ({
   id: homeId,
   kind: "personal",
   group: null,
+  role: "owner",
   head: head as ChangeNumber,
   write: true,
   files: true,

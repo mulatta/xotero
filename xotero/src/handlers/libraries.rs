@@ -5,7 +5,7 @@ use axum::{
     Extension,
 };
 
-use crate::domain::{GroupId, LibraryId, RequestContext};
+use crate::domain::{GroupId, LibraryId, RequestContext, Role};
 use crate::error::server_error;
 use crate::store::{self, Holder, Listing};
 use crate::sync::model::Number;
@@ -25,6 +25,7 @@ pub(crate) struct Library {
     id: LibraryId,
     kind: LibraryKind,
     group: Option<GroupId>,
+    role: Option<Role>,
     head: Number,
     write: bool,
     files: bool,
@@ -58,6 +59,7 @@ pub(crate) async fn list(
                         None => LibraryKind::Personal,
                     },
                     group: access.group_id,
+                    role: access.role,
                     head: Number(access.head),
                     write: access.write,
                     files: access.files,

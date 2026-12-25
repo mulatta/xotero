@@ -119,6 +119,7 @@ fn documented(route: &Route) -> String {
         Needs::Member => "Member",
         Needs::Manager => "Owner or admin",
         Needs::Owner => "Owner",
+        Needs::OwnerOrSelf => "Owner, or the member of the path",
     };
     format!(
         "| `{} {}` | {credential} | {needs} | {} | {} |",
@@ -222,7 +223,7 @@ fn the_reference_names_the_limits_of_the_code() {
             count(ANSWER_ENTRIES)
         ),
         format!(
-            "| A list of libraries, groups, sessions, keys or users, in its JSON form | {} |",
+            "| A list of libraries, groups, members, sessions, keys or users, in its JSON form | {} |",
             size(MAX_LIST)
         ),
         format!("| Groups in a list of groups | {} |", count(MAX_GROUPS)),

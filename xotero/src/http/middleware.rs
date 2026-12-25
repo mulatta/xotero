@@ -18,7 +18,7 @@ use axum::{
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::Instant;
 
-use crate::domain::{GroupId, LibraryAccess, RequestContext};
+use crate::domain::{GroupId, LibraryAccess, RequestContext, UserId};
 use crate::error::{repeatable_error, Problem};
 use crate::handlers::caller::{self, Credential, Refused, INVALID_TOKEN};
 use crate::handlers::translation::failed;
@@ -276,9 +276,11 @@ async fn account_holder(
             db.run(async |conn| store::administers(conn, user).await)
                 .await
         }
-        (_, Needs::Member | Needs::Manager | Needs::Owner) => {
-            let group = path.split('/').nth(3).and_then(GroupId::parse);
-            db.run(async |conn| store::group_allows(conn, user, group, route.needs).await)
+        (_, Needs::Member | Needs::Manager | Needs::Owner | Needs::OwnerOrSelf) => {
+            let mut named = path.split('/').skip(3).step_by(2);
+            let group = named.next().and_then(GroupId::parse);
+            let member = named.next().and_then(UserId::parse);
+            db.run(async |conn| store::group_allows(conn, user, group, member, route.needs).await)
                 .await
         }
         _ => Ok(true),

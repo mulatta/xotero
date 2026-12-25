@@ -128,7 +128,8 @@ const measured: string[] = [];
 
 async function makeGroup(owner: string, name: string, rules: Rules): Promise<Made> {
   const to = await programOf(owner);
-  const made = await call(to, "createGroup", { body: { name, ...rules } });
+  const groupID = crypto.randomUUID() as string as GroupId;
+  const made = await call(to, "createGroup", { body: { groupID, name, ...rules } });
   if (!made.ok) {
     throw new Error(`no group was made: ${JSON.stringify(made.failure)}`);
   }

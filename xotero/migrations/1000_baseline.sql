@@ -24,6 +24,7 @@ CREATE TYPE public.audit_action AS ENUM (
     'keys.revoke',
     'groups.list',
     'groups.read',
+    'groups.list-members',
     'groups.create',
     'groups.update',
     'groups.delete',
@@ -277,6 +278,13 @@ CREATE TABLE public.external_identities (
     CONSTRAINT external_identities_subject_nonempty CHECK ((btrim(subject) <> ''::text))
 );
 
+CREATE TABLE public.group_creations (
+    group_id uuid NOT NULL,
+    account_id uuid NOT NULL,
+    fingerprint bytea NOT NULL,
+    CONSTRAINT group_creations_fingerprint_length CHECK ((octet_length(fingerprint) = 16))
+);
+
 CREATE TABLE public.group_memberships (
     group_id uuid NOT NULL,
     user_id uuid NOT NULL,
@@ -506,6 +514,9 @@ ALTER TABLE ONLY public.bootstrap_state
 
 ALTER TABLE ONLY public.external_identities
     ADD CONSTRAINT external_identities_pkey PRIMARY KEY (issuer, subject);
+
+ALTER TABLE ONLY public.group_creations
+    ADD CONSTRAINT group_creations_pkey PRIMARY KEY (group_id);
 
 ALTER TABLE ONLY public.group_memberships
     ADD CONSTRAINT group_memberships_group_user_role_key UNIQUE (group_id, user_id, role);

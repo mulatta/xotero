@@ -70,9 +70,11 @@ const sent = () => asked.map(({ token: _, ...rest }) => rest);
 
 describe("a change of a group", () => {
   test("goes to its route with the version that the user saw", async () => {
-    answers = [() => Response.json({ groupID: group, libraryID: groupId }, { status: 201 })];
+    const created = () => Response.json({ groupID: group, libraryID: groupId }, { status: 201 });
+    answers = [created, created];
     const rules = { libraryEditing: "admins", fileEditing: "none" } as const;
     const all: GroupAsk[] = [
+      { do: "create", name: "Rivers" },
       { do: "create", name: "Rivers" },
       { do: "change", group, version: 3, change: { description: "What flows", ...rules } },
       { do: "member", group, version: 4, user, role: "admin" },
@@ -85,10 +87,17 @@ describe("a change of a group", () => {
       made.push(await ask(each));
     }
     expect(made).toEqual(
-      [groupId, null, null, null, null, null].map((made) => ({ done: true, made })),
+      [groupId, groupId, null, null, null, null, null].map((made) => ({ done: true, made })),
     );
+    const uuid = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+    const body = { groupID: expect.stringMatching(uuid), name: "Rivers" };
+    const [first, second] = asked
+      .slice(0, 2)
+      .map((each) => (each.body as { groupID?: string }).groupID);
+    expect(first).not.toBe(second);
     expect(sent()).toEqual([
-      { method: "POST", path: "/v1/groups", match: null, body: { name: "Rivers" } },
+      { method: "POST", path: "/v1/groups", match: null, body },
+      { method: "POST", path: "/v1/groups", match: null, body },
       {
         method: "PATCH",
         path: `/v1/groups/${group}`,

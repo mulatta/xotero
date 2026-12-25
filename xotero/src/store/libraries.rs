@@ -1,7 +1,7 @@
 use sqlx::postgres::PgRow;
 use sqlx::Row;
 
-use crate::domain::{ApiKeyId, LibraryAccess, LibraryId, UserId};
+use crate::domain::{ApiKeyId, LibraryAccess, LibraryId, Role, UserId};
 
 pub async fn library_access<'e>(
     executor: impl sqlx::PgExecutor<'e>,
@@ -41,11 +41,11 @@ pub async fn each_library<'e>(
     .bind(key)
     .bind(library)
     .try_map(|row: PgRow| {
-        let role: Option<String> = row.try_get("role")?;
-        let (write, file_write) = match role.as_deref() {
+        let role: Option<Role> = row.try_get("role")?;
+        let (write, file_write) = match role {
             None => (true, true),
             Some(role) => {
-                let admin = matches!(role, "owner" | "admin");
+                let admin = role != Role::Member;
                 let write = admin || row.try_get::<String, _>("library_editing")? == "members";
                 let file_write = write
                     && match row.try_get::<String, _>("file_editing")?.as_str() {
@@ -62,6 +62,7 @@ pub async fn each_library<'e>(
             library_id: row.try_get("library_id")?,
             head: row.try_get("head")?,
             group_id: row.try_get("group_id")?,
+            role: key.is_none().then_some(role.unwrap_or(Role::Owner)),
             write: write && key_write,
             files: key_files,
             file_write: file_write && key_write && key_files,

@@ -4,7 +4,8 @@ use serde_json::{json, Map, Value as Json};
 use ts_rs::{Config, TS};
 
 use crate::domain::{
-    CommandId, CreateKey, Epoch, GroupAction, GroupChanges, KeyLibrary, RecordId, UserId,
+    CommandId, CreateKey, Epoch, GroupAction, GroupChanges, GroupId, KeyLibrary, RecordId, Role,
+    UserId,
 };
 use crate::error::Problem;
 use crate::handlers::{account, auth, files, groups, keys, libraries, sync, translation};
@@ -393,6 +394,8 @@ struct CreatedGroup {
 #[derive(serde::Deserialize, serde::Serialize, TS)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct NewGroup {
+    #[serde(rename = "groupID")]
+    group_id: GroupId,
     name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -590,6 +593,7 @@ fn call(id: Id) -> Option<Call> {
             .answers(json::<CreatedGroup>()),
         Id::ChangeGroup => Call::to(GROUP).version().sends(json::<GroupChange>()),
         Id::DeleteGroup => Call::to(GROUP).version(),
+        Id::Members => Call::to(GROUP).answers(json::<Vec<store::Member>>()),
         Id::SetMember => Call::to(MEMBER).version().sends(json::<Membership>()),
         Id::RemoveMember => Call::to(MEMBER).version(),
         Id::HandOver => Call::to(GROUP).version().sends(json::<NewOwner>()),
@@ -894,6 +898,7 @@ fn generated() -> String {
             declared::<sync::Cursor>(),
             declared::<NoteText>(),
             declared::<libraries::LibraryKind>(),
+            declared::<Role>(),
             declared::<libraries::Library>(),
             declared::<libraries::Libraries>(),
         ]
@@ -939,6 +944,7 @@ fn generated() -> String {
             declared::<FileEditing>(),
             declared::<MemberRole>(),
             declared::<Group>(),
+            declared::<store::Member>(),
             declared::<CreatedGroup>(),
             declared::<NewGroup>(),
             declared::<GroupChange>(),
@@ -1114,6 +1120,7 @@ fn the_group_routes_take_the_bodies_of_the_types() {
     ];
     for (library_editing, file_editing) in rules {
         let new = NewGroup {
+            group_id: GroupId::parse(OTHER).expect("a group"),
             name: "A group".into(),
             description: Some("About it".into()),
             url: Some("https://group.example".into()),

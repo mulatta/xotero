@@ -15,6 +15,7 @@ fn personal(id: &str, write: bool, files: bool, write_files: bool) -> Value {
         "id": id,
         "kind": "personal",
         "group": null,
+        "role": null,
         "head": 0,
         "write": write,
         "files": files,
@@ -27,11 +28,17 @@ fn group(write: bool, files: bool, write_files: bool) -> Value {
         "id": GROUP_LIBRARY,
         "kind": "group",
         "group": GROUP,
+        "role": null,
         "head": 0,
         "write": write,
         "files": files,
         "write_files": write_files,
     })
+}
+
+fn with(role: &str, mut library: Value) -> Value {
+    library["role"] = json!(role);
+    library
 }
 
 fn by_id(mut libraries: Vec<Value>) -> Vec<Value> {
@@ -80,18 +87,45 @@ async fn a_session_lists_its_own_library_and_its_groups_with_what_it_may_do() {
         assert_eq!(
             listed(&api, &alice).await,
             by_id(vec![
-                personal(&own, true, true, true),
-                group(true, true, owner_files)
+                with("owner", personal(&own, true, true, true)),
+                with("owner", group(true, true, owner_files))
             ]),
             "owner, {library_editing} {file_editing}"
         );
         assert_eq!(
             listed(&api, &bob).await,
             by_id(vec![
-                personal(BOB_LIBRARY, true, true, true),
-                group(member, true, member_files)
+                with("owner", personal(BOB_LIBRARY, true, true, true)),
+                with("member", group(member, true, member_files))
             ]),
             "member, {library_editing} {file_editing}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_list_names_the_role_of_a_session_and_none_for_a_key() {
+    let (server, keys) = seed::key_auth_server().await;
+    let api = server.api();
+    let bob = password_session(&server, "bob").await.access;
+    group_settings(&server, "members", "members");
+    for role in ["member", "admin"] {
+        server.sql(&format!(
+            "update group_memberships set role = '{role}' where user_id = '{BOB}'"
+        ));
+        assert_eq!(
+            listed(&api, &bob).await,
+            by_id(vec![
+                with("owner", personal(BOB_LIBRARY, true, true, true)),
+                with(role, group(true, true, true))
+            ])
+        );
+        assert_eq!(
+            listed(&api, &keys.bob_full.token).await,
+            by_id(vec![
+                personal(BOB_LIBRARY, true, true, true),
+                group(true, true, true)
+            ])
         );
     }
 }
@@ -109,7 +143,7 @@ async fn the_list_names_the_account_of_the_credential() {
     assert_eq!(owner, server.owner());
     assert!(listed(&api, &bob)
         .await
-        .contains(&group(false, true, false)));
+        .contains(&with("member", group(false, true, false))));
     for (credential, user) in [
         (&alice, server.owner()),
         (&keys.owner.token, server.owner()),
@@ -183,6 +217,16 @@ async fn a_key_reaches_a_group_again_when_its_owner_is_a_member_again() {
     let bob = password_session(&server, "bob").await.access;
     let member = format!("/v1/groups/{GROUP}/members/{BOB}");
     let alone = vec![personal(BOB_LIBRARY, true, true, true)];
+    let signed_in = |libraries: Vec<Value>| -> Vec<Value> {
+        let role = |library: &Value| match library["kind"].as_str() {
+            Some("personal") => "owner",
+            _ => "admin",
+        };
+        libraries
+            .into_iter()
+            .map(|library| with(role(&library), library))
+            .collect()
+    };
 
     let left = api
         .delete(&member)
@@ -193,7 +237,7 @@ async fn a_key_reaches_a_group_again_when_its_owner_is_a_member_again() {
     assert_eq!(left.status, StatusCode::NO_CONTENT, "{left:?}");
     let response = api.get(LIBRARIES).bearer(&bob).send().await;
     Fixture::global(&server, "libraries.list").assert_answered(&response, &[]);
-    assert_eq!(listed(&api, &bob).await, alone);
+    assert_eq!(listed(&api, &bob).await, signed_in(alone.clone()));
     assert_eq!(listed(&api, &keys.bob_full.token).await, alone);
 
     let joined = api
@@ -208,7 +252,7 @@ async fn a_key_reaches_a_group_again_when_its_owner_is_a_member_again() {
         personal(BOB_LIBRARY, true, true, true),
         group(true, true, true),
     ]);
-    assert_eq!(listed(&api, &bob).await, both);
+    assert_eq!(listed(&api, &bob).await, signed_in(both.clone()));
     assert_eq!(listed(&api, &keys.bob_full.token).await, both);
 
     let deleted = api

@@ -14,10 +14,10 @@ legacy_initial_checksum = (
     "5a2a5dbdf9762cd6bc74da343135a8"
 )
 migration_checksum = (
-    "662c129cdd82527f2b0c1219335be6c7ff5d363b0d1bebbe990c335cc7f29722ff"
-    "c27318069ea4218ce4f909f5525e68"
+    "38a382dd37831ec4b0d3f9793aedc020bcfe3bb3e353bd9cccedf460333cc3d483"
+    "2802ee8114ee82f5bf1daaf359827b"
 )
-catalog_checksum = "0d23e2e4f72ba0046125a25429522578c73bab3a1ebb60d62d6d7d5d7346aa2c"
+catalog_checksum = "6cb37a56cbc1e730d1c864201c719704866d06aeba4348c870a4bf0566673161"
 first_generation_checksum = (
     "037c294575e16df8ee0c07e3aff5b996d5912ab48c898f3cffc0411811a7e9c51f"
     "4f004ac0e6f3fecdd583045f0f827b"
@@ -649,6 +649,7 @@ with subtest("first administrator is registered separately before serving"):
                 "id": alice_library,
                 "kind": "personal",
                 "group": None,
+                "role": None,
                 "head": 0,
                 "write": True,
                 "files": True,

@@ -328,11 +328,22 @@ pub struct Principal {
     pub library_id: LibraryId,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, sqlx::Type)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "lowercase")]
+#[sqlx(type_name = "text", rename_all = "lowercase")]
+pub enum Role {
+    Owner,
+    Admin,
+    Member,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct LibraryAccess {
     pub library_id: LibraryId,
     pub head: i64,
     pub group_id: Option<GroupId>,
+    pub role: Option<Role>,
     pub write: bool,
     pub files: bool,
     pub file_write: bool,
@@ -345,9 +356,12 @@ impl LibraryAccess {
             Needs::Reach | Needs::Commands => true,
             Needs::Files => self.files,
             Needs::WriteFiles => self.file_write,
-            Needs::Nothing | Needs::SignedIn | Needs::Member | Needs::Manager | Needs::Owner => {
-                false
-            }
+            Needs::Nothing
+            | Needs::SignedIn
+            | Needs::Member
+            | Needs::Manager
+            | Needs::Owner
+            | Needs::OwnerOrSelf => false,
         }
     }
 }
@@ -524,6 +538,7 @@ pub struct AdminAudit {
 pub enum GroupAction {
     List,
     Read,
+    ListMembers,
     Create,
     Update,
     Delete,
@@ -537,6 +552,7 @@ impl GroupAction {
         match self {
             Self::List => "groups.list",
             Self::Read => "groups.read",
+            Self::ListMembers => "groups.list-members",
             Self::Create => "groups.create",
             Self::Update => "groups.update",
             Self::Delete => "groups.delete",
@@ -547,7 +563,7 @@ impl GroupAction {
     }
 
     pub fn mutation(self) -> bool {
-        !matches!(self, Self::List | Self::Read)
+        !matches!(self, Self::List | Self::Read | Self::ListMembers)
     }
 }
 
@@ -634,6 +650,7 @@ pub struct GroupTarget {
     pub action: GroupAction,
     pub needs: crate::http::routes::Needs,
     pub id: Option<GroupId>,
+    pub created: Option<GroupId>,
     pub owner: Option<UserId>,
     pub member: Option<UserId>,
     pub role: Option<GroupRole>,

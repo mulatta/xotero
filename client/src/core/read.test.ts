@@ -1232,6 +1232,7 @@ describe("the annotations of a file", () => {
           id: uuid<LibraryId>(uid),
           kind,
           group: team && uuid<GroupId>(team),
+          role: "owner",
           head: 9 as ChangeNumber,
           write: true,
           files: true,

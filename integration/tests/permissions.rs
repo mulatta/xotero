@@ -229,6 +229,17 @@ async fn manages_the_group(scene: &Scene, who: &ApiToken, deletes: &ApiToken) ->
     group_verdict(&answers)
 }
 
+async fn lists_the_members(scene: &Scene, who: &ApiToken) -> Verdict {
+    one(&[status(
+        &group_request(scene, who, Method::GET, "/members", None).await,
+    )])
+}
+
+async fn leaves(scene: &Scene, who: &ApiToken, user: &str) -> Verdict {
+    let own = format!("/members/{user}");
+    group_verdict(&[group_request(scene, who, Method::DELETE, &own, None).await])
+}
+
 async fn looks_up_and_converts(scene: &Scene, who: &ApiToken) -> Verdict {
     let lookup = scene
         .api
@@ -595,6 +606,86 @@ pub async fn a_key_manages_nothing_of_a_group() {
 }
 
 #[tokio::test]
+pub async fn the_owner_lists_the_members() {
+    let scene = Scene::new().await;
+    assert_eq!(lists_the_members(&scene, &scene.alice).await, Yes);
+}
+
+#[tokio::test]
+pub async fn an_admin_lists_the_members() {
+    let scene = Scene::new().await;
+    scene.bob_is("admin");
+    assert_eq!(lists_the_members(&scene, &scene.bob).await, Yes);
+}
+
+#[tokio::test]
+pub async fn a_member_lists_the_members_whatever_the_rules() {
+    let scene = Scene::new().await;
+    scene.rules("admins", "none");
+    assert_eq!(lists_the_members(&scene, &scene.bob).await, Yes);
+}
+
+#[tokio::test]
+pub async fn an_account_outside_a_group_lists_none_of_its_members() {
+    let scene = Scene::new().await;
+    assert_eq!(lists_the_members(&scene, &scene.carol).await, Hidden);
+}
+
+#[tokio::test]
+pub async fn a_key_lists_no_members() {
+    let scene = Scene::new().await;
+    let key = &scene.keys.owner.token;
+    assert_eq!(lists_the_members(&scene, key).await, Denied);
+}
+
+#[tokio::test]
+pub async fn the_owner_leaves_only_after_handing_over() {
+    let scene = Scene::new().await;
+    let owner = scene.server.owner().to_owned();
+    assert_eq!(leaves(&scene, &scene.alice, &owner).await, Refused(409));
+    let handed = json!({"ownerUserID": BOB});
+    let handed = group_request(&scene, &scene.alice, Method::POST, "/owner", Some(handed));
+    assert_eq!(handed.await.status, StatusCode::NO_CONTENT);
+    let version = scene.server.sql(&format!(
+        "select '\"' || version || '\"' from groups where id = '{GROUP}'"
+    ));
+    let left = scene
+        .api
+        .delete(&format!("/v1/groups/{GROUP}/members/{owner}"))
+        .bearer(&scene.alice)
+        .header("If-Match", &version)
+        .send()
+        .await;
+    assert_eq!(left.status, StatusCode::NO_CONTENT, "{left:?}");
+}
+
+#[tokio::test]
+pub async fn an_admin_leaves() {
+    let scene = Scene::new().await;
+    scene.bob_is("admin");
+    assert_eq!(leaves(&scene, &scene.bob, BOB).await, Yes);
+}
+
+#[tokio::test]
+pub async fn a_member_leaves() {
+    let scene = Scene::new().await;
+    assert_eq!(leaves(&scene, &scene.bob, BOB).await, Yes);
+}
+
+#[tokio::test]
+pub async fn an_account_outside_a_group_leaves_nothing() {
+    let scene = Scene::new().await;
+    assert_eq!(leaves(&scene, &scene.carol, CAROL).await, Refused(403));
+}
+
+#[tokio::test]
+pub async fn a_key_does_not_leave_a_group() {
+    let scene = Scene::new().await;
+    let key = &scene.keys.bob_full.token;
+    assert_eq!(leaves(&scene, key, BOB).await, Refused(403));
+}
+
+#[tokio::test]
 pub async fn any_signed_in_account_looks_up_and_converts() {
     let scene = Scene::new().await;
     for who in [&scene.alice, &scene.bob, &scene.carol] {
@@ -630,7 +721,7 @@ pub async fn an_instance_administrator_manages_a_group_and_reads_no_library_with
         .api
         .post("/v1/groups")
         .bearer(&scene.bob)
-        .json(&json!({"name": "Of Bob alone"}))
+        .json(&json!({"groupID": id(), "name": "Of Bob alone"}))
         .send()
         .await;
     assert_eq!(made.status, StatusCode::CREATED, "{made:?}");
@@ -746,6 +837,8 @@ const CHANGES: &str = "Change records, trash and purge";
 const FILES_CHANGED: &str = "Change files and their text";
 const RULES: &str = "Change name, description and editing rules";
 const MEMBERS: &str = "Add, remove and promote members, delete, hand over";
+const NAMES: &str = "List the members with their names and roles";
+const LEAVE: &str = "Leave the group";
 const LOOKUP: &str = "Lookup and conversion";
 
 const OWN: &str = "Own library";
@@ -950,6 +1043,36 @@ pub const CELLS: &[Cell] = &[
         &[an_account_outside_a_group_manages_nothing_of_it],
     ),
     (MEMBERS, KEY, "No", &[a_key_manages_nothing_of_a_group]),
+    (NAMES, OWNER, "Yes", &[the_owner_lists_the_members]),
+    (NAMES, ADMIN, "Yes", &[an_admin_lists_the_members]),
+    (
+        NAMES,
+        MEMBER,
+        "Yes",
+        &[a_member_lists_the_members_whatever_the_rules],
+    ),
+    (
+        NAMES,
+        OUTSIDE,
+        "No",
+        &[an_account_outside_a_group_lists_none_of_its_members],
+    ),
+    (NAMES, KEY, "No", &[a_key_lists_no_members]),
+    (
+        LEAVE,
+        OWNER,
+        "After handing it over",
+        &[the_owner_leaves_only_after_handing_over],
+    ),
+    (LEAVE, ADMIN, "Yes", &[an_admin_leaves]),
+    (LEAVE, MEMBER, "Yes", &[a_member_leaves]),
+    (
+        LEAVE,
+        OUTSIDE,
+        "No",
+        &[an_account_outside_a_group_leaves_nothing],
+    ),
+    (LEAVE, KEY, "No", &[a_key_does_not_leave_a_group]),
     (
         LOOKUP,
         OWN,
@@ -1002,5 +1125,5 @@ fn every_cell_of_the_table_of_adr_1005_has_a_test() {
         .map(|(row, column, ..)| (row, column))
         .collect();
     assert_eq!(untested, Vec::<(&&str, &&str)>::new());
-    assert_eq!(CELLS.len(), 36);
+    assert_eq!(CELLS.len(), 46);
 }

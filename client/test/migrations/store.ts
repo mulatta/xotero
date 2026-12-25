@@ -77,6 +77,7 @@ const listed = (epoch = epochs[0], without: readonly LibraryId[] = []): Librarie
       id,
       kind: id === homeId ? "personal" : "group",
       group: id === homeId ? null : (id as string as GroupId),
+      role: "owner",
       head: 9 as ChangeNumber,
       write: true,
       files: true,

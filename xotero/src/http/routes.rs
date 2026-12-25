@@ -35,6 +35,7 @@ pub enum Needs {
     Member,
     Manager,
     Owner,
+    OwnerOrSelf,
 }
 
 impl Needs {
@@ -133,6 +134,7 @@ pub enum Id {
     Group,
     ChangeGroup,
     DeleteGroup,
+    Members,
     SetMember,
     RemoveMember,
     HandOver,
@@ -464,6 +466,14 @@ pub const ROUTES: &[Route] = &[
         Work::List,
     ),
     group(
+        Id::Members,
+        Get,
+        "/v1/groups/{id}/members",
+        Needs::Member,
+        0,
+        Work::List,
+    ),
+    group(
         Id::SetMember,
         Put,
         "/v1/groups/{id}/members/{userId}",
@@ -475,7 +485,7 @@ pub const ROUTES: &[Route] = &[
         Id::RemoveMember,
         Delete,
         "/v1/groups/{id}/members/{userId}",
-        Needs::Owner,
+        Needs::OwnerOrSelf,
         0,
         Work::Small,
     ),

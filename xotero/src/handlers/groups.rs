@@ -55,6 +55,8 @@ fn metadata_version(headers: &HeaderMap) -> Result<i64, StatusCode> {
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct GroupCreation {
+    #[serde(rename = "groupID")]
+    id: GroupId,
     name: String,
     #[serde(default)]
     description: String,
@@ -85,9 +87,9 @@ pub(crate) fn group_input(
     action: GroupAction,
     admin: bool,
     bytes: &[u8],
-) -> Result<(GroupChanges, Option<UserId>), StatusCode> {
+) -> Result<(GroupChanges, Option<GroupId>, Option<UserId>), StatusCode> {
     let invalid = || StatusCode::BAD_REQUEST;
-    let (changes, owner) = match action {
+    let (changes, created, owner) = match action {
         GroupAction::Create => {
             let input: GroupCreation = serde_json::from_slice(bytes).map_err(|_| invalid())?;
             // Option alone accepts explicit null. Create has optional defaults,
@@ -117,21 +119,24 @@ pub(crate) fn group_input(
                     library_editing: input.library_editing,
                     file_editing: input.file_editing,
                 },
+                Some(input.id),
                 owner,
             )
         }
         GroupAction::Update => (
             serde_json::from_slice::<GroupChanges>(bytes).map_err(|_| invalid())?,
             None,
+            None,
         ),
         GroupAction::Delete => {
             if !bytes.is_empty() {
                 return Err(invalid());
             }
-            return Ok((GroupChanges::default(), None));
+            return Ok((GroupChanges::default(), None, None));
         }
         GroupAction::List
         | GroupAction::Read
+        | GroupAction::ListMembers
         | GroupAction::SetMember
         | GroupAction::RemoveMember
         | GroupAction::TransferOwner => return Err(invalid()),
@@ -139,7 +144,7 @@ pub(crate) fn group_input(
     if !changes.valid() {
         return Err(invalid());
     }
-    Ok((changes, owner))
+    Ok((changes, created, owner))
 }
 
 pub(crate) async fn manage(
@@ -164,6 +169,7 @@ async fn manage_request(state: &AppState, request: axum::extract::Request) -> Re
     let action = match (&parts.method, route) {
         (&Method::GET, []) => GroupAction::List,
         (&Method::GET, [_]) => GroupAction::Read,
+        (&Method::GET, [_, "members"]) => GroupAction::ListMembers,
         (&Method::POST, []) => GroupAction::Create,
         (&Method::PATCH, [_]) => GroupAction::Update,
         (&Method::DELETE, [_]) => GroupAction::Delete,
@@ -182,6 +188,7 @@ async fn manage_request(state: &AppState, request: axum::extract::Request) -> Re
         action,
         needs: row.needs,
         id: None,
+        created: None,
         owner: None,
         member: None,
         role: None,
@@ -214,25 +221,31 @@ async fn manage_request(state: &AppState, request: axum::extract::Request) -> Re
         Err(error) => return server_error("manage groups", &error),
     };
     if !action.mutation() {
-        return if matches!(action, GroupAction::List) {
-            match guard.list().await {
-                Ok(groups) => {
-                    let mut headers = HeaderMap::new();
-                    headers.insert("total-results", header_value(&groups.entries().to_string()));
-                    (headers, super::caller::listed(groups)).into_response()
-                }
-                Err(error) => server_error("manage groups", &error),
+        let listed = match action {
+            GroupAction::List => guard.list().await,
+            GroupAction::ListMembers => guard.members().await,
+            _ => {
+                return match guard.read().await {
+                    Ok(Some(group)) => {
+                        let mut headers = HeaderMap::new();
+                        headers.insert("etag", header_value(&format!("\"{}\"", group["version"])));
+                        (headers, Json(group)).into_response()
+                    }
+                    Ok(None) => StatusCode::NOT_FOUND.into_response(),
+                    Err(error) => server_error("manage groups", &error),
+                };
             }
-        } else {
-            match guard.read().await {
-                Ok(Some(group)) => {
-                    let mut headers = HeaderMap::new();
-                    headers.insert("etag", header_value(&format!("\"{}\"", group["version"])));
-                    (headers, Json(group)).into_response()
-                }
-                Ok(None) => StatusCode::NOT_FOUND.into_response(),
-                Err(error) => server_error("manage groups", &error),
+        };
+        return match listed {
+            Ok(entries) => {
+                let mut headers = HeaderMap::new();
+                headers.insert(
+                    "total-results",
+                    header_value(&entries.entries().to_string()),
+                );
+                (headers, caller::listed(entries)).into_response()
             }
+            Err(error) => server_error("manage groups", &error),
         };
     }
     if let Err(error) = guard.admit().await {
@@ -267,8 +280,10 @@ async fn manage_request(state: &AppState, request: axum::extract::Request) -> Re
         | GroupAction::Update
         | GroupAction::Delete
         | GroupAction::List
-        | GroupAction::Read => match group_input(action, admin, &bytes) {
-            Ok((changes, owner)) => {
+        | GroupAction::Read
+        | GroupAction::ListMembers => match group_input(action, admin, &bytes) {
+            Ok((changes, created, owner)) => {
+                target.created = created;
                 target.owner = owner;
                 changes
             }
@@ -363,18 +378,28 @@ mod tests {
 
     #[test]
     fn creation_requires_owner_only_on_explicit_admin_route() {
-        let owner = br#"{"name":"Private","ownerUserID":"00000000-0000-0000-0000-000000000001"}"#;
+        let owner = br#"{"groupID":"00000000-0000-0000-0000-000000000009","name":"Private","ownerUserID":"00000000-0000-0000-0000-000000000001"}"#;
         assert!(group_input(GroupAction::Create, true, owner).is_ok());
         assert!(group_input(GroupAction::Create, false, owner).is_err());
-        assert!(group_input(GroupAction::Create, true, br#"{"name":"Private"}"#).is_err());
+        assert!(group_input(
+            GroupAction::Create,
+            true,
+            br#"{"groupID":"00000000-0000-0000-0000-000000000009","name":"Private"}"#
+        )
+        .is_err());
         for bytes in [
-            r#"{"name":" "}"#,
-            r#"{"name":"Private","fileEditing":null}"#,
-            r#"{"name":"Private","ownerUserID":null}"#,
-            r#"{"name":"Private","name":"Duplicate"}"#,
+            r#"{"groupID":"00000000-0000-0000-0000-000000000009","name":" "}"#,
+            r#"{"groupID":"00000000-0000-0000-0000-000000000009","name":"Private","fileEditing":null}"#,
+            r#"{"groupID":"00000000-0000-0000-0000-000000000009","name":"Private","ownerUserID":null}"#,
+            r#"{"groupID":"00000000-0000-0000-0000-000000000009","name":"Private","name":"Duplicate"}"#,
         ] {
             assert!(group_input(GroupAction::Create, false, bytes.as_bytes()).is_err());
         }
-        assert!(group_input(GroupAction::Create, false, br#"{"name":"Private"}"#).is_ok());
+        assert!(group_input(
+            GroupAction::Create,
+            false,
+            br#"{"groupID":"00000000-0000-0000-0000-000000000009","name":"Private"}"#
+        )
+        .is_ok());
     }
 }

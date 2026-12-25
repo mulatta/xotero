@@ -226,21 +226,21 @@ impl<'de> serde::Deserialize<'de> for Values {
     }
 }
 
-struct Print(Sha256);
+pub struct Print(Sha256);
 
 impl Print {
-    fn of(kind: &str) -> Self {
+    pub fn of(kind: &str) -> Self {
         let mut print = Self(Sha256::new());
         print.part(kind.as_bytes());
         print
     }
 
-    fn part(&mut self, bytes: &[u8]) {
+    pub fn part(&mut self, bytes: &[u8]) {
         self.0.update((bytes.len() as u64).to_be_bytes());
         self.0.update(bytes);
     }
 
-    fn done(self) -> [u8; 16] {
+    pub fn done(self) -> [u8; 16] {
         let digest = self.0.finalize();
         let mut print = [0; 16];
         print.copy_from_slice(&digest[..16]);
