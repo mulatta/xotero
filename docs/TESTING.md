@@ -137,8 +137,9 @@ nothing. It and `read.test.ts` read the query plans and fail on a scan that they
 that decides commands as [API.md](API.md#how-a-command-is-decided) says. A purge takes its
 record with every record below it or nothing, under one number, and a page has an entry for
 each of them. `server.test.ts`
-plays traces of `integration/tests/traces.rs` on it, so a difference between the two servers
-shows. Among them are `family_purge`, `change_then_family_purge`, `family_purge_then_change` and
+plays the traces of `integration/tests/traces.rs` on it, so a difference between the two servers
+shows. [A test of the integration check](#the-sync-model-against-the-server) fails when one is
+missing. Among them are `family_purge`, `change_then_family_purge`, `family_purge_then_change` and
 `child_left_then_family_purge`. `core/whole.test.ts` and `host/whole.test.ts` delete a family for
 good through the client against this server, with a change of another device before and after
 the deletion. `client/test/schedule.ts` purges single records only. It runs two
@@ -387,8 +388,8 @@ The test files under `integration/tests/` cover these API areas:
   pool
 
 A change to a file in `integration/tests/` rebuilds this check. So does a change of
-`spec/sync.qnt`, of `spec/sync_test.qnt` or of a test file in `client/src/core` that
-`rules.rs` names, because `rules.rs` reads them when it is compiled, and of
+`spec/sync.qnt`, of `spec/sync_test.qnt`, of `client/test/server.test.ts` or of a test file in
+`client/src/core` that `rules.rs` names, because `rules.rs` reads them when it is compiled, and of
 `spec/uploads.qnt` or `spec/uploads_test.qnt`, which `upload_rules.rs` reads. The server
 package and the VM checks keep their derivations. `permissions.rs` reads
 `docs/adr/1005-accounts-and-devices.md` and `routes.rs` reads `docs/API.md` in the same way,
@@ -585,6 +586,18 @@ A second table in `rules.rs` lists every `run` of `spec/sync_test.qnt` with
 the tests that replay it. `secondTabTest` is left to the client, because
 it has no step of the server. A test fails when the spec gains a trace that
 the table lacks.
+
+A trace of `traces.rs` has a twin in `client/test/server.test.ts`. The twin sends its commands to
+the [model server of the client tests](#the-client-without-a-browser) and expects the answers of
+the real server. The title of a twin is the name of its trace, or the names of several traces that
+one test covers. The list `WITHOUT_A_TWIN` in `rules.rs` holds the traces that need no twin, each
+with its reason. `replace` is the only one: the client takes an edit back before it sends it, so
+the server gets a single edit.
+
+`every_trace_has_a_twin_on_the_model_server_or_a_reason` compares the names in both files. It fails
+when a trace has neither a twin nor a reason, and when a twin has no trace. It does not catch a
+twin that no longer follows its trace. `checks.x86_64-linux.client` runs the twins and fails when
+the model server decides otherwise.
 
 The traces are translated by hand and are not ITF traces that a tool
 replays. The model counts 90 days as three units of time and a day as one. No

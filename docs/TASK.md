@@ -147,6 +147,9 @@ goes.
 1315 is done. Both jobs keep one file, because two would store PDF.js twice on each device, 1.8 MB
 more. [DESIGN.md](DESIGN.md#files) says what each of them bounds.
 
+1320 is done. [TESTING.md](TESTING.md#the-sync-model-against-the-server) says what holds the two servers
+together.
+
 Tasks of one stage that need nothing from each other run at the same time. 1311,
 1312 and 1315 do not wait for 1306 and 1307. The others change files that those two change.
 

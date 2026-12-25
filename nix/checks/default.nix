@@ -326,6 +326,7 @@
         ../../client/src/core/read.test.ts
         ../../client/src/core/sync.test.ts
         ../../client/src/core/view.test.ts
+        ../../client/test/server.test.ts
         ../../docs/API.md
         ../../docs/adr/1005-accounts-and-devices.md
         ../../integration
