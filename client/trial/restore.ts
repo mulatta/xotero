@@ -4,13 +4,13 @@ import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
-import type { Plugin } from "vite";
 import type { Command, Epoch, RecordId } from "../src/api/generated.ts";
 import { next, nextEdits } from "../test/migrations/next.ts";
 import type { Tab } from "./browser.ts";
 import type { Logged } from "./check.ts";
 import { patient, until as untilIn, within } from "./limits.ts";
 import type { Device, DeviceName, Scenario, World } from "./run.ts";
+import { update } from "./update.ts";
 
 const run = promisify(execFile);
 
@@ -114,45 +114,9 @@ const commands = /^POST .*\/commands$/;
 const changes = /^GET .*\/changes\?/;
 const noteText = /^GET .*\/text$/;
 
-const longEnoughToDieIn = (step: string) =>
-  step.replace(
-    "drop table edit;\n",
-    `drop table edit;
-create temp table slow as
-  with recursive n(i) as (select 1 union all select i + 1 from n limit 3000000) select max(i) from n;
-drop table temp.slow;
-`,
-  );
-const updated = (step: string): readonly [file: RegExp, from: string, to: string][] => [
-  [
-    /core\/schema\.ts$/,
-    "[kept + loaded]",
-    `[kept + loaded, ${JSON.stringify(longEnoughToDieIn(step))}]`,
-  ],
-  [
-    /core\/schema\.ts$/,
-    'driver.exec("begin immediate");',
-    'driver.exec("begin immediate"); new BroadcastChannel("migration").postMessage("begins");',
-  ],
-  [/api\/generated\.ts$/, "export const protocol = 1;", "export const protocol = 2;"],
-];
-export const update = (step: string) => (): Plugin[] => [
-  {
-    name: "the next version of the client",
-    transform: (code, id) =>
-      updated(step)
-        .filter(([file]) => file.test(id))
-        .reduce((text, [, from, to]) => {
-          if (!text.includes(from)) {
-            throw new Error(`${id} has no ${from}`);
-          }
-          return text.replace(from, () => to);
-        }, code),
-  },
-];
 const newer = new Map<string, Promise<void>>();
 
-export function restoreScenario(seed: number): Scenario {
+export function scenario(seed: number): Scenario {
   const fronts = new Map<DeviceName, Front>();
   const front = (device: Device) => {
     const found = fronts.get(device.name);

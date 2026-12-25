@@ -1,6 +1,6 @@
 // -*- mode: Bluespec; -*-
 // The variants of spec/sync.qnt. Each module drops one rule, in a small instance in
-// which that breaks an invariant. nix/checks/default.nix names the invariant beside each
+// which that breaks an invariant. nix/checks/quint.nix names the invariant beside each
 // module and fails when TLC finds no state that breaks it. syncAsideHeadOnly breaks the
 // temporal property converges.
 module syncNoMemory {

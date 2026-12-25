@@ -10,6 +10,9 @@ export const limits = {
 } as const;
 export type Limit = keyof typeof limits;
 
+// A client asks for its libraries every 30 seconds, and waits up to 60 before it repeats a request.
+export const STILL = 90_000;
+
 export const bounds = {
   noteOpens: 10_000,
   noteSaves: 15_000,

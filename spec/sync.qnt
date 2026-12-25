@@ -114,7 +114,7 @@
 // applied command, and time together with the convergence. uploads.qnt covers the
 // command that attaches a file.
 //
-// Update this model, and run checks.<system>.quint, before changing how
+// Update this model, and run the checks quint-sync-*, before changing how
 // clients send, how the server decides, or how the feed is read.
 module rules {
   // Each rule is one sentence of the design. A variant module drops one.

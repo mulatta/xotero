@@ -20,7 +20,7 @@ import type { Draft, Many } from "../src/core/command.ts";
 import type { AccountDir } from "../src/host/disk.ts";
 import { askPage, type Context, killBrowser as killOwn, openBrowser, type Tab } from "./browser.ts";
 import { across, check, type End, type Fault, isExpected } from "./check.ts";
-import { limits, patient, until } from "./limits.ts";
+import { limits, patient, STILL, until } from "./limits.ts";
 import {
   bundle as bundleOf,
   childrenOf,
@@ -65,6 +65,8 @@ if (expected === undefined) {
 
 const isDropped =
   /^Failed to load resource|Cross-Origin Request Blocked: .*CORS request did not succeed/;
+const isRoutine =
+  /^d\d (OPTIONS|GET (libraries|groups)|POST auth\/refresh) |^bucket PUT \/trial\/xotero-mark /;
 const work = mkdtempSync(join(tmpdir(), "trial-"));
 const pages = join(work, "pages");
 const bundle = (outDir: string, plugins?: () => Plugin[]) => bundleOf("page.ts", outDir, plugins);
@@ -257,7 +259,11 @@ async function trial(
   };
 
   const requests: string[] = [];
+  let moved = began;
   const hear = (what: string) => {
+    if (!isRoutine.test(what)) {
+      moved = Date.now();
+    }
     requests.push(`${((Date.now() - began) / 1000).toFixed(1)} ${what}`);
   };
   heard.set(seed, [events, requests]);
@@ -896,15 +902,32 @@ async function trial(
     ];
   }
 
+  async function lostNumbers(): Promise<boolean> {
+    if (Date.now() - moved < STILL) {
+      return false;
+    }
+    const given = proxy.wire
+      .filter((exchanged) => exchanged.epoch === epoch)
+      .flatMap(({ outcomes }) => outcomes ?? [])
+      .map((outcome) => (outcome.result === "applied" ? outcome.number : 0));
+    const head = Number(await sql(`select head from library where id = '${library}'`));
+    return Math.max(...given) > head;
+  }
+
   async function filesArrive(): Promise<boolean> {
     const tabs = all.flatMap((device) => device.tabs.flatMap((tab) => tab ?? []));
     const isEmpty = async () => {
       const states = await Promise.all(tabs.map((tab) => use(tab, "state")));
       return states.every(({ files }) => files === 0);
     };
+    let isLost = false;
     try {
-      await until("the end of the files", isEmpty, "file");
-      return true;
+      const isOver = async () => (await isEmpty()) || (isLost = await lostNumbers());
+      await until("the end of the files", isOver, "file");
+      if (isLost) {
+        note("the server lacks a change that it numbered, and no device sends anything");
+      }
+      return !isLost;
     } catch (failure) {
       note(`${failure}`);
       return false;
@@ -988,6 +1011,14 @@ async function trial(
     wrong: (rule, about, detail) => found.push({ rule, about, detail }),
   };
 
+  async function textsLeft(): Promise<boolean> {
+    const left = all.map(({ name, tabs, shown }) => {
+      const files = chosen.filter(({ device }) => device === name).length;
+      return use(tabs[shown] as Tab, "hasTexts", files);
+    });
+    return (await Promise.all(left)).includes(true);
+  }
+
   async function stored(isEqual: boolean): Promise<End["held"]> {
     const cells = await sql(
       `select coalesce(json_agg(json_build_object('attachment', record_id, 'value', value)), '[]')
@@ -1002,8 +1033,9 @@ async function trial(
       files.map(async ({ attachment, sha256 }) => {
         const word = chosen.find((one) => one.sha256 === sha256)?.word;
         const isRight = async () => word === undefined || (await isFound(word, attachment));
-        while (!(await isRight()) && Date.now() < ends) {
+        for (let isComing = true; isComing && !(await isRight()) && Date.now() < ends; ) {
           await sleep(500);
+          isComing = await textsLeft();
         }
         const path = `/v1/libraries/${library}/files/${attachment}`;
         const { url } = await ask<{ url: string }>("GET", path, undefined, await program());
@@ -1136,8 +1168,8 @@ function rebased(command: Command, present: Record<string, CommandId>): Command 
   return { ...command, base };
 }
 
-const scenario =
-  given.scenario === "restore" ? (await import("./restore.ts")).restoreScenario : null;
+const { scenario }: { scenario: ((seed: number) => Scenario) | null } =
+  given.scenario === "faults" ? { scenario: null } : await import(`./${given.scenario}.ts`);
 const broken = (seed: number) => (failure: unknown) => ({
   seed,
   faults: [{ rule: "the trial did its work", about: String(Object(failure).stack ?? failure) }],

@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest";
+import { cpuMillis } from "../../test/cpu.ts";
 import { compared, MOST } from "./diff.ts";
 import { clean, htmlOf } from "./tree.ts";
 
@@ -98,8 +99,7 @@ describe("two texts beside each other", () => {
     const words = Array.from({ length: 300_000 }, (_, at) => `w${at % 977}`);
     const mine = `<p>${words.join(" ")}</p>`;
     const theirs = `<p>${words.with(150_000, "changed").join(" ")}</p>`;
-    const began = performance.now();
-    expect(sides(mine, theirs).state).toBe("marked");
-    expect(performance.now() - began).toBeLessThan(5_000);
+    const millis = cpuMillis(() => expect(sides(mine, theirs).state).toBe("marked"));
+    expect(millis).toBeLessThan(5_000);
   });
 });

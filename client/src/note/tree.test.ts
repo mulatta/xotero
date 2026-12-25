@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest";
+import { cpuMillis } from "../../test/cpu.ts";
 import { attacks, mulberry } from "../../test/hostile.ts";
 import { clean, type Element, htmlOf, LIMITS, type Node, plainOf } from "./tree.ts";
 
@@ -439,10 +440,8 @@ describe("a tree that was made", () => {
 
   test("is made in a time that grows with the depth", { timeout: 60_000 }, () => {
     const nested = "<div><b><span>".repeat(200_000) + "x";
-    const began = performance.now();
-    const { nodes } = clean(nested);
-    expect(plainOf(nodes)).toBe("x");
-    expect(performance.now() - began).toBeLessThan(5_000);
+    const millis = cpuMillis(() => expect(plainOf(clean(nested).nodes)).toBe("x"));
+    expect(millis).toBeLessThan(5_000);
   });
 
   test.each([
@@ -469,9 +468,7 @@ describe("a tree that was made", () => {
     { timeout: 60_000 },
     (piece, end) => {
       const text = piece.repeat(300_000) + end;
-      const began = performance.now();
-      clean(text);
-      expect(performance.now() - began).toBeLessThan(5_000);
+      expect(cpuMillis(() => clean(text))).toBeLessThan(5_000);
     },
   );
 });

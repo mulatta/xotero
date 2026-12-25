@@ -1,5 +1,6 @@
 import type { CommandId, LibraryId, RecordId, Tokens, Sha256 } from "../src/api/generated.ts";
 import type { Base, Draft, Many, Seen } from "../src/core/command.ts";
+import type { LocalUpload } from "../src/core/ids.ts";
 import type { Answer, Cell, Question } from "../src/core/read.ts";
 import type { AccountDir } from "../src/host/disk.ts";
 import { type Attached, type Client, open } from "../src/host/tab.ts";
@@ -99,6 +100,14 @@ const trial = {
   async file(library: LibraryId, attachment: RecordId, pin: boolean): Promise<string> {
     const found = await opened().file({ library, attachment }, pin);
     return found.file === null ? found.why : digest(found.file);
+  },
+  async hasTexts(chosen: number): Promise<boolean> {
+    const kept = new Set((await trial.kept()).files.map(({ upload }) => upload));
+    const uploads = Array.from({ length: chosen }, (_, at) => (at + 1) as LocalUpload).filter(
+      (upload) => !kept.has(upload),
+    );
+    const found = await Promise.all(uploads.map((upload) => opened().file({ upload }, false)));
+    return found.some((one) => one.file !== null || one.why !== "no file");
   },
   state: () => ask({ ask: "state" }),
   login: (tokens: Tokens) => opened().login(tokens),
