@@ -394,8 +394,8 @@ gives the reasons.
    configure the service to use it now. A switch of the NixOS configuration
    can start the server, so repeat step 1 after it. Check the name of the bucket
    before the switch. A server that starts with the bucket of another
-   installation leaves its own mark there, and `xotero restored` then no longer
-   notices the mistake.
+   installation warns in its journal and leaves the mark of that installation
+   alone, so `xotero restored` still notices the mistake.
 3. Restore the dump into an empty database owned by the server role with
    `pg_restore --exit-on-error`. The dump creates the extension `btree_gin`,
    which the owner of the database may do.
@@ -408,10 +408,14 @@ gives the reasons.
    `xotero restored` with the settings and the credentials of the service.
    Elsewhere, run `xotero restored` with the environment of the server.
 
-   If the command stops because the mark in the bucket names another database,
-   check the name of the bucket first. Another installation may have its files
-   there. Add `--take-over-bucket` only if no other installation uses the bucket
-   any more, because its files are deleted.
+   If the command stops because the mark in the bucket names another database or
+   cannot be read, check the name of the bucket first. Another installation may
+   have its files there. Add `--take-over-bucket` only if no other installation
+   uses the bucket any more, because its files are deleted.
+
+   If the bucket has no mark, the command says so and goes on. It cannot tell
+   whether another installation uses the bucket. If the name of the bucket is
+   wrong, set the right one and run the command again within the hour.
 6. Answer the questions of the command. The table below lists them.
 7. Compare the roles, the memberships and the disabled accounts that the
    command prints with what you know. Note each change that you have to

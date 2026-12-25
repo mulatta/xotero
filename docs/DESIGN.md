@@ -817,10 +817,15 @@ bucket therefore deletes nothing that it did not write. Each run asks for the
 head of such an object again. If the mark in the bucket is
 [ahead of the database](#the-mark-in-the-bucket), the collector does not look
 and warns, because the objects that the database does not know may be the files
-of its own later days. It does the same when the bucket has no mark or the mark of
-another database. A server that starts then leaves its own mark, and the collector looks
-again. Without `xotero restored` after such a restore, the files that are newer than the
-backup go an hour later.
+of its own later days. It does the same when the bucket has no mark, the mark of
+another database or a mark that cannot be read, and the warning says which of them it
+met. A server leaves its own mark only in a bucket without one, and the collector then
+looks again. Without `xotero restored` after such a restore, the files that are newer
+than the backup go an hour later.
+
+The deletes from the queue do not depend on the mark. If two installations share a
+bucket and both have the same file, the collector of one deletes the object when its
+own database no longer uses it. The warning about a foreign mark says so.
 
 The insert into the queue takes no lock on the key. If a request names the key
 at the same time, the collector finds the name under the lock before it
@@ -840,11 +845,18 @@ gives the reasons and the measurements.
   names this database and a `number` above `instance.bucket_mark`, the
   database is behind its bucket. The server exits with status 78 and names
   `xotero restored`. The NixOS module does not restart it after status 78.
-- If the object names another database, the server warns, serves and leaves
-  its own mark. The numbers of two databases cannot be compared. After that,
-  [`xotero restored`](#xotero-restored) no longer notices that the bucket was
-  another one's.
-- Then every 60 seconds, and once more at a clean stop, the server looks
+- If the object names another database or cannot be read, the mark is foreign.
+  The server warns, serves and leaves that mark alone, because the numbers of two
+  databases cannot be compared. Only [`xotero restored`](#xotero-restored) with
+  `--take-over-bucket` replaces it.
+- Every 60 seconds, and once more at a clean stop, the server reads the object
+  again before it writes. A server whose bucket was taken over therefore does
+  not undo that. It warns when it meets a foreign mark, and again only when the
+  foreign mark names another database than before. When the foreign mark is gone,
+  the server goes on as at a start. A take-over between the read and the write of the
+  same minute is still overwritten. The server of the new owner then warns
+  about the mark.
+- If the mark is not foreign, the server looks
   whether the database changed. If it did, the server adds 1 to
   `instance.bucket_mark`, commits, and then writes the object. The object
   therefore never names a number that the database does not have. The commit
@@ -869,8 +881,9 @@ The server does not notice a restore in these cases:
 
 - The bucket was restored too, with a mark that is not newer than the
   database.
-- The bucket has no mark, or the mark of another database. The server only
-  warns.
+- The bucket has no mark, or a foreign one. The server only warns. A new
+  database beside a used bucket has no mark of its own until
+  `xotero restored --take-over-bucket` has run.
 - The server was killed less than 60 seconds after the first change since the
   backup, so no mark followed that change.
 
@@ -884,9 +897,11 @@ Then it works in this order:
 1. It reads the mark. If the mark names another database or cannot be read, the
    command prints that and the id of this database, and stops before it changes
    anything. Step 5 would otherwise queue the files of another installation. No
-   question confirms this, only the flag `--take-over-bucket`. A bucket without a mark
-   does not stop the command, because the operator leaves the mark out when
-   copying objects into a new bucket.
+   question confirms this, only the flag `--take-over-bucket`. With the flag the
+   command says that the files of the other installation will be deleted. A bucket
+   without a mark does not stop the command, because the operator leaves the mark
+   out when copying objects into a new bucket. The command then says that it cannot
+   tell whether another installation uses the bucket.
 
    Then the command asks its questions about late uploads and passwords.
    The time that it names is 3,720 seconds after `served_ms`: the wait of a

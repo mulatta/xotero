@@ -342,9 +342,9 @@ The test files under `integration/tests/` cover these API areas:
 - `bucket_mark.rs`: the [mark in the
   bucket](DESIGN.md#the-mark-in-the-bucket) after a restore, a crash of the
   server and of PostgreSQL, a write that the bucket refuses, a commit that
-  fails, a missing mark, a new database beside a used bucket, and a bucket that
-  does not exist, cannot be reached or never answers. One test waits 60 seconds
-  for the next mark of an idle server
+  fails, a missing mark, a foreign mark that the server leaves alone, a take-over
+  under a running server, and a bucket that does not exist, cannot be reached or
+  never answers. Four tests wait 60 seconds for the next look of a server
 - `translation.rs`: lookup, conversion and export against a
   [fake translation server](#the-fake-translation-server). Lookups and
   conversions use a session, because a key may do neither
@@ -835,7 +835,7 @@ is gone, and a file row marked missing, which is no reference. They also cover
 the objects that the collector has to leave alone when it looks for late ones:
 the object of an open upload, one that came back for a file marked missing,
 one of another database, and every object while the database is behind its
-bucket or the bucket has no mark of this database.
+bucket or the bucket has no mark, a foreign one or one that cannot be read.
 
 ##### Testing another bucket
 
@@ -1706,8 +1706,8 @@ The server VMs check:
     back, forgets the command and gets status 78, runs `xotero-restored`, and
     starts the server. The old key is refused, the epoch is new, the lost file
     is marked and the object of a later upload is queued. With the mark of another
-    database in the bucket, `xotero-restored` stops until it gets
-    `--take-over-bucket`
+    database in the bucket, the journals of the server and of the collector name
+    that database, and `xotero-restored` stops until it gets `--take-over-bucket`
 
 ### Upload and write checks
 

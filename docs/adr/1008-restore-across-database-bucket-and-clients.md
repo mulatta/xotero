@@ -59,7 +59,17 @@ outbox is sent after the user has logged in again.
   operator confirms it with `--take-over-bucket`. Otherwise an operator who names a
   wrong bucket has the files of another installation deleted an hour later. A mark
   that cannot be read stops the command too. A bucket without a mark does not, because
-  a new bucket has none.
+  a new bucket has none. The command then says that it cannot tell whether another
+  installation uses the bucket.
+- Only `xotero restored --take-over-bucket` replaces the mark of another database or one
+  that cannot be read. A server that finds such a mark warns, serves and leaves it
+  alone. It reads the mark before each write, so a server that still runs does not undo
+  a take-over. The owner decided this on 2026-12-25. Before, the server wrote its own
+  mark over the other one, and the command then no longer noticed a wrong bucket. The
+  price is that a new database beside a used bucket has no mark of its own until the
+  command has run, so a restore of it before that is not noticed. The command also ends
+  every session and API key. The server, the collector and the command each say what
+  they met and what can be lost.
 - A copy of an object often has no stored SHA-256, or one of its parts. The command
   then reads the object and computes the digest. Only the bytes prove that an object of
   the right size is another one.
@@ -93,6 +103,9 @@ PostgreSQL lost the count that the bucket already had, so the server now commits
 with `synchronous_commit=on`. A new database beside a bucket that another database had
 used was taken for a restored one, so the mark now carries an id of its database and only
 the mark of the same database counts.
+
+The runs in the table are from before the server read the mark ahead of each write. That
+read is one more request to the bucket a minute and no more statements in the database.
 
 The mark is adopted. One statement and one small object a minute is a low price
 for a restore that would otherwise give a number twice and hide a change. Two refusals
