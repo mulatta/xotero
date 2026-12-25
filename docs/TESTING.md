@@ -1359,7 +1359,7 @@ the [notes](#notes-in-a-browser) and the [groups](#groups-and-roles-in-a-browser
 writes through the API makes what a scenario starts with.
 
 - **The scope, online and offline.** One device creates, changes, sorts into collections, tags,
-  relates, deletes, restores and deletes permanently, and adds files and a web address. It does the
+  relates, deletes, restores and deletes for good, and adds files and a link. It does the
   same work once with a connection and once without. Afterwards a second device loads the library,
   and the trial compares each list and each entry of the two. It reads an entry when no part of it
   has `aria-busy`. The second device downloads a file, keeps it, opens it without a connection and
@@ -1367,7 +1367,7 @@ writes through the API makes what a scenario starts with.
 - **By keyboard alone.** The keys create items, a creator, collections, a tag, a relation, a web
   address and a file. They change the type, move a collection, colour a tag, sort and search, also in
   files. They select a range and rows that are apart. They download a file and keep it offline. They
-  delete, restore and delete permanently. A timer in the page notes each time at which nothing had
+  delete, restore and delete for good. A timer in the page notes each time at which nothing had
   the focus for 200 ms, and the list of these times has to be empty. Dragging needs a mouse.
 - **Hostile values.** Titles, tags, names and addresses hold HTML, scripts, 5,000 letters without a
   space, and characters that turn a text round. Nothing runs, no part of the page gets wider than
@@ -1384,8 +1384,8 @@ writes through the API makes what a scenario starts with.
 - **A long list.** 300 items, of which only those near the window are drawn. The list follows the
   scroll, the keys and a row that moves. Keys that come at once, or while another place opens, have
   the effect that they have one by one. The trash holds 5,001 notes, which is one too many for one
-  permanent deletion.
-- **A late deletion.** One device deletes an item permanently without a connection, and the other
+  deletion for good.
+- **A late deletion.** One device deletes an item for good without a connection, and the other
   one restores it first. The item and the bytes of its file stay on both, and the first device asks
   about one refused deletion. Then two items with a file each go in one deletion, in two orders. In
   the first order the other device changes the title of one item and the title of the file of the
@@ -1403,7 +1403,7 @@ writes through the API makes what a scenario starts with.
   another type offers only the download. The mouse makes a highlight, and keys make an underline
   and delete it. Each time the reader closes, the focus is on the button that opened it. A second
   device shows both marks. Its reader is open when the first device puts the file into the trash,
-  and the focus then goes to the list. The first device deletes the item permanently. Afterwards
+  and the focus then goes to the list. The first device deletes the item for good. Afterwards
   neither device has an entry in the library or in the trash, and none has a change to decide.
 - **A press while the page changes.** The mouse is down on a button for 11 seconds. Meanwhile the item
   gets a file, and the notice about the copy on the device is due. The page shows neither before the
