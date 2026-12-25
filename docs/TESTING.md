@@ -931,6 +931,38 @@ The output holds a screenshot of each state in both widths.
 nix build -L .#checks.x86_64-linux.account-page
 ```
 
+#### What the browser trials share
+
+The trials in a browser below start, sign in, wait and report with the same files of
+`client/trial`:
+
+- [`place.ts`](../client/trial/place.ts) starts PostgreSQL, RustFS and xotero, and starts each
+  one again that ends.
+- [`browser.ts`](../client/trial/browser.ts) starts a browser with a profile and kills it.
+- [`stage.ts`](../client/trial/stage.ts) makes the certificate, the accounts and the devices,
+  signs in, plays three scenarios at once and prints the result. A trial gives it the names of the
+  scenarios and a function for each. `run.ts` and `slow-upload.ts` go without it, because they
+  play one course of events.
+- [`devices.ts`](../client/trial/devices.ts) knows the screens of the library.
+- [`limits.ts`](../client/trial/limits.ts) has the limits of time.
+
+A trial does not read once what may still come. It asks again until a limit. A limit belongs to a
+kind of thing: a page, a start, a sync or a file. Each one is long enough for a machine with a
+load of 100. Only a trial that fails waits that long, except [after a
+restore](#the-client-across-a-restore-and-an-update). The `bounds` in the same file are
+something else. They say how long a user may have to wait, so a trial fails when the client takes
+longer.
+
+Playwright presses and releases the mouse at one place. When the page moves a button between the
+two, no button gets the click, and Playwright reports nothing. The runner then clicks again. The
+report counts these clicks and names each control. A user has to click again too, so a control in
+this list points at a page that moves under the mouse.
+
+`--only` takes a part of the name of a scenario and can be given several times. A part that no
+name has makes the trial fail. `--out` names a folder for the logs of the servers, the requests of each
+scenario and a screenshot of each tab at a failure. [`load.ts`](#the-first-load-of-a-large-library) uses
+none of these files, because it drives the browser without Playwright and starts no server of xotero.
+
 #### The client against faults in a browser
 
 `checks.x86_64-linux.client-faults-chromium` and `client-faults-firefox` run the client in a
@@ -964,10 +996,10 @@ command that it applies can start the count of the lane again once, when the dev
 change, so the edit goes aside after four counts at most. A count has the
 [waits of the lane](DESIGN.md#the-lanes-of-the-sync), 6 seconds together. `run.ts` takes them
 from the constants of [`sync.ts`](../client/src/core/sync.ts). From the first post of commands
-that the ill server answers, it waits for 24 seconds and a margin of 60. The margin is for the
+that the ill server answers, it waits for 24 seconds and the limit of a page. The limit is for the
 round trips, for an edit that an editor dismisses before the trial sees it, and for a slow
-machine. The first post itself has 150 seconds, because the device may still load its copy when
-the server falls ill. The trial counts the milliseconds until the first post, and from there
+machine. The first post itself has the limit of a sync, because the device may still load its copy
+when the server falls ill. The trial counts the milliseconds until the first post, and from there
 until it saw the edit.
 
 The ill server covers a `500` behind which the server applied one command. The device reads
@@ -979,12 +1011,13 @@ request gets an answer.
 After a `426` the trial counts only a request that left the worker after the client said that it
 is too old. The pool of SQLite logs each file that another worker still holds. The trial expects
 this message, the line that a browser writes for a connection that was cut, and no other error
-of the console. A file has 300 seconds to arrive after the faults, because its third failure in
-a row costs a pause of 2 minutes.
+of the console. A file has 600 seconds to arrive after the faults, because its third failure in
+a row costs a pause of 2 minutes and its fourth one 4 minutes.
 
-A call of the page that has no answer after 30 seconds is an error of the page. A chosen file
-has 300 seconds, because its time depends on the disk. Firefox syncs about 20 times for one
-file, and the six editors of a device wait for the same disk.
+A call of the page that has no answer within the [limit of a page](#what-the-browser-trials-share)
+is an error of the page. A chosen file has the limit of a file, because its time depends on the
+disk. Firefox syncs about 20 times for one file, and the six editors of a device wait for the same
+disk. An edit has the limit of a sync, because the device may still load its copy.
 [GATE.md](GATE.md#a-chosen-file-on-a-busy-disk) has the times. The checks keep the profiles of
 the browsers, the database and the bucket in `/dev/shm`, which is memory in the sandbox of
 Nix, so that the disk of the builder decides nothing. A killed process loses nothing there
@@ -1020,7 +1053,7 @@ runs it once an hour. A run that got no answer from the bucket leaves a mark on 
 the server refuses the upload with `503` until a later run clears the mark or [its quiet
 time](DESIGN.md#the-collector) has passed. The faults of the proxies end at their time, also
 when this device is not done. A file that fails a fourth time waits 4 minutes, and faults that
-go on would use up the 300 seconds.
+go on would use up the limit of a file.
 
 `client-faults-variants` proves that the trial can fail. It breaks the server in two ways, in
 Chromium. One server forgets the outcomes, and the trial has to find a command that was decided
@@ -1110,7 +1143,8 @@ attachment, and the device that chose the file has its edit as `applied` in the 
 log also has a row for each text of a file that the server stored. The search may miss the word
 of an attached file only if the text is in the lost part of the log and not in the kept part,
 the edit of the file is `applied` in the old epoch, and no device still has the text to send. The
-program prints both numbers. RustFS keeps its objects during the restore, and its proxy makes no faults.
+trial cannot see from outside whether such a text is lost or late, so a run that is right may wait the
+whole limit of a sync here. The program prints both numbers. RustFS keeps its objects during the restore, and its proxy makes no faults.
 
 `client-restore-variants` proves that the trial can fail. It puts the old epoch back after
 `xotero restored`, and the trial has to find copies that differ from the server.
@@ -1173,8 +1207,6 @@ To run it by hand, set the variables of the trial above and add `openssl` to `PA
 ```sh
 node trial/accounts.ts --browser=firefox --kills=20 --only="a sign-out"
 ```
-
-`--only` takes a part of the name of a scenario.
 
 #### The page and its updates in a browser
 
@@ -1245,9 +1277,9 @@ node trial/frame.ts --browser=firefox --only="many items" --items=10000 --starts
 `checks.x86_64-linux.client-library-chromium` and `client-library-firefox` run
 [`library.ts`](../client/trial/library.ts) against xotero, PostgreSQL and RustFS, with the package
 `xotero-client`. The trial does what a user does, by the names of the controls.
-[`devices.ts`](../client/trial/devices.ts) has what this trial shares with the
-[trial of the notes](#notes-in-a-browser): the server, the devices with their browsers and
-proxies, the login, and a program that writes through the API.
+It shares `devices.ts` with the trials of the [lookups](#identifiers-files-and-export-in-a-browser),
+the [notes](#notes-in-a-browser) and the [groups](#groups-and-roles-in-a-browser). A program that
+writes through the API makes what a scenario starts with.
 
 - **The scope, online and offline.** One device creates, changes, sorts into collections, tags,
   relates, deletes, restores and deletes permanently, and adds files and a web address. It does the
@@ -1363,7 +1395,7 @@ the event itself. To run it by hand, set `TRANSLATION_SERVER` to the program of 
 `translation-server` beside the variables of the library trial.
 
 ```sh
-node trial/lookup.ts --browser=firefox --only="hostile,an export"
+node trial/lookup.ts --browser=firefox --only=hostile --only="an export"
 ```
 
 #### The PDF reader in a browser
@@ -1402,6 +1434,10 @@ and opens the reader. [`papers.ts`](../client/trial/papers.ts) makes the files. 
   that draws a form 100 million times. That page also ends its worker while there is no connection.
   Beside them a page with masks for its pictures, a file with a password, and a file below 500 bytes that
   claims a billion pages.
+- **A picture with much behind it.** A picture of 1,000 by 1,000 pixels has 1 GiB of zeros behind its
+  last row, in about 1 MB of the file. The reader draws the picture, and the processes of the browser
+  together take less than 1,000 MB more than before. They take over 2,500 MB more when the client
+  unpacks the whole stream.
 
 To run it by hand, set the variables of the trials above and add `openssl` to `PATH`:
 
