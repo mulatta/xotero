@@ -98,14 +98,24 @@ Devices:
 - Each account has a local database of its own. An edit is sent only with a session
   of the account that made it.
 - Signing out deletes the copy and the files on the device, in all tabs. If unsent
-  edits, refused texts or waiting files exist, the client shows them and asks first.
+  edits, refused texts or waiting files exist, the client shows them and asks first. A
+  file that is still being stored is a waiting file.
+- A tab without "Remember this device" has no part in a stored copy of the same account.
+  Signing out there ends the tabs without it. The stored copy stays, with its own
+  session, and the screen says so.
 - The account page can end a session and have its copy deleted. The device deletes
   everything at its next contact, unsent edits too. A session that expired or ended with
-  a password change deletes nothing. A disabled account is treated like lost access.
-  The server keeps the order until the account is deleted, so that a device that was
-  off for long still gets it. The user can withdraw the order until the device has
-  received it. The account page names the device and its last use, and warns that the
-  unsent edits on it are lost.
+  a password change deletes nothing. The server keeps the order until the account is
+  deleted, so that a device that was off for long still gets it. The user can withdraw
+  the order until the device has received it. The account page names the device and its
+  last use, and warns that the unsent edits on it are lost.
+- Disabling an account deletes its copies. The server gives the same order to every
+  session of the account with "Remember this device", also to one that had ended before.
+  A device that is offline gets it at its next contact, and the unsent edits on it are
+  lost. Enabling the account again does not take the order back, but the user can then
+  withdraw it for each device that has not received it. To give the order to every device,
+  the server keeps an ended session with "Remember this device" until the account is
+  deleted. A tab without it stores nothing and only learns that its session has ended.
 - When a member has lost access to a group, the client deletes the group's copy at the
   next contact with the server. It keeps the text of edits that were not decided,
   the refused texts and the files that were not attached yet, until the user dismisses
@@ -123,6 +133,8 @@ Devices:
   encryption is the user's part. The box says this where the user ticks it.
 - Access that was taken away cannot be taken back from a device that stays offline.
   The same is true for a downloaded file.
+- After a restore the server does not know the sessions that began after the backup. A
+  device with such a session gets no order, and its copy stays until its user signs out.
 - A script that runs in the client's origin can read the tokens and the whole copy.
   The rules in [ADR 1007](1007-web-and-desktop-client.md#security) exist for this
   reason. The origin of the client serves nothing else.

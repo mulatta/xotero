@@ -358,8 +358,9 @@ The test files under `integration/tests/` cover these API areas:
   connection is cut, and the values of a user that the log does not hold
 - `delete_copy.rs`: the order to delete the copy on a device, the `401`
   that differs from the `401` of an ended session, the pending and the
-  delivered order in the session list, the withdrawal of a pending order, and
-  an order for a session that has already ended
+  delivered order in the session list, the withdrawal of a pending order, an
+  order for a session that has already ended, the orders that disabling an
+  account gives, and the sessions and tokens that a login keeps for them
 - `session_devices.rs`: the name of a device from the request that opens the
   session, the last use of a session, and the login page of the account page,
   which offers no "Remember this device"
@@ -1195,6 +1196,11 @@ certificate that the trial makes. Each scenario has accounts and a browser profi
   private window too, which has no file system for a page.
 - **Two accounts on one device.** The first session ends with a change of the password. The session
   of the second account does not send the edit of the first.
+- **A disabled account.** An administrator disables it while a tab with a copy and a tab without the
+  box are open. The first loses its copy, the second learns that its session has ended. Then the
+  account is disabled and enabled again while the device is off, after the session of the device had
+  ended and another login had followed. The next start deletes the copy, and the lost edit does not
+  come back.
 
 After a deletion the trial lists the storage of the browser. It then closes the browser and
 looks for the words of the edit and of the file in every file of the profile.
@@ -1252,6 +1258,14 @@ library.
 - **Without the box, the end of a session and of a copy, two accounts.** The notices, a login
   while the server is away, the dialogs of a sign-out, partly by keyboard, and the choice of an
   account. The storage stays empty without the box.
+- **A stored copy that stays.** A tab without the box signs out beside a tab with a copy. The dialog and
+  the page after it name the copy, which keeps its session.
+- **A file that is being stored.** The build of this scenario stores a file only when the trial tells
+  it. The dialogs of the tab that stores it and of another tab name the file. It is stored while
+  the question is open, and the sign-out does not ask again.
+- **A device that is not ready.** The line about the start offline is there while the first page of the
+  changes is held, and goes away with it. The scenario of the first install that is cut looks for the
+  line too.
 - **What the screens say.** A site without `/config.json`, a window that cannot store a copy, a
   change that the server refused, and a database that does not open. The last page still takes an
   update.

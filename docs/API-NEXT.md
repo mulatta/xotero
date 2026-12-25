@@ -592,7 +592,7 @@ its listening socket as file descriptor 3 itself.
 | --- | --- | --- |
 | 400 | `malformed` | Not a request of this API: no JSON, a JSON type that a key never takes, an unknown key or an unknown type of command. The client has a defect. An unknown field, a value of the wrong form and a value over its limit fail no request and are `invalid` outcomes |
 | 401 | | The request carries no live credential. For a client the session ended. The outbox stays until the user logs in again |
-| 401 | `delete_copy` | The account page ended the session and ordered its copy deleted. The client deletes everything on the device, unsent edits too |
+| 401 | `delete_copy` | The account page ordered the copy deleted, or the account is disabled. The client deletes everything on the device, unsent edits too |
 | 403 | `denied` | The credential is live and may not do this. It lacks the right in a library that it reaches, or the route does not take its kind. The client keeps its texts and says so. It does not treat this as lost access |
 | 404 | | No such library, or no access to it. The server answers this before it reads the body and before it compares the epoch |
 | 409 | `epoch_changed` | See above |

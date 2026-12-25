@@ -229,7 +229,12 @@ A row of `api_key_libraries` names one library that a key reaches, with
 device has to delete its copy. `sessions.delete_copy_delivered_at` is the
 time of the first `401` that carried the order to that device. It is null
 while the order is pending, and only a pending order can be withdrawn, which
-clears `delete_copy`. The cleanup at login keeps a session with an order.
+clears `delete_copy`. Disabling an account sets `delete_copy` on all its sessions
+with "Remember this device". An ended session of a device with a copy has to be
+there for that, so the cleanup at login deletes only sessions without the box and
+without an order. Of the refresh tokens of an ended session it keeps the current
+one and the one spent last. A device whose last refresh got no answer holds the
+second.
 
 The account page shows four more facts, and each costs as little as it can:
 
@@ -1606,9 +1611,9 @@ A login on a device that has a session takes its place. The old session can carr
 The device therefore keeps the old refresh token in the row `earlier` of `meta`. It ends the
 old session at the server, asks with the token for an order and answers the login after that.
 Until the server has answered, no lane runs and no edit goes out. An order deletes the old copy, and
-the login opens a new one. The device goes on asking with the token once an hour, because the
-account page takes an order for an ended session until the next login. A session that had ended before
-a login is asked once more after it and then forgotten.
+the login opens a new one. The device goes on asking with the token once an hour, because an ended
+session can still get an order. A session that had ended before a login is asked once more after it
+and then forgotten.
 
 `state` tells a screen which case holds:
 
@@ -1619,7 +1624,7 @@ a login is asked once more after it and then forgotten.
 | `ended` | Either | Signed out. `waiting`, `undecided` and `files` say what is on the device and not at the server |
 | `none` | true | Signed out on this device, or never signed in. Nothing is left |
 | `none` | false | Signed out in the tabs without the box. [A stored copy of the account stays](#signing-out) |
-| `deleted` | Either | The account ordered the copy deleted. The counts are those from before the deletion |
+| `deleted` | Either | The copy was ordered deleted, or the account was disabled. The counts are those from before the deletion |
 
 Without "Remember this device" each tab has a database and files in memory, and nothing is
 written to the device. `saved` in `state` is then true only when no edit and no file waits for the
@@ -1635,6 +1640,11 @@ these, and `signOut` compares them again in the transaction that writes the row 
 database refuses every edit and every file. Both calls first wait until the saves of their tab
 are stored, for at most 5 seconds.
 
+`losses` also names the files that the owner is still storing for any tab. A file has one id from
+the call of `attach` on, which becomes the `uid` of its row in `upload`. The user is therefore not
+asked again about a file that was stored after the question. After the sign-out `attach` answers
+`signing out`.
+
 A tab without the box is the only one that knows its database. The owner that signs out
 therefore asks the other tabs of the account in `client/src/host/parting.ts`. Each of them holds a
 web lock, so the owner knows how many answers to expect. It waits for 2 seconds at most. If any
@@ -1644,8 +1654,9 @@ got new work in between, or did not answer, stays open with its work and its ses
 
 A sign-out in a tab without the box does not reach a stored copy of the same account. The copy
 stays with a session of its own, and `accounts` still lists it. `losses` does not name what waits
-in it. ADR 1005 says that a sign-out deletes the copy, so this is an exception that
-[the owner has to decide](TASK.md#phase-2-client-core).
+in it. The dialog says before the sign-out that the copy stays, and the page says it afterwards
+above the choice of an account. `hasCopy` in `client/src/host/accounts.ts` reads only the names of the
+directories for this.
 
 The owner puts an empty file named `signing out` beside the database, and only then writes the
 row. The file is an intent and the row is the decision. After the row the owner ends the session
@@ -1681,9 +1692,11 @@ without a database. The deletion does not wait for room for the file `erasing` e
   nothing any more. The user can order the copy deleted after the session has ended, and the
   device hears of the order only through this token. It asks at each start, when it comes online,
   once an hour, and [at a login](#accounts-and-logins). After a question without an answer it asks
-  again within two minutes. A disabled account looks the same to the device. The server ends its
-  sessions for good, so the user needs a login after the account is enabled again.
-- **An order to delete the copy** deletes everything without a question, in all tabs that share the
+  again within two minutes. A tab without the box shows this case for a disabled account, because it
+  has no copy to delete.
+- **An order to delete the copy** comes from the account page or from an administrator who
+  [disables the account](API.md#instance-administration). The device cannot tell the two apart, so its
+  text names both. The order deletes everything without a question, in all tabs that share the
   database. The empty file has the name `deleted by order`, so the next start can say why the
   copy is gone. A device that was killed before the row asks the server again and gets the same
   answer.
@@ -1713,6 +1726,16 @@ sign-in says so, and the client opens such a login as one without "Remember this
 first. It is a function without side effects. `frame/texts.ts` holds the texts of the page. A
 second language would be a second object of the same type. One text is in `index.html`, because
 the page shows it before a script runs.
+
+Under the state of the sync one line says that the device cannot start offline yet. It goes away once
+the device is ready, and does not come back while the page is open. The device is ready when two
+things hold:
+
+- The first service worker is active. It installs only with [all files](#starting-offline-and-updating) of its
+  build. `hasFiles` of `frame/update.ts` says so.
+- Each open library is `whole` in the answer to `libraries`: a copy is shown, and no text of a large
+  note is missing in it. The files of attachments do not count, because the client fetches a file when
+  the user opens it.
 
 The page shows the number of changes that wait for a decision. A field with such a change says so
 and leads to [the place that lists them](#changes-to-decide).
@@ -2343,9 +2366,8 @@ session this way.
 
 - **Files.** The client reads the text of a PDF and of no other type. A pinned file is not
   downloaded again when another device replaces it.
-- **A file that is being stored.** `losses` does not name a file that another tab is still storing, or
-  one that its own tab has not stored after 5 seconds. The sign-out drops it, and `attach` answers
-  `signing out`.
+- **Files that were chosen together.** The page stores them one after the other. A sign-out names
+  those that are stored or being stored, and drops the rest without a question.
 - **The names of accounts.** No answer of the server that the client reads holds them. The page
   shows the last six digits of the id of the account that added an entry or made an annotation. For
   the account of the user it says "you".
