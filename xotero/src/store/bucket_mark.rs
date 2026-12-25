@@ -71,7 +71,7 @@ impl MarkKeeper {
 
     async fn step(&mut self, db: Db<'_>, storage: &Storage) -> Result<Option<Behind>, Fault> {
         if !self.has_read() {
-            let mark = storage.read_mark().await?;
+            let mark = storage.read_mark().await?.readable();
             let position = position(&mut *db.acquire().await?).await?;
             match mark {
                 Some(mark) if mark.database != position.database => tracing::warn!(

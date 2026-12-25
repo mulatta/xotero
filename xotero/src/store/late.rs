@@ -11,7 +11,7 @@ pub enum Looked {
 }
 
 pub async fn queue_late_objects(db: Db<'_>, storage: &Storage) -> Result<Looked, Fault> {
-    let mark = storage.read_mark().await?;
+    let mark = storage.read_mark().await?.readable();
     let own = position(&mut *db.acquire().await?).await?;
     let Some(mark) = mark.filter(|mark| mark.database == own.database) else {
         return Ok(Looked::Unmarked);

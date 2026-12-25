@@ -38,6 +38,21 @@ pub struct BucketMark {
     pub served_ms: Option<i64>,
 }
 
+pub enum LeftMark {
+    Nothing,
+    Unreadable,
+    Mark(BucketMark),
+}
+
+impl LeftMark {
+    pub fn readable(self) -> Option<BucketMark> {
+        match self {
+            Self::Mark(mark) => Some(mark),
+            Self::Nothing | Self::Unreadable => None,
+        }
+    }
+}
+
 pub struct Listed {
     pub keys: Vec<Digest>,
     pub foreign: Vec<String>,
@@ -359,15 +374,20 @@ impl Storage {
         Ok(listed)
     }
 
-    pub async fn read_mark(&self) -> Result<Option<BucketMark>, S3Error> {
+    pub async fn read_mark(&self) -> Result<LeftMark, S3Error> {
         let read = async {
             let answer = self.read(Method::GET, BUCKET_MARK, &[], &[]).await?;
             Ok::<_, S3Error>((answer.status().as_u16(), answer.bytes().await?))
         };
         let (status, body) = within(BUCKET_MARK_WAIT, read).await?;
-        match (status, error_code(&body)) {
-            (200, _) => Ok(serde_json::from_slice(&body).ok()),
-            (404, Some(code)) if code == "NoSuchKey" => Ok(None),
+        match (status, error_code(&body).as_deref()) {
+            (200, _) => {
+                Ok(serde_json::from_slice(&body).map_or(LeftMark::Unreadable, LeftMark::Mark))
+            }
+            (404, Some("NoSuchKey")) => Ok(LeftMark::Nothing),
+            (404, Some("NoSuchBucket")) => {
+                Err(S3Error(format!("there is no bucket named {:?}", self.name)))
+            }
             (status, _) => Err(S3Error::status(status, "the read of the mark")),
         }
     }

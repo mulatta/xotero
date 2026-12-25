@@ -9,7 +9,7 @@ import time
 from playwright.sync_api import Page, expect, sync_playwright
 
 CLIENT = "https://library.example.test"
-FILE = "http://127.0.0.1:9000/zotero/none"
+FILE = "http://127.0.0.1:9000/xotero/none"
 OWN_SCRIPT = (
     "fetch(document.querySelector('script[src]').src).then((own) => own.status)"
 )

@@ -256,7 +256,7 @@ def start_xotero():
 
 machine.wait_for_unit("postgresql.target")
 machine.wait_for_unit("rustfs.service")
-machine.succeed("aws s3 mb s3://zotero")
+machine.succeed("aws s3 mb s3://xotero")
 machine.succeed(
     f"printf %s {shlex.quote(passwords['alice'])} > {init_password_file} "
     f"&& chown xotero {init_password_file} && chmod 400 {init_password_file}"
@@ -344,7 +344,7 @@ with subtest("xotero migrate applies the current schema without serving"):
 def bucket_listing():
     listing = machine.succeed(
         "curl -fsS --aws-sigv4 aws:amz:us-east-1:s3 --user rustfsadmin:rustfsadmin "
-        "'http://localhost:9000/zotero?list-type=2'"
+        "'http://localhost:9000/xotero?list-type=2'"
     )
     assert "<IsTruncated>false</IsTruncated>" in listing, listing
     return listing
@@ -405,7 +405,7 @@ with subtest("incompatible databases are rejected before writes or listening"):
 
     witness_key = "2" * 64
     machine.succeed(
-        f"printf 'retirement witness' | aws s3 cp - s3://zotero/{witness_key}"
+        f"printf 'retirement witness' | aws s3 cp - s3://xotero/{witness_key}"
     )
     with subtest("relations outside public also prevent baseline installation"):
         psql(
@@ -466,7 +466,7 @@ with subtest("incompatible databases are rejected before writes or listening"):
     )
     assert status == 0, output
     assert psql("select count(*) from blob_retirements", database) == "0"
-    machine.fail(f"aws s3api head-object --bucket zotero --key {witness_key}")
+    machine.fail(f"aws s3api head-object --bucket xotero --key {witness_key}")
 
 with subtest("a database of the first generation is refused and left unchanged"):
     database = "first_generation"
@@ -680,7 +680,7 @@ with subtest("the scheduled collector deletes a due retired blob beside the serv
     assert "OnCalendar=*-*-* *:00:00" in timer, timer
     retired_key = "3" * 64
     machine.succeed(
-        f"printf 'scheduled witness' | aws s3 cp - s3://zotero/{retired_key}"
+        f"printf 'scheduled witness' | aws s3 cp - s3://xotero/{retired_key}"
     )
     psql(
         f"insert into blob_retirements (blob_key, not_before) values ('{retired_key}', now())"
@@ -690,7 +690,7 @@ with subtest("the scheduled collector deletes a due retired blob beside the serv
         psql(f"select count(*) from blob_retirements where blob_key='{retired_key}'")
         == "0"
     )
-    machine.fail(f"aws s3api head-object --bucket zotero --key {retired_key}")
+    machine.fail(f"aws s3api head-object --bucket xotero --key {retired_key}")
     machine.succeed("systemctl is-active xotero.service")
     assert http_code("/v1/libraries", credential) == "200"
 
@@ -1327,7 +1327,7 @@ with subtest("an operator restores a backup by following the documentation"):
 
     def attach(text):
         key = hashlib.sha256(text.encode()).hexdigest()
-        machine.succeed(f"printf %s {text} | aws s3 cp - s3://zotero/{key}")
+        machine.succeed(f"printf %s {text} | aws s3 cp - s3://xotero/{key}")
         psql(
             f"""insert into files (library_id, attachment_id, sha256, size, content_type)
                values ('{alice_library}', gen_random_uuid(), '{key}', {len(text)}, 'text/plain')"""
@@ -1337,7 +1337,7 @@ with subtest("an operator restores a backup by following the documentation"):
     kept, lost = attach("kept"), attach("lost")
     machine.succeed(stop)
     machine.succeed(f"sudo -u xotero pg_dump --format=custom xotero > {dump}")
-    machine.succeed(f"aws s3 sync s3://zotero {objects}")
+    machine.succeed(f"aws s3 sync s3://xotero {objects}")
     machine.succeed("systemctl start xotero.service xotero-gc.timer")
     machine.wait_for_open_port(8189)
 
@@ -1345,14 +1345,14 @@ with subtest("an operator restores a backup by following the documentation"):
     psql("update api_keys set revoked_at = now()")
     assert http_code("/v1/libraries", credential) in ("401", "403")
     machine.succeed(stop)
-    machine.succeed(f"aws s3 rm s3://zotero/{kept}")
-    machine.succeed(f"rm {objects}/{lost} && aws s3 rm s3://zotero/{lost}")
+    machine.succeed(f"aws s3 rm s3://xotero/{kept}")
+    machine.succeed(f"rm {objects}/{lost} && aws s3 rm s3://xotero/{lost}")
 
     recreate_database("xotero")
     machine.succeed(
         f"sudo -u xotero pg_restore --exit-on-error --dbname=xotero < {dump}"
     )
-    machine.succeed(f"aws s3 sync --exclude xotero-mark {objects} s3://zotero")
+    machine.succeed(f"aws s3 sync --exclude xotero-mark {objects} s3://xotero")
     cursor = journal_cursor()
     machine.succeed("systemctl start --no-block xotero.service")
     machine.wait_until_succeeds(
@@ -1366,7 +1366,12 @@ with subtest("an operator restores a backup by following the documentation"):
     answers = "--passwords keep --accept-late-uploads"
     status, output = machine.execute(f"xotero-restored {answers} 2>&1 < /dev/null")
     assert status == 1 and lost in output and kept not in output, (status, output)
-    output = machine.succeed(f"xotero-restored {answers} --accept-missing-files 2>&1")
+    answers += " --accept-missing-files"
+    foreign = json.dumps({"database": "of another installation", "number": 1})
+    machine.succeed(f"printf %s '{foreign}' | aws s3 cp - s3://xotero/xotero-mark")
+    status, output = machine.execute(f"xotero-restored {answers} 2>&1 < /dev/null")
+    assert status == 1 and "of another installation" in output, (status, output)
+    output = machine.succeed(f"xotero-restored {answers} --take-over-bucket 2>&1")
     assert 'administrators: "alice"' in output, output
     machine.succeed("systemctl start xotero.service xotero-gc.timer")
     machine.wait_for_open_port(8189)

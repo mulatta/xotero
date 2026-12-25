@@ -8,7 +8,7 @@ use crate::support::relay::Relay;
 use crate::support::s3::Bucket;
 use crate::support::seed::key_auth;
 use crate::support::server::{Server, ServerConfig, Stopped};
-use crate::support::services::Services;
+use crate::support::services::{bucket_name, Services};
 use crate::support::sync::{alone, with_item, Desk};
 
 pub const MARK: &str = "xotero-mark";
@@ -329,4 +329,19 @@ async fn a_bucket_that_never_answers_does_not_keep_the_server_from_starting() {
         relay.mend();
         stopped = server.stop().await;
     }
+}
+
+#[tokio::test]
+async fn a_server_whose_bucket_does_not_exist_names_it_and_is_not_ready() {
+    let (server, _) = alone().await;
+    let absent = bucket_name("a-bucket-that-nobody-made");
+    let elsewhere = ServerConfig {
+        environment: vec![("XOTERO_S3_BUCKET", absent.clone())],
+        ..ServerConfig::new()
+    };
+    let server = server.restart(elsewhere).await.expect("the server starts");
+    let expected = format!("there is no bucket named {absent:?}");
+    assert!(server.log().contains(&expected), "{}", server.log());
+    let ready = server.api().get("/health/ready").send().await;
+    assert_eq!(ready.status, StatusCode::SERVICE_UNAVAILABLE, "{ready:?}");
 }

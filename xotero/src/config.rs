@@ -366,7 +366,7 @@ fn load_s3() -> s3::Config {
         endpoint: std::env::var("XOTERO_S3_ENDPOINT")
             .unwrap_or_else(|_| "http://127.0.0.1:9000".into()),
         region: std::env::var("XOTERO_S3_REGION").unwrap_or_else(|_| "auto".into()),
-        bucket: std::env::var("XOTERO_S3_BUCKET").unwrap_or_else(|_| "zotero".into()),
+        bucket: std::env::var("XOTERO_S3_BUCKET").unwrap_or_else(|_| "xotero".into()),
         access_key: from_file_or_env("XOTERO_S3_ACCESS_KEY_FILE", "XOTERO_S3_ACCESS_KEY"),
         secret_key: from_file_or_env("XOTERO_S3_SECRET_KEY_FILE", "XOTERO_S3_SECRET_KEY"),
         path_style: std::env::var("XOTERO_S3_PATH_STYLE")
@@ -508,6 +508,14 @@ mod tests {
         }
         memory_room(&DatabasePool::from_env());
         positive_env::<usize>("XOTERO_UPLOAD_TIMEOUT", 1);
+        assert_eq!(load_s3().bucket, "xotero");
+    }
+
+    #[test]
+    fn the_bucket_has_the_name_of_the_server_unless_it_is_set() {
+        assert!(environment_child(None).status.success());
+        let named = environment_child(Some(("XOTERO_S3_BUCKET", "zotero".as_ref())));
+        assert!(!named.status.success(), "the name that was set is used");
     }
 
     #[test]

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use sqlx::PgConnection;
 
 use crate::s3::{
-    BucketMark, S3Error, Storage, UPLOAD_BODY_SECONDS, UPLOAD_POLICY_SECONDS,
+    BucketMark, LeftMark, S3Error, Storage, UPLOAD_BODY_SECONDS, UPLOAD_POLICY_SECONDS,
     UPLOAD_SETTLE_MARGIN_SECONDS,
 };
 use crate::store;
@@ -29,6 +29,7 @@ pub struct Answers {
     pub passwords: Option<Passwords>,
     pub accept_missing_files: bool,
     pub accept_late_uploads: bool,
+    pub take_over_bucket: bool,
 }
 
 impl Answers {
@@ -51,6 +52,7 @@ impl Answers {
                 "--accept-late-uploads" => {
                     std::mem::replace(&mut answers.accept_late_uploads, true)
                 }
+                "--take-over-bucket" => std::mem::replace(&mut answers.take_over_bucket, true),
                 _ => return None,
             };
             if repeated {
@@ -119,6 +121,8 @@ pub async fn run(
 ) -> Result<(), Stop> {
     let left = storage.read_mark().await?;
     let position = store::position(conn).await?;
+    own_bucket(answers, &left, &position.database)?;
+    let left = left.readable();
     let served_ms = left.as_ref().and_then(|mark| mark.served_ms);
     late_uploads(answers, served_ms, position.now_ms)?;
     let passwords = match answers.passwords {
@@ -157,6 +161,27 @@ pub async fn run(
     store::begin_epoch(conn, number).await?;
     println!("The database has a new epoch. Start the server.");
     Ok(())
+}
+
+fn own_bucket(answers: &Answers, left: &LeftMark, database: &str) -> Result<(), Stop> {
+    let found = match left {
+        LeftMark::Mark(mark) if mark.database != database => {
+            format!("names the database {:?}", mark.database)
+        }
+        LeftMark::Unreadable => "cannot be read, so it may be of another database".to_owned(),
+        LeftMark::Mark(_) | LeftMark::Nothing => return Ok(()),
+    };
+    println!("The mark in this bucket {found}. This database is {database:?}.");
+    if answers.take_over_bucket {
+        return Ok(());
+    }
+    Err(Stop::Declined(
+        "Stopped. Nothing was changed. If another installation uses this bucket, set the name of \
+         your own bucket and run this command again. If the bucket belongs to this database \
+         alone from now on, add --take-over-bucket. The collector then deletes every file in the \
+         bucket that this database does not name."
+            .to_owned(),
+    ))
 }
 
 fn late_uploads(answers: &Answers, served_ms: Option<i64>, now_ms: i64) -> Result<(), Stop> {
@@ -302,12 +327,14 @@ mod tests {
                 "--accept-late-uploads",
                 "--passwords",
                 "reset",
-                "--accept-missing-files"
+                "--accept-missing-files",
+                "--take-over-bucket"
             ]),
             Some(Answers {
                 passwords: Some(Passwords::Reset),
                 accept_missing_files: true,
                 accept_late_uploads: true,
+                take_over_bucket: true,
             })
         );
         for arguments in [
@@ -315,6 +342,7 @@ mod tests {
             &["--passwords", "new"],
             &["--passwords", "keep", "--passwords", "keep"],
             &["--accept-late-uploads", "--accept-late-uploads"],
+            &["--take-over-bucket", "--take-over-bucket"],
             &["now"],
         ] {
             assert_eq!(parse(arguments), None, "{arguments:?}");

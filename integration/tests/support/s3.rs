@@ -29,6 +29,10 @@ impl Bucket {
         }
     }
 
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
     pub async fn create(&self) {
         for _ in 0..50 {
             let response = self.send(Method::PUT, None, &[], Vec::new()).await;

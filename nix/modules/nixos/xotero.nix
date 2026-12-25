@@ -478,7 +478,7 @@ in
           };
           bucket = lib.mkOption {
             type = lib.types.str;
-            default = "zotero";
+            default = "xotero";
             description = "Bucket holding the attachment objects.";
           };
           accessKeyFile = lib.mkOption {
