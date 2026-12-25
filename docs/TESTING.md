@@ -230,8 +230,7 @@ The test files under `integration/tests/` cover these API areas:
 
 - `keys.rs`, `key_expiry.rs`, `login.rs` and `passwords.rs`: the first
   administrator from `xotero init`, password files, key expiry and
-  revocation, the last use of a key, a key that revokes itself, and that the
-  key header, the route and the variables of the first generation are gone
+  revocation, the last use of a key and a key that revokes itself
 - `libraries.rs`: `GET /v1/libraries` under a session and under a key, the
   lower of a key's flags and of what its owner may do, and a key whose owner
   left a group and came back
@@ -246,7 +245,8 @@ The test files under `integration/tests/` cover these API areas:
   tombstone, a purge and a child that refuse each other, a move with a cycle
   and with a parent in another library, the trash, memberships, links and the
   colour of a tag, two requests on one library that take their numbers in
-  turn, a database connection that is cut under the check of a credential, the
+  turn, a request that waits for the row of its library and decides on what it
+  reads then, a database connection that is cut under the check of a credential, the
   lookup of a library or the request itself, which gets `503`, a login session
   that sends commands, a preflight and a refusal from another origin with their
   CORS headers, and `epoch` and `head` in `GET /v1/libraries`
@@ -301,8 +301,9 @@ The test files under `integration/tests/` cover these API areas:
   conversions use a session, because a key may do neither
 - `sessions.rs`, `session_credential.rs`, `session_keys.rs`,
   `session_management.rs`, and `account.rs`: login, refresh, token reuse,
-  logout and the login lock, every way a session ends, and the key, group,
-  administration and account routes under a session
+  logout and the login lock, every way a session ends, the key, group,
+  administration and account routes under a session, and a row that the
+  server cannot read, which gets `500` on a connection that stays open
 - `delete_copy.rs`: the order to delete the copy on a device, the `401`
   that differs from the `401` of an ended session, the pending and the
   delivered order in the session list, the withdrawal of a pending order, and
@@ -365,7 +366,7 @@ the table that the router and the middleware read, as its module `table`.
   and expects `426` with its body exactly where the row asks for the header
 - with every method that the table does not list for the path, and expects
   `405`
-- on the path of the first generation, and expects `404`
+- on three paths that the table does not have, and expects `404`
 
 A new row is tested without a change of the tests. The test fills a path
 from the names of its parameters and fails on a name that it does not know.
@@ -410,7 +411,7 @@ not part of the check.
 
 `support/worst.rs` holds the worst requests that were found for each kind of
 work in the table of routes. Each one runs alone against a new server, and the
-test fails when the resident memory grows by more than the
+test fails when the resident memory of that server grows by more than the
 [reserve](DESIGN.md#memory) of the kind. The shapes are built from the limits
 in `xotero/src/limits.rs`, so a raised limit makes a larger request. A test in
 `routes.rs` compares every limit with `docs/API.md` and fails for a raised
@@ -426,6 +427,13 @@ the most records that one command deletes.
 The server of these tests runs on one processor. The kernel counts resident
 pages for each processor and adds them up later, so the peak that it reports is
 several MiB off when many processors take part.
+
+The worst requests of one kind of work run at once, each with a thread and a
+server of its own. No more of them run at one time than the test has
+processors, over all kinds of work, and the harness gives their servers the
+processors in turn. Two requests wait for each other: the deletions of a
+group with 20,000 files. Each takes 20,000 key locks, and the lock table of
+the PostgreSQL of the tests holds one such deletion and not two.
 
 Four tests let accounts send their worst requests at once. 24 accounts share
 256 MiB, and 8 share the least total. 16 accounts send only what fills the
@@ -467,6 +475,13 @@ A rule of the server names the integration tests that are there to fail when
 the server drops the rule. A rule of the client names tests of
 `client/src/core` in the same way, by their file, their group and their title. The
 table has 23 rules of the server and 31 of the client.
+
+Two things hold `numberUnderLock` in the server: the lock on the row of the
+library, and the turn that a request takes before it opens a transaction.
+`a_command_waits_for_the_row_of_its_library_and_decides_on_what_it_reads_then`
+fails without the lock on the row. No test fails without the turn alone,
+because the lock on the row then holds the rule.
+`commands_on_one_library_take_their_numbers_in_turn` fails when both are gone.
 
 A test in `rules.rs` reads the type `Rules` from the spec. It fails when the
 spec has a rule that the table lacks, when the table has a rule that the spec
@@ -578,10 +593,14 @@ The tests cover these cases.
   a port and a DOI that hides a URL. Each gets `400`, and the fake got no
   request.
 - Hostile answers: too large by its declared length, too large as it is
-  read, without end, too slow, no JSON, another shape, an unknown field, an
-  unknown item type or creator type, a value over a limit, a redirect,
-  another status, an answer that breaks off and one that is not HTTP. The
-  test of the redirect checks that the fake got no second request.
+  read, without end, too slow, a redirect, another status, an answer that
+  breaks off and one that is not HTTP. The test of the redirect checks that
+  the fake got no second request.
+- Answers that the mapping refuses. One test sends one answer for each
+  refusal (no JSON, another shape, an unknown field, an unknown item type, a
+  value over a limit) and expects the name of the refusal in the answer of
+  the route. The unit tests of `xotero/src/translation/zotero.rs` hold the
+  other answers of each kind.
 - Slots. Two lookups that the fake holds take both slots. A third lookup
   does not reach the fake until one of them ends. With an acquire timeout
   of one second it gets `503` with `Retry-After`. A conversion is served

@@ -321,10 +321,12 @@ earlier one. `into_writes` returns the rows to write.
    breaks a rule stays in the list with the rule, and its outcome will be
    `invalid`.
 3. The request takes the turn of its library, as a group change does, and
-   opens a transaction.
+   opens a transaction. Requests for commands of one library wait for each
+   other here, before they hold a connection of the database.
 4. It locks the library row with `FOR UPDATE` and reads `head`, `time_ms`
-   and the epoch. Requests for commands of one library wait for each other
-   here. Requests of two libraries lock no common row.
+   and the epoch. A transaction that holds the row without the turn makes
+   the request wait here, the issue of a key for this library for example.
+   Requests of two libraries lock no common row.
 5. It reads the permission in the same transaction. No access is 404.
    Another epoch than the request named is 409. Both leave the transaction
    without a write.
