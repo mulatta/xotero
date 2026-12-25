@@ -1522,6 +1522,37 @@ async function longList(at: Trial): Promise<void> {
   at.equal(await tab.getByRole("dialog").count(), 0, "a deletion of too many asks nothing");
 }
 
+async function asked(tab: Tab, changes: number) {
+  await press(tab, /^Changes to decide/);
+  await tab.getByRole("heading", { name: "Changes to decide" }).waitFor();
+  const entries = tab.locator(".decide-entry");
+  await until(`${changes} changes to decide`, async () => (await entries.count()) === changes);
+  const found = [];
+  for (let n = 0; n < changes; n += 1) {
+    const entry = entries.nth(n);
+    const why = await entry.locator("h3 + p").innerText();
+    found.push({
+      what: await entry.locator("h3").innerText(),
+      why: why.replace(/ Made on .*$/, ""),
+      values: await entry.locator("dd").allInnerTexts(),
+      buttons: await entry.getByRole("button").allInnerTexts(),
+    });
+  }
+  return found.toSorted((a, b) => (a.what + a.values[0] < b.what + b.values[0] ? -1 : 1));
+}
+
+async function giveUp(tab: Tab): Promise<void> {
+  const entries = tab.locator(".decide-entry");
+  for (let left = await entries.count(); left > 0; left -= 1) {
+    await entries.first().getByRole("button", { name: "Give up my change" }).click();
+    await entries.first().getByRole("button", { name: "Delete my version" }).click();
+    await until("a change is given up", async () => (await entries.count()) === left - 1);
+  }
+  await tab.getByText("No change waits for a decision.").waitFor();
+  await press(tab, "My library");
+  await gridOf(tab).waitFor();
+}
+
 async function lateDeletion(at: Trial): Promise<void> {
   const [one, other] = at.devices as [Device, Device];
   const tab = await one.open(at.user);
@@ -1537,6 +1568,15 @@ async function lateDeletion(at: Trial): Promise<void> {
   await lineOf(tab, "Lakes").click();
   await press(tab, "Move to the trash");
   await tab.getByText("1 entry moved to the trash").waitFor();
+  for (const name of ["Bays", "Coves", "Deltas", "Fjords"]) {
+    await create(tab, "Article", name);
+    await paneOf(tab)
+      .locator("input[type=file]")
+      .setInputFiles([paper(`${name}.pdf`, "The word is estuary")]);
+    await paneOf(tab)
+      .getByRole("button", { name: `Show ${name}.pdf` })
+      .waitFor();
+  }
   await synced(tab);
   const second = await other.open(at.user);
   await synced(second);
@@ -1574,11 +1614,131 @@ async function lateDeletion(at: Trial): Promise<void> {
     [tab, "the device that deleted"],
     [second, "the device that restored"],
   ] as const) {
-    await shows(device, "Added later", "Lakes", "Rivers");
+    await shows(device, "Added later", "Bays", "Coves", "Deltas", "Fjords", "Lakes", "Rivers");
     await select(device, "Rivers");
     const { text } = await downloaded(device, "Download Rivers.pdf");
     at.holds(text.includes("estuary"), "a restored item keeps its file", name);
   }
+
+  const both = [
+    [tab, "the device that deleted"],
+    [second, "the device that changed"],
+  ] as const;
+  const unknown = "This device does not have the present version.";
+  const buttons = ["Give up my change", "Copy my text"];
+  const refused = (title: string) => ({
+    what: `Permanent deletion of “${title}”`,
+    why: "Another device changed it first.",
+    values: ["deleted for good", unknown],
+    buttons,
+  });
+  at.equal(await asked(tab, 1), [refused("Rivers")], "a deletion after a restore is asked about");
+  await giveUp(tab);
+
+  const heldOf = async (name: string) => {
+    const item = await lineOf(tab, name).getAttribute("data-record");
+    const file = await server.sql(
+      `select record_id from cells where field = 'parent' and value = '"${item}"'`,
+    );
+    const count = (table: string, where: string) =>
+      server.sql(`select count(*) from ${table} where ${where}`);
+    const records = `record_id in ('${item}', '${file}')`;
+    return async () => ({
+      lives: await count("cells", `${records} and field = 'purged' and value = 'false'`),
+      cells: await count("cells", records),
+      files: await count("files", `attachment_id = '${file}'`),
+    });
+  };
+  const retitled = async (name: string, isFile: boolean) => {
+    const title = isFile ? `${name} of the other.pdf` : `${name} of the other`;
+    await select(second, name);
+    if (isFile) {
+      await press(second, `Show ${name}.pdf`);
+      await paneOf(second)
+        .getByRole("button", { name: `Download ${name}.pdf` })
+        .waitFor();
+    }
+    await write(second, "Title", title);
+    return title;
+  };
+  const deleted = async (...names: string[]) => {
+    for (const name of names) {
+      await lineOf(tab, name).click();
+      await press(tab, "Move to the trash");
+      await lineOf(tab, name).waitFor({ state: "hidden" });
+    }
+    await press(tab, "Trash");
+    await shows(tab, ...names);
+    await gridOf(tab).focus();
+    await tab.keyboard.press("Control+a");
+    await tab.getByText("2 selected").waitFor();
+    await press(tab, "Delete permanently");
+    await dialog.getByText("2 files or links").waitFor();
+    await dialog.getByRole("button", { name: "Delete permanently" }).click();
+    await tab.getByText("2 entries deleted permanently").waitFor();
+    await shows(tab);
+  };
+  const ends = async (about: string, trash: string[], ...library: string[]) => {
+    for (const [device, name] of both) {
+      await press(device, "Trash");
+      await shows(device, ...trash);
+      await press(device, "All items");
+      await shows(device, ...library);
+      at.equal(await undecided(device), 0, `${about}: nothing is left to decide on ${name}`);
+    }
+  };
+
+  const later = "a title that changed after the deletion";
+  const [deltas, fjords] = [await heldOf("Deltas"), await heldOf("Fjords")];
+  await other.connect(second, false);
+  await second.getByText("You are offline").waitFor();
+  const lost = [await retitled("Deltas", false), await retitled("Fjords", true)];
+  await deleted("Deltas", "Fjords");
+  await synced(tab);
+  await until("the deletion at the server", async () => (await fjords()).lives === "0");
+  await other.connect(second, true);
+  await until("two changes that are refused", async () => (await undecided(second)) > 0);
+  const gone = lost.map((mine) => ({
+    what: "Title of an entry that is no longer on this device",
+    why: "The entry or the entry above it was deleted.",
+    values: [mine, unknown],
+    buttons,
+  }));
+  at.equal(await asked(second, 2), gone, later);
+  await giveUp(second);
+  const nothing = { lives: "0", cells: "2", files: "0" };
+  at.equal([await deltas(), await fjords()], [nothing, nothing], `${later}: the server has none`);
+  await ends(later, [], "Added later", "Bays", "Coves", "Lakes", "Rivers");
+
+  const earlier = "a title that changed before the deletion";
+  const [bays, coves] = [await heldOf("Bays"), await heldOf("Coves")];
+  await one.connect(tab, false);
+  await tab.getByText("You are offline").waitFor();
+  await deleted("Bays", "Coves");
+  const kept = [await retitled("Bays", false), await retitled("Coves", true)] as const;
+  await until("the titles at the server", async () => {
+    const titles = kept.map((title) => `'"${title}"'`).join(", ");
+    return (await server.sql(`select count(*) from cells where value in (${titles})`)) === "2";
+  });
+  await one.connect(tab, true);
+  await until("two deletions that are refused", async () => (await undecided(tab)) > 0);
+  at.equal(await asked(tab, 2), [refused(kept[0]), refused("Coves")], earlier);
+  await giveUp(tab);
+  for (const [device, on] of both) {
+    await press(device, "Trash");
+    await shows(device, kept[0], "Coves");
+    for (const [title, file] of [
+      [kept[0], "Bays.pdf"],
+      ["Coves", kept[1]],
+    ] as const) {
+      await lineOf(device, title).click();
+      const { text } = await downloaded(device, `Download ${file}`);
+      at.holds(text.includes("estuary"), `${earlier}: ${title} keeps its file`, on);
+    }
+  }
+  const held = [await bays(), await coves()].map(({ lives, files }) => [lives, files]);
+  at.equal(held, Array(2).fill(["2", "1"]), `${earlier}: the server has all`);
+  await ends(earlier, [kept[0], "Coves"], "Added later", "Lakes", "Rivers");
 }
 
 async function quickHands(at: Trial): Promise<void> {

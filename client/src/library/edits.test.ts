@@ -175,16 +175,95 @@ describe("a change of many records", () => {
     expect(await inTrash(at, [1, 2, 3].map(recordId))).toEqual([recordId(1)]);
   });
 
-  test("deletes a family for good in the order that it came", async () => {
-    const seen = [["purged", "x"]] as unknown as Seen;
-    const rows = [3, 2, 1].map(
-      (n): FamilyRow => ({ record: recordId(n), kind: "item", title: "", seen }),
-    );
+  const seen = [["purged", "x"]] as unknown as Seen;
+  const row = (n: number, above: number | null = null, cells = seen): FamilyRow => ({
+    record: recordId(n),
+    above: above === null ? null : recordId(above),
+    kind: "item",
+    title: "",
+    seen: cells,
+  });
+  const whole = (n: number, ...below: number[]) => ({
+    type: "record.purge",
+    record: recordId(n),
+    seen,
+    below: below.map((n) => [recordId(n), seen]),
+  });
+
+  test("deletes a record for good with all below it in one command", async () => {
+    const rows = [row(3, 2), row(2, 1), row(4, 1), row(1), row(6, 5), row(5)];
     const { at, batches } = opened();
-    expect(await purge(at, rows)).toEqual({ count: 3, why: null });
-    expect(batches).toEqual([
-      [3, 2, 1].map((n) => ({ type: "record.purge", record: recordId(n), seen })),
-    ]);
+    expect(await purge(at, [1, 5].map(recordId), rows)).toEqual({ count: 2, why: null });
+    expect(batches).toEqual([[whole(5, 6), whole(1, 2, 4, 3)]]);
+  });
+
+  test("deletes a record alone when the user chose nothing above it", async () => {
+    const { at, batches } = opened();
+    expect(await purge(at, [recordId(3)], [row(3)])).toEqual({ count: 1, why: null });
+    expect(batches).toEqual([[whole(3)]]);
+  });
+
+  test("counts each chosen record, also one that goes with a chosen record above it", async () => {
+    const rows = [row(3, 2), row(2, 1), row(1)];
+    const { at, batches } = opened();
+    expect(await purge(at, [3, 1].map(recordId), rows)).toEqual({ count: 2, why: null });
+    expect(batches).toEqual([[whole(1, 2, 3)]]);
+  });
+
+  test("deletes two records that the device has below each other in a circle with one command", async () => {
+    const { at, batches } = opened();
+    const circle = [row(1, 2), row(2, 1)];
+    expect(await purge(at, [recordId(1)], circle)).toEqual({ count: 1, why: null });
+    expect(batches).toEqual([[whole(1, 2)]]);
+  });
+
+  test("cuts a family above the 10,000 cells of one request into its records, the lowest first", async () => {
+    const three = Array.from({ length: 3 }, (_, n) => [`f${n}`, "x"]) as unknown as Seen;
+    const notes = Array.from({ length: 3_333 }, (_, n) => row(n + 10, 1, three));
+    const fits = opened();
+    const one = [recordId(1)];
+    expect(await purge(fits.at, one, [...notes, row(1)])).toEqual({ count: 1, why: null });
+    expect(fits.batches.flat()).toMatchObject([{ record: recordId(1) }]);
+    expect(fits.batches.flat()[0]).toHaveProperty("below.length", 3_333);
+
+    const { at, batches } = opened();
+    const mark = row(9, 10);
+    expect(await purge(at, one, [mark, ...notes, row(1)])).toEqual({ count: 1, why: null });
+    expect(batches.map(({ length }) => length)).toEqual([...Array(16).fill(200), 135]);
+    expect(batches.flat()).toEqual(
+      [mark, ...notes.toReversed(), row(1)].map(({ record, seen }) => ({
+        type: "record.purge",
+        record,
+        seen,
+      })),
+    );
+  });
+
+  test("goes out in parts by the records that it takes, and counts what was stored", async () => {
+    const family = (top: number) => [
+      ...Array.from({ length: 150 }, (_, n) => row(top + n + 1, top)),
+      row(top),
+    ];
+    const rows = [1_000, 2_000, 3_000].flatMap(family);
+    const tops = [1_000, 2_000, 3_000].map(recordId);
+    const { at, batches } = opened();
+    expect(await purge(at, tops, rows)).toEqual({ count: 3, why: null });
+    expect(batches.map(({ length }) => length)).toEqual([1, 1, 1]);
+
+    const singles = Array.from({ length: 450 }, (_, n) => row(n + 1));
+    const many = opened();
+    const chosen = singles.map(({ record }) => record);
+    expect((await purge(many.at, chosen, singles)).count).toBe(450);
+    expect(many.batches.map(({ length }) => length)).toEqual([200, 200, 50]);
+
+    let left = 1;
+    const edit = vi.fn(async (): Promise<Saved> => {
+      left -= 1;
+      return left < 0 ? { saved: false, why: "disk full" } : { saved: true, fates: [] };
+    });
+    const full = opened([], { edit });
+    const { count, why } = await purge(full.at, tops, rows);
+    expect([count, why]).toEqual([1, expect.stringContaining("disk")]);
   });
 });
 

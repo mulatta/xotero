@@ -21,6 +21,7 @@ import {
   namesAndCells,
   namesOf,
   recordOf,
+  type Write,
   writesOf,
 } from "./command.ts";
 import type { Look, Tx } from "./db.ts";
@@ -100,8 +101,11 @@ function open(row: EditRow | undefined): row is EditRow {
   return row?.state === "waiting" || row?.state === "aside" || row?.state === "expired";
 }
 
-function changed(tx: Tx, record: LocalRecord): void {
+function changed(tx: Tx, { seq, record }: Pick<EditRow, "seq" | "record">): void {
   tx.touch(record);
+  for (const written of tx.numbers("select record from write where edit = ?", seq)) {
+    tx.touch(written as LocalRecord);
+  }
   tx.tell();
 }
 
@@ -263,7 +267,9 @@ function store(tx: Tx, library: LocalLibrary, drafted: Drafted): Cause | null {
     cause,
   );
   const { seq } = find(tx, id) as EditRow;
-  for (const write of writesOf(command, home)) {
+  const below = "seen" in drafted ? (drafted.below ?? []) : [];
+  const tombstones = below.map(([gone]): Write => ({ record: gone, cell: "purged", value: true }));
+  for (const write of [...writesOf(command, home), ...tombstones]) {
     tx.run(
       "insert into write(edit, record, cell, value) values(?, ?, ?, ?)",
       seq,
@@ -275,7 +281,7 @@ function store(tx: Tx, library: LocalLibrary, drafted: Drafted): Cause | null {
   for (const need of needs) {
     tx.run("insert into need(edit, on_edit) values(?, ?)", seq, need.seq);
   }
-  changed(tx, at);
+  changed(tx, { seq, record: at });
   return cause;
 }
 
@@ -368,7 +374,7 @@ function withhold(tx: Tx, outcome: Exclude<Outcome, { result: "applied" }>): End
   if (!open(row) || (result === "early" && row.state !== "waiting") || result === row.state) {
     return [];
   }
-  changed(tx, row.record);
+  changed(tx, row);
   if (result === "early") {
     tx.run("update edit set due = time - ? where seq = ?", limits.aheadMillis, row.seq);
     return [];
@@ -404,7 +410,7 @@ function apply(
     bytes(version),
     row.seq,
   );
-  changed(tx, row.record);
+  changed(tx, row);
   const base = version === id && row.base !== null ? [row.base] : [];
   const proved = [...base, ...creationsUnder(tx, row)];
   return [
@@ -453,7 +459,7 @@ export function putAside(tx: Tx, id: CommandId, cause: Aside, now: ServerMs): vo
     now + pause,
     row.seq,
   );
-  changed(tx, row.record);
+  changed(tx, row);
   const behind = tx.all<{ seq: Seq; record: LocalRecord }>(
     `with recursive behind(seq) as (
       select ?
@@ -463,9 +469,9 @@ export function putAside(tx: Tx, id: CommandId, cause: Aside, now: ServerMs): vo
     select seq, record from edit where seq in behind and state = 'waiting'`,
     row.seq,
   );
-  for (const { seq, record } of behind) {
-    tx.run("update edit set state = 'aside', cause = 'behind', due = null where seq = ?", seq);
-    changed(tx, record);
+  for (const edit of behind) {
+    tx.run("update edit set state = 'aside', cause = 'behind', due = null where seq = ?", edit.seq);
+    changed(tx, edit);
   }
 }
 
@@ -504,8 +510,8 @@ export function dismiss(tx: Tx, ids: readonly CommandId[]): void {
       bytes(id),
     );
     if (row !== undefined) {
+      changed(tx, row);
       dropText(tx, row.seq, "dismissed");
-      changed(tx, row.record);
     }
   }
 }

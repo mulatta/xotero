@@ -737,6 +737,32 @@ describe("many records", () => {
     expect(family()).toEqual([]);
   });
 
+  test("have a family in which each row names the row above it, if the family has it", () => {
+    write((tx) => {
+      entry(tx, 1, { title: "An item" });
+      entry(tx, 2, { kind: "attachment", parent: 1 });
+      entry(tx, 3, { kind: "annotation", parent: 2 });
+      entry(tx, 4, { kind: "note", parent: 1 });
+    });
+    const above = (...asked: number[]) =>
+      Object.fromEntries(
+        ask({ ask: "family", library: homeId, records: asked.map(recordId) }).map(
+          ({ record, above }) => [record, above],
+        ),
+      );
+    expect(above(2, 1)).toEqual({
+      [recordId(1)]: null,
+      [recordId(2)]: recordId(1),
+      [recordId(3)]: recordId(2),
+      [recordId(4)]: recordId(1),
+    });
+    expect(above(2, 4)).toEqual({
+      [recordId(2)]: null,
+      [recordId(3)]: recordId(2),
+      [recordId(4)]: null,
+    });
+  });
+
   test("have a family that ends, also when two moves of this device made a circle", () => {
     write((tx) => {
       entry(tx, 1, { kind: "collection", parent: 2 });
