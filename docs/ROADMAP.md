@@ -467,8 +467,6 @@ Decided on 2026-12-25:
   1313.
 - P2. Each browser trial has its own runner, and a comment in one of them runs all browser
   checks. Tasks 1317 and 1318.
-- P2. The rules of the real server are copied by hand into the model server of the client tests,
-  and nothing says which copy is missing. Task 1320.
 - P2. The Quint check took 24 minutes in one run on a busy machine, after the model of
   versions went with the old API in task 1110.
 
