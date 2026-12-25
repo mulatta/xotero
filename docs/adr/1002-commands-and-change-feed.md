@@ -160,35 +160,36 @@ equal once edits stop.
 
 Each of [the instances](../../spec/sync_instances.qnt) allows one case, because TLC
 cannot search the model with every case at once. The Nix check searches every state of
-these twenty-five and finds no violation.
+these twenty-six and finds no violation.
 
 | Instance | Case | States |
 | --- | --- | --- |
-| `syncPages` | two cells and pages of the feed | 71,268 |
+| `syncPages` | two cells and pages of the feed | 82,532 |
 | `syncConverges` | one edit for each client, with convergence | 21,668 |
 | `syncRecords` | a purge against an edit | 51,812 |
-| `syncCreation` | a creation put aside with an edit of the new record | 63,850 |
+| `syncCreation` | a creation put aside with an edit of the new record | 73,068 |
 | `syncEqual` | two clients set the same value | 21,668 |
 | `syncEqualEdit` | an edit on a value that was applied as equal | 100,186 |
 | `syncAside` | a command put aside and one that builds on it | 62,794 |
 | `syncAsideConverges` | the same, with convergence | 31,965 |
 | `syncOvertake` | an answer or a page delivered before an earlier one | 217,098 |
-| `syncRestore` | a restore, with convergence | 14,793 |
-| `syncRestoreTwoEdits` | a restore with two edits | 60,703 |
-| `syncTwoRestores` | two restores with an edit between them | 353,901 |
+| `syncRestore` | a restore, with convergence | 20,937 |
+| `syncRestoreTwoEdits` | a restore with two edits | 74,409 |
+| `syncPagesAfterRestore` | pages of the feed after a restore, while the other client writes two cells | 324,100 |
+| `syncTwoRestores` | two restores with an edit between them | 498,270 |
 | `syncTickets` | the ticket, a client clock that is off, a server clock that goes back | 71,020 |
-| `syncTicketsRestore` | the ticket with a restore | 463,622 |
+| `syncTicketsRestore` | the ticket with a restore | 608,630 |
 | `syncExpired` | an expired command and an edit that builds on it | 392,045 |
 | `syncLateAnswer` | an answer that comes after `expired` | 6,638 |
 | `syncEarly` | an `early` command and an edit on it that sets the old value back | 94,924 |
 | `syncFamily` | a child created against the purge of its parent | 164,356 |
 | `syncFamilyMoved` | a child moved against the purge | 154,820 |
 | `syncFamilyWhole` | a purge of a record and its child against an edit of the record or a move of the child | 262,340 |
-| `syncFamilyCreation` | a child created in a record whose creation was put aside | 184,362 |
+| `syncFamilyCreation` | a child created in a record whose creation was put aside | 206,370 |
 | `syncMoveReplaced` | a move that another one replaces, with a creation put aside | 658,219 |
 | `syncNote` | the text of a large note after an edit | 98,308 |
 | `syncNotePurge` | the text after a purge | 173,764 |
-| `syncNoteRestore` | the text after a restore | 22,390 |
+| `syncNoteRestore` | the text after a restore | 32,266 |
 
 The copies become equal in `syncConverges`, `syncRestore` and `syncAsideConverges`.
 The property assumes that a request which is sent again and again is received and
@@ -211,6 +212,19 @@ repeats requests, so `syncParts` adds no state. `syncTwoEditsPages`,
 hand TLC also searched larger forms of the instances with a restore, with answers that
 overtake, with an expired and with an `early` command, of 0.7 to 3 million states each.
 It found no violation.
+
+`syncRestorePages` has a restore while the feed comes in pages and another client
+writes. TLC did not end its search in forty minutes and had found 29 million states.
+An instance with fewer commands cannot stand for it. The rule that the first copy is shown until a page
+ends at the `head` that it names matters only when the client that loads its second copy
+has a write that the backup kept, and the other client writes two cells after the
+restore. So `syncPagesAfterRestore` is the same instance from the state right after the
+restore. The backup kept a write of the first client, that client knows of the write,
+and no message is on its way. A trace of the check shows that the model reaches this
+state, and the check searches every state from there. By hand, the same search without
+the rule found a client that shows less than a saved change of its own, after 10,038
+states. What the clients do before the restore, and a restore that takes the write
+away, stay in the sample of `syncRestorePages`.
 
 For each searched instance the check also shows that it reaches its case, with a trace
 or with a sample.

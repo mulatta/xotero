@@ -309,6 +309,9 @@ at a load between 1 and 55, they took:
 | `quint-sync-tests` | 75 |
 | `quint-tickets` | 44 |
 
+The search of `syncPagesAfterRestore` came later. `quint-sync-restores` took 273 seconds without it and
+316 seconds with it, one run each at a load of 5.
+
 #### Sandbox integration tests
 
 `checks.x86_64-linux.integration` builds the `integration/` crate and runs its
@@ -1944,6 +1947,20 @@ requires the named violation from each.
 
 A new module of `sync_instances.qnt` needs a line in the group of `quint.nix` that it belongs to. The
 evaluation of the checks fails for a module that no group names.
+
+A group has three lists, and a module can be in more than one.
+
+- `tested` runs the traces of the module with `quint test`.
+- `sampled` takes 2,000, 5,000 or 10,000 random runs of 40 steps. It fails when a run breaks a property, or
+  when no run reaches a witness that the line names.
+- `searched` gives the module to TLC, which visits every state that the module reaches. A line can carry
+  options of `quint verify`. `--temporal=converges` adds the property that the copies become equal.
+  `--init=restored` begins the search of `syncPagesAfterRestore` at its action `restored`, the state right
+  after a restore, and not at `init`. The trace `reachesRestoredTest` of that module shows that the model
+  reaches this state.
+
+[ADR 1002](adr/1002-commands-and-change-feed.md#verification) names the 26 instances that are searched and
+the ten that are only sampled.
 
 ### Release verification
 

@@ -114,8 +114,10 @@ Due before the old code is deleted:
 | The check of the models takes 24 minutes for each change | 1120 | Measured after the split. Above 30 minutes the owner decides whether the check leaves the path of every change |
 
 Task 1120 settled these four. [ADR 1002](adr/1002-commands-and-change-feed.md#verification)
-names the instances that are searched in full, the nine that are only sampled, and the
-five rules that the model found missing in the API. The check takes 25 minutes.
+names the instances that are searched in full, the ten that are only sampled, and the
+eight rules that the model found missing in the API. One of the ten has a restore,
+`syncRestorePages`. The check searches it from the state right after the restore, as
+`syncPagesAfterRestore`. The check takes 25 minutes.
 
 Due before alpha:
 
