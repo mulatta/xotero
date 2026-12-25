@@ -72,11 +72,18 @@ export function updates(build: string, mayReload: () => boolean): Updates {
     registration = found;
     const follow = () => {
       const { installing } = found;
+      let isInstalled = false;
       installing?.addEventListener("statechange", () => {
         if (installing.state === "installed") {
+          isInstalled = true;
           offer();
         } else if (installing.state === "redundant") {
           foundNothing();
+          if (!isInstalled) {
+            console.warn(
+              "A new service worker did not install. The browser will ask for it again.",
+            );
+          }
           if (!found.active) {
             failed();
           }
@@ -126,7 +133,7 @@ export function updates(build: string, mayReload: () => boolean): Updates {
     go("looking");
     const found = await registered();
     if (found?.active) {
-      await found.update().catch(() => {});
+      await found.update().catch(console.warn);
     }
     if (!found?.installing && !found?.waiting) {
       foundNothing();

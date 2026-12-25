@@ -1,5 +1,5 @@
 import type { LibraryRow, StateAnswer } from "../core/read.ts";
-import { type Accounts, accounts, fromLogin, toLogin } from "../host/accounts.ts";
+import { type Accounts, accounts, fromLogin, leaving, toLogin } from "../host/accounts.ts";
 import type { AccountDir } from "../host/disk.ts";
 import { type Client, type Live, open } from "../host/tab.ts";
 import { type Settings, settings } from "./settings.ts";
@@ -9,11 +9,16 @@ export type News =
   | { readonly is: "refused" | "not reached" | "signed out" | "signed out of the tab" }
   | { readonly is: "deleted"; readonly lost: Work };
 
+interface Outside {
+  readonly news: News | null;
+  readonly isLeft?: boolean;
+}
+
 export type Place =
   | { readonly at: "starting" }
   | { readonly at: "not set up"; readonly why: "missing" | "not reached" }
-  | { readonly at: "sign in"; readonly news: News | null; readonly canStore: boolean }
-  | { readonly at: "choose"; readonly news: News | null; readonly here: readonly AccountDir[] }
+  | ({ readonly at: "sign in"; readonly canStore: boolean } & Outside)
+  | ({ readonly at: "choose"; readonly here: readonly AccountDir[] } & Outside)
   | { readonly at: "shut"; readonly isReplaced: boolean; readonly reason: string }
   | {
       readonly at: "open";
@@ -73,7 +78,7 @@ type Who = Parameters<typeof open>[0];
 export interface Frame {
   readonly place: Live<Place>;
   begin(): Promise<void>;
-  signIn(): Promise<boolean>;
+  signIn(): Promise<boolean | "refused">;
   open(account: AccountDir): Promise<void>;
   leaveAccount(): void;
 }
@@ -101,6 +106,27 @@ export function frame(): Frame {
         ? { at: "choose", news: said, here }
         : { at: "sign in", news: said, canStore: await canStore() },
     );
+    void watchLeft(here).catch(console.error);
+  };
+
+  const watchLeft = async (here: readonly AccountDir[]): Promise<void> => {
+    let shown = place;
+    const gone = (await leaving()).filter((account) => !here.includes(account));
+    for (let isLeft = gone.length > 0; isLeft; ) {
+      await pause(PATIENCE);
+      const still = await leaving();
+      if (place !== shown || (shown.at !== "sign in" && shown.at !== "choose")) {
+        return;
+      }
+      isLeft = gone.some((account) => still.includes(account));
+      if (isLeft !== (shown.isLeft ?? false)) {
+        shown = { ...shown, isLeft };
+        go(shown);
+      }
+      if (isLeft) {
+        await found(api());
+      }
+    }
   };
 
   const heed = (state: Live<StateAnswer>) => {
@@ -196,7 +222,15 @@ export function frame(): Frame {
     signIn: async () => {
       const isReached = await answers(api());
       if (isReached) {
-        await toLogin(api());
+        try {
+          await toLogin(api());
+        } catch (failure) {
+          console.error(failure);
+          if (place.at !== "open") {
+            shut(failure);
+          }
+          return "refused";
+        }
       } else if (place.at !== "open") {
         await orShut(rest({ is: "not reached" }));
       }

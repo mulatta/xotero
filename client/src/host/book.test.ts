@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { type BookSource, openBook, PATIENCE } from "./book.ts";
-import type { Asked, Contents, FromDesk, ToDesk } from "./desk.ts";
+import { type Asked, type Contents, desk, type FromDesk, type ToDesk } from "./desk.ts";
 import type { Linked } from "./tab.ts";
 
 const contents: Contents = {
@@ -13,7 +13,8 @@ class Desk {
   static all: Desk[] = [];
   static opens = true;
   onmessage: ((event: { data: unknown }) => void) | null = null;
-  onerror: ((event: { preventDefault(): void }) => void) | null = null;
+  onerror: ((event: { message?: string; preventDefault(): void }) => void) | null = null;
+  onmessageerror: (() => void) | null = null;
   heard: ToDesk[] = [];
   isOver = false;
 
@@ -43,6 +44,7 @@ class Desk {
 const now = () => Desk.all.at(-1) as Desk;
 const file: BookSource = { file: new Blob(["%PDF"]) };
 const order = { rank: 1 };
+const drawing = { turn: 0, wide: 1, high: 1, part: [0, 0, 1, 1] } as const;
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -108,6 +110,43 @@ test("a page that asks for too much ends the worker too, and one that is broken 
   now().say({ is: "failure", id: now().last.id, why: "heavy", text: "too many" });
   await heavy;
   expect(Desk.all.map(({ isOver }) => isOver)).toEqual([true, false]);
+});
+
+test("why a worker ended is in the console, and nothing of the file is", async () => {
+  const said = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const book = await openBook(file);
+  const slow = book.ask("words", { page: 4 }, order).catch(() => {});
+  await vi.advanceTimersByTimeAsync(PATIENCE);
+  await slow;
+  const dead = book.ask("links", { page: 5 }, order).catch(() => {});
+  now().onerror?.({ message: "x is not a function", preventDefault: () => {} });
+  await dead;
+  expect(said.mock.calls).toEqual([
+    ["The PDF worker ended at words: slow"],
+    ["The PDF worker ended at links: broken, x is not a function"],
+  ]);
+  said.mockRestore();
+});
+
+test("a worker whose answer cannot be read ends", async () => {
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  const book = await openBook(file);
+  const lost = expect(book.ask("draw", { page: 0, drawing }, order)).rejects.toMatchObject({
+    why: "broken",
+  });
+  now().onmessageerror?.();
+  await lost;
+  expect(Desk.all.map(({ isOver }) => isOver)).toEqual([true, false]);
+  vi.restoreAllMocks();
+});
+
+test("a task that fails in the worker is named there", async () => {
+  const said = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const told: FromDesk[] = [];
+  await desk((message) => told.push(message))({ do: "text", id: 1, page: 0 });
+  expect(told).toMatchObject([{ is: "failure", why: "broken" }]);
+  expect(said.mock.calls).toEqual([[new Error("no file is open")]]);
+  said.mockRestore();
 });
 
 test("a worker that dies takes one page with it", async () => {

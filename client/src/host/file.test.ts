@@ -524,6 +524,33 @@ describe("opening a file", () => {
     expect(await stored()).toBe(0);
   }, 60_000);
 
+  test("names in the console what the disk did to a download", async () => {
+    const one = await ready();
+    const attachment = await attached(one);
+    await pass(5_000);
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { bytes } = known(disk.accounts.get(account));
+    const refused = new DOMException("the handle is stale", "InvalidStateError");
+    vi.spyOn(bytes, "save").mockRejectedValueOnce(refused);
+    expect(await one.client.file(which(attachment))).toEqual({ file: null, why: "not reached" });
+    expect(said.mock.calls).toEqual([[refused]]);
+    lose(/files/);
+    expect(await one.client.file(which(attachment))).toEqual({ file: null, why: "not reached" });
+    expect(said).toHaveBeenCalledTimes(1);
+  }, 60_000);
+
+  test("shows the full disk that keeps a file pinned", async () => {
+    const one = await ready();
+    const attachment = await attached(one);
+    await one.client.file(which(attachment), true);
+    const about = watching(one, { ask: "state" });
+    await until(() => about()?.diskFull === false);
+    disk.full = true;
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(await one.client.unpin(homeId, attachment)).toBe("failed");
+    await until(() => about()?.diskFull === true);
+  }, 60_000);
+
   test("goes on for as long as bytes arrive", async () => {
     const one = await ready();
     const attachment = await attached(one);

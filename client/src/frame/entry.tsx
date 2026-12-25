@@ -6,14 +6,16 @@ import { texts } from "./texts.ts";
 
 type At<K extends Place["at"]> = Extract<Place, { at: K }>;
 
-function Told({ news }: { news: News | null }) {
-  if (news === null) {
+function Told({ news, isLeft = false }: { news: News | null; isLeft?: boolean | undefined }) {
+  if (news === null && !isLeft) {
     return null;
   }
-  const lost = news.is === "deleted" && news.lost.changes + news.lost.files > 0 ? news.lost : null;
+  const isDeleted = news?.is === "signed out" || news?.is === "deleted";
+  const lost = news?.is === "deleted" && news.lost.changes + news.lost.files > 0 ? news.lost : null;
   return (
     <p className="told" role="alert">
-      {texts.news[news.is]} {lost && texts.news.lost(lost)}
+      {news !== null && !(isLeft && isDeleted) && texts.news[news.is]} {isLeft && texts.news.left}{" "}
+      {lost && texts.news.lost(lost)}
     </p>
   );
 }
@@ -87,7 +89,7 @@ export function SignIn({ place, frame }: { place: At<"sign in">; frame: Frame })
   return (
     <main className="entry">
       <h1>{title}</h1>
-      <Told news={place.news} />
+      <Told news={place.news} isLeft={place.isLeft} />
       <p>{text}</p>
       {place.canStore ? <Box /> : <p className="box">{noCopy}</p>}
       <SignInButton frame={frame} text={button} />
@@ -100,7 +102,7 @@ export function Choose({ place, frame }: { place: At<"choose">; frame: Frame }) 
   return (
     <main className="entry">
       <h1>{title}</h1>
-      <Told news={place.news} />
+      <Told news={place.news} isLeft={place.isLeft} />
       <p>{text}</p>
       <ul className="accounts">
         {place.here.map((account: AccountDir) => (

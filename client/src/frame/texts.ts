@@ -33,6 +33,12 @@ export const texts = {
     reason: "The browser says:",
   },
 
+  caught: {
+    title: "This page stopped",
+    text: "Something in xotero went wrong. What was saved is still there. Reload the page to go on. If it happens again, tell the operator of the server.",
+    reason: "The browser says:",
+  },
+
   signIn: {
     title: "Sign in to xotero",
     text: "You type your password on the page of your server and come back here.",
@@ -59,6 +65,7 @@ export const texts = {
     "signed out": "You are signed out. The copy on this device is deleted.",
     "signed out of the tab": "You are signed out.",
     deleted: "The copy on this device was deleted, as ordered on the account page.",
+    left: "You are signed out, but a copy of your libraries is still on this device. xotero tries again to delete it while this page is open. Close the other tabs of xotero. If this text stays, delete the data of this site in the settings of the browser.",
     lost: (lost: Work) =>
       `${work(lost)} had not reached the server and ${verb(lost, "is", "are")} lost.`,
   },
@@ -222,6 +229,7 @@ export const texts = {
     "not reached": "The server did not answer. Searching in files needs a connection.",
     slow: "The search took too long or the server is busy. Try again, or use rarer words.",
     denied: "You may not read the files of this library, so the server did not search them.",
+    failed: "Something went wrong on this device, so nothing was searched. Try again.",
     stopped: "This tab no longer has the library. Reload it.",
     long: "The server takes 256 bytes at most. Use fewer words.",
   },
@@ -409,6 +417,7 @@ export const texts = {
         "not reached": "This image is not on this device, and the server did not answer",
         damaged: "The file of this image is damaged",
         "disk full": "The disk is full, so this image cannot be loaded",
+        failed: "This image could not be loaded",
         "no picture": "This file is not an image that xotero shows",
         "too large": "This image is too large to show",
         "another copy": "This tab can no longer load the image",
@@ -593,6 +602,7 @@ export const texts = {
         "The file is not on this device, and the server did not send it. Check the connection.",
       damaged: "The file arrived damaged and was not kept. Try again.",
       "disk full": "There is no room on this device for the file.",
+      failed: "Something went wrong on this device. Try again.",
     },
     refused: {
       empty: (name: string) => `${name} is empty or a folder, and was not added.`,

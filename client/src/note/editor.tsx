@@ -25,7 +25,7 @@ import {
 } from "react";
 import { texts } from "../frame/texts.ts";
 import { isEmpty, schema, sliceOf, sliceOfPlain } from "./doc.ts";
-import { fromData, type Picture, type Pictures, pictureOf } from "./images.ts";
+import { fromData, type Picture, type Pictures, pictureOf, readType } from "./images.ts";
 import { clean, linkOf } from "./tree.ts";
 
 export interface Handle {
@@ -203,9 +203,10 @@ export function Editor({
     }
     for (const file of files) {
       const name = file instanceof File ? file.name : note.picture.label;
-      const type = pictureOf(new Uint8Array(await file.slice(0, 16).arrayBuffer()));
-      if (type === null) {
-        hooks.current.say(note.picture.refused(name));
+      const type = await readType(file);
+      if (type === null || type === "unread") {
+        const { unread } = texts.file.refused;
+        hooks.current.say((type === null ? note.picture.refused : unread)(name));
         continue;
       }
       const attachment = hooks.current.addPicture(file, name, type);

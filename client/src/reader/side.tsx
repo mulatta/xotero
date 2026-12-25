@@ -16,7 +16,7 @@ interface SideProps {
 
 export function Side({ book, turn, current, onGoal }: SideProps) {
   const [tab, setTab] = useState<"outline" | "pages">("outline");
-  const [outline, setOutline] = useState<readonly Heading[] | null>(null);
+  const [outline, setOutline] = useState<readonly Heading[] | "unread" | null>(null);
   useEffect(() => {
     const stop = new AbortController();
     book.ask("outline", {}, { rank: 3, signal: stop.signal }).then(
@@ -24,7 +24,7 @@ export function Side({ book, turn, current, onGoal }: SideProps) {
         setOutline(headings);
         setTab(headings.length === 0 ? "pages" : "outline");
       },
-      () => {},
+      () => !stop.signal.aborted && setOutline("unread"),
     );
     return () => stop.abort();
   }, [book]);
@@ -57,14 +57,15 @@ function Outline({
   headings,
   onGoal,
 }: {
-  headings: readonly Heading[] | null;
+  headings: readonly Heading[] | "unread" | null;
   onGoal: (goal: Goal) => void;
 }) {
   if (headings === null) {
     return null;
   }
-  if (headings.length === 0) {
-    return <p className="quiet">{texts.panel.noOutline}</p>;
+  if (headings === "unread" || headings.length === 0) {
+    const { unread, noOutline } = texts.panel;
+    return <p className="quiet">{headings === "unread" ? unread : noOutline}</p>;
   }
   return (
     <ul className="outline">

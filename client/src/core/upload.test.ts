@@ -931,6 +931,24 @@ describe("the text of a file", () => {
     expect(it.uploads()).toEqual(["text"]);
   });
 
+  test("whose bytes cannot be read makes way for the next one, and is given up after eight", () => {
+    const it = attached();
+    attached(it, 2);
+    it.hear({ kind: "unread" }, lane);
+    it.hear({ kind: "unread" }, lane);
+    expect(it.next(lane)).toMatchObject({ route: "readText", sha256: digest(2) });
+    it.hear(read(null), lane);
+    expect(it.next(lane)).toEqual({ wait: MINUTE });
+    for (const _ of [3, 4, 5, 6, 7, 8]) {
+      expect(it.uploads()).toEqual(["text", "over"]);
+      it.pass(60 * MINUTE);
+      it.hear({ kind: "unread" }, lane);
+    }
+    it.pass(60 * MINUTE);
+    expect(it.next(lane)).toEqual({ wait: null });
+    expect(it.uploads()).toEqual(["over", "over"]);
+  });
+
   test("that was read is read again after each restart", () => {
     const it = attached();
     for (const _ of [1, 2, 3, 4, 5]) {

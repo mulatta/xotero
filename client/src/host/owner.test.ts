@@ -130,6 +130,25 @@ describe("a file on its way to the bucket", () => {
   });
 });
 
+test("a file whose bytes cannot be read is not said to have no text", async () => {
+  const said = vi.spyOn(console, "warn").mockImplementation(() => {});
+  class Reader {
+    onmessage: ((event: { data: string }) => void) | null = null;
+    postMessage() {
+      this.onmessage?.({ data: "started" });
+      this.onmessage?.({ data: "unread" });
+    }
+    terminate() {}
+  }
+  vi.stubGlobal("Worker", Reader);
+  const call = { route: "readText", lane: { of: "fileText" }, sha256: known } as unknown as Call;
+  expect(await send(committed<Step>({ call }), line())).toMatchObject({
+    reply: { kind: "unread" },
+  });
+  expect(said).toHaveBeenCalledTimes(1);
+  vi.unstubAllGlobals();
+});
+
 test("an answer carries the time of the server, and an unreadable one is no answer", async () => {
   const fetched = vi.spyOn(globalThis, "fetch");
   const step = committed<Step>({ call: { route: "libraries", lane, request: {} } });

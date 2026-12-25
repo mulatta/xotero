@@ -103,6 +103,9 @@ export function desk(post: (message: FromDesk, transfer?: Transferable[]) => voi
     } catch (failure) {
       const why =
         failure instanceof Locked ? "locked" : failure instanceof Heavy ? "heavy" : "broken";
+      if (why === "broken") {
+        console.warn(failure);
+      }
       post({ is: "failure", id, why, text: String(failure) });
     }
   };

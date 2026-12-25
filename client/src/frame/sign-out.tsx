@@ -29,7 +29,10 @@ export function SignOut({
   const [losses, setLosses] = useState<Losses | null>(null);
   const [step, setStep] = useState<"ask" | "more" | "going" | "failed">("ask");
   useEffect(() => {
-    client.losses().then(setLosses, () => setStep("failed"));
+    client.losses().then(setLosses, (failure) => {
+      console.error(failure);
+      setStep("failed");
+    });
   }, [client]);
 
   const said = texts.signOut;
@@ -45,7 +48,8 @@ export function SignOut({
         setLosses(left);
         setStep("more");
       }
-    } catch {
+    } catch (failure) {
+      console.error(failure);
       setStep("failed");
     }
   };

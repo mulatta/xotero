@@ -25,6 +25,7 @@ export const texts = {
     slow: "This file takes too long to read. It may be damaged.",
     heavy: "This file needs too much memory.",
     broken: "This file is no PDF that can be read.",
+    failed: "Something went wrong on this device. Try again.",
     ended: "This tab can no longer read files. Reload the page.",
   },
 
@@ -77,6 +78,9 @@ export const texts = {
     label: "The selected text",
     copy: "Copy",
     copied: "Copied",
+    notCopied: "Not copied. The browser did not allow it.",
+    unread:
+      "The text of this page could not be read, so nothing was selected or marked. Try again.",
   },
 
   search: {
@@ -88,12 +92,15 @@ export const texts = {
       `${at.toLocaleString("en")} of ${all.toLocaleString("en")}${isDone ? "" : " so far"}`,
     none: "Nothing found",
     asking: "Searching",
+    unread: (n: number) =>
+      `${n === 1 ? "1 page" : `${n.toLocaleString("en")} pages`} could not be read.`,
   },
 
   panel: {
     outline: "Contents",
     pages: "Pages",
     noOutline: "This file has no table of contents.",
+    unread: "The table of contents of this file could not be read.",
   },
 
   notDrawn: {

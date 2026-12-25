@@ -1389,7 +1389,8 @@ bytes stay until one of these proofs is there.
 
 `file` in `host/tab.ts` opens a file. It takes either an attachment or an upload from `kept`,
 and gives a `File` with its SHA-256, or the reason why there is none: `no file`, `denied`,
-`missing`, `damaged`, `not reached` or `disk full`. For an attachment it gives the file that waits
+`missing`, `damaged`, `not reached`, `disk full` or [`failed`](#what-happens-to-a-failure).
+For an attachment it gives the file that waits
 for the server before the attached one. Bytes that are not on the device are downloaded, compared with their
 digest and kept. The `File` has no content type. The type in the cell comes from another
 user, and a screen has to choose from a list of its own what it shows.
@@ -1441,7 +1442,8 @@ bytes of its file go.
 
 A PDF without text ends its upload, and so does `400`, `403`, `404`, `409`, `413` or `422` for
 the text. When the tab or the browser ends during the reading, the next owner reads the PDF
-again after the same waits as above. After eight times it gives the text up, because the PDF
+again after the same waits as above. The same holds when the device cannot read the bytes of the PDF,
+and the next PDF has its turn meanwhile. After eight times the owner gives the text up, because the PDF
 itself may be the cause. The user is not told about a text that is missing on the server.
 
 **Files after a restore.** A file that no edit has attached yet goes on. The restored server
@@ -1464,7 +1466,8 @@ second, and at each new owner, until its answer comes. The id of an edit makes t
 repeat harmless.
 
 The owner counts the changes that it announces, and repeats the count every five
-seconds. A tab that sees another count than the last one asks its questions again.
+seconds. A tab that sees another count than the last one asks its questions again. At each
+repeat it also asks the questions that failed.
 
 A visible tab gets the database from a hidden one. A hidden tab on a computer keeps it and
 goes on with the sync until a visible tab asks. A tab on a phone gives it up when it is
@@ -1509,7 +1512,8 @@ An owner that cannot write opens the database for reading, answers questions and
 write again every 5 seconds. Until then it announces itself with a random number between two
 terms, so no two owners look the same. While its disk is full, a hidden owner keeps the
 database. Firefox opens no file on a disk without any room. A worker that meets this answers
-saves with `disk full` and tries to open the database again.
+saves with `disk full` and tries to open the database again every 5 seconds. The `state` of every tab
+says `diskFull` until that works.
 
 Firefox gives the same error when it cannot open its files for another reason. The worker then
 makes a folder and deletes it again, which fails on a full disk. If that works, `open` fails with
@@ -1583,6 +1587,11 @@ at the server, and deletes the database, the files and the directory in this ord
 5 seconds for the server. Offline the session stays open at the server until it expires or the
 user ends it on the account page.
 
+When the browser refuses to delete a file, the owner tries again every 5 seconds. Ten seconds after
+the sign-in or the choice of an account shows, the page looks whether a copy that had to go is still on
+the disk. It then says so instead of calling the copy deleted, tries again every 10 seconds, and takes
+the text back when the copy is gone. An order to delete the copy goes the same way.
+
 A tab can be killed at any point. `accounts` reads only the names in the directories. A directory
 without a database is an account that has to go, and so is one whose database holds the row.
 To see the row, `accounts` opens an account that has the empty file. If the row is there, the
@@ -1643,14 +1652,34 @@ The page shows the number of changes that wait for a decision. A field with such
 and leads to [the place that lists them](#changes-to-decide).
 
 React draws the page. The components are plain functions over CSS with variables for the light
-and the dark theme, which follows the system. The dialog is the `<dialog>` of the browser, which
-keeps the focus inside and closes with Escape. When it closes, the focus goes back to where it
-was. The linter checks the names and roles for screen readers.
+and the dark theme, which follows the system. `Caught` in `frame/caught.tsx` is the one class, because
+React lets only a class [catch a failure](#what-happens-to-a-failure) of the components below it.
+The dialog is the `<dialog>` of the browser, which keeps the focus inside and closes with Escape.
+When it closes, the focus goes back to where it was. The linter checks the names and roles for
+screen readers.
 
 A button that works for a while has `aria-disabled` and not `disabled`, because a browser takes the
 focus from a disabled button. When the control that has the focus goes away in the entry beside the
 list or among the tags, `library/focus.ts` gives the focus to the part of the page that held it.
 When that part goes away too, as with a whole library, the heading of the page gets the focus.
+
+### What happens to a failure
+
+A refusal is an answer: the server or the disk does not take something, and the screen says why. A
+fault of the client is none. It goes to the console once, with its message, and the user hears that
+something went wrong.
+
+| Where it happens | What follows |
+| --- | --- |
+| `file`, `link`, `search`, `translate`, `unpin` and `dismiss` of `host/tab.ts` | They answer `failed` and never reject |
+| `edit`, `attach`, `losses` and `signOut` | They reject. The code that calls them tells the user |
+| A question of a screen | The screen keeps its last answer, and the tab asks again within 5 seconds |
+| The database cannot be read | The lanes of the sync go on after a minute, and the refresh of the session after 5 seconds |
+| A worker of PDF.js ends, or a task fails in it | The reader says which page is not drawn, that a selection has no text, and how many pages the search could not read. It leaves out links and small pages without a word. The cause is a warning in the console, because a broken file causes it more often than the client |
+| A component cannot be drawn | `Caught` shows the reason and offers to load the page again. Without it React would leave an empty page |
+
+Nothing tells the user about a fault in an event handler or in a promise that no code waits for. The
+browser writes it to the console.
 
 ### The library
 
@@ -2186,8 +2215,8 @@ An update goes through these steps:
 1. The browser looks for a new `sw.js` at each start. The page asks for it once an hour, when it
    comes online, and after a `426`.
 2. The new worker fetches every file and compares its SHA-256. If one does not fit, the update
-   ends, and the browser tries again later. So a server that has half of a new build is no
-   update.
+   ends, the page writes this to its console, and the browser tries again later. So a server that
+   has half of a new build is no update.
 3. The page says that an update is ready. The user takes it, or it is taken when no tab is
    visible.
 4. Every tab loads again, each one when nothing in it objects. A tab objects through

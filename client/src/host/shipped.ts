@@ -22,6 +22,10 @@ export class Shipped {
     if (address === undefined) {
       throw new Error(`the client has no ${name}`);
     }
-    return new Uint8Array(await (await fetch(address)).arrayBuffer());
+    const answer = await fetch(address);
+    if (!answer.ok) {
+      throw new Error(`${name} answered ${answer.status}`);
+    }
+    return new Uint8Array(await answer.arrayBuffer());
   }
 }

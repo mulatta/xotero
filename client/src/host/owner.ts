@@ -82,7 +82,7 @@ import {
   take,
 } from "./disk.ts";
 import { lockOf, nothing, type Others, type Parting, parting } from "./parting.ts";
-import { textOf } from "./text.ts";
+import { NotRead, textOf } from "./text.ts";
 import { type Translated, type Translation, troubleOf } from "./translation.ts";
 import "./trusted.ts";
 
@@ -132,6 +132,7 @@ export type Opened =
         | "not reached"
         | "damaged"
         | "disk full"
+        | "failed"
         | Refused;
     };
 
@@ -139,13 +140,20 @@ export type Linked =
   | { readonly url: string }
   | {
       readonly url: null;
-      readonly why: "no file" | "missing" | "denied" | "not reached" | "replaced" | Refused;
+      readonly why:
+        | "no file"
+        | "missing"
+        | "denied"
+        | "not reached"
+        | "replaced"
+        | "failed"
+        | Refused;
     };
 export type Found =
   | Matches
   | {
       readonly attachments: null;
-      readonly why: "denied" | "slow" | "not reached" | "signed out" | Refused;
+      readonly why: "denied" | "slow" | "not reached" | "signed out" | "failed" | Refused;
     };
 
 type OfGroup = { readonly group: GroupId; readonly version: number };
@@ -405,7 +413,7 @@ async function read(
     if (!signal.aborted) {
       console.warn(failure);
     }
-    return { kind: "not started" };
+    return { kind: failure instanceof NotRead ? "unread" : "not started" };
   }
 }
 
@@ -690,8 +698,8 @@ function own(place: Place, setting: Setting): Owner {
     }
   };
 
-  const beats = setInterval(() => void beat(), BEAT);
-  void beat();
+  const beats = setInterval(() => void beat().catch(complain), BEAT);
+  void beat().catch(complain);
 
   const tracks = new Map<string, Track>();
   const live = () => {
@@ -713,15 +721,17 @@ function own(place: Place, setting: Setting): Owner {
     if (isDone() || tooOld) {
       return;
     }
-    const held = live();
-    if (held === null || held.refresh === refreshing || db.look(unheard).length > 0) {
-      return;
-    }
-    let due: Lane[] = [];
+    let due: Lane[];
     try {
+      const held = live();
+      if (held === null || held.refresh === refreshing || db.look(unheard).length > 0) {
+        return;
+      }
       due = lanes(db);
     } catch (failure) {
       complain(failure);
+      setTimeout(wake, RETRY);
+      return;
     }
     for (const lane of due) {
       const key = "library" in lane ? `${lane.of} ${lane.library}` : lane.of;
@@ -823,13 +833,16 @@ function own(place: Place, setting: Setting): Owner {
     const isCurrent = () => !quit.signal.aborted && !tooOld && live()?.refresh === token;
     const body = { refreshToken: token };
     let result: Result<Tokens> | null = null;
-    for (let misses = 0; !isDone() && isCurrent(); misses += 1) {
-      result ??= await call({ origin, token: null }, "refresh", { body }, soon(quit.signal));
-      if (!isCurrent()) {
-        break;
-      }
-      const refusal = !result.ok && result.failure.kind === "refused" ? result.failure : null;
+    for (let misses = 0; !isDone(); misses += 1) {
       try {
+        if (!isCurrent()) {
+          break;
+        }
+        result ??= await call({ origin, token: null }, "refresh", { body }, soon(quit.signal));
+        if (!isCurrent()) {
+          break;
+        }
+        const refusal = !result.ok && result.failure.kind === "refused" ? result.failure : null;
         if (result.ok) {
           keep(sessionOf(result.answer, Date.now()));
         } else if (refusal?.status === 401 && after401(refusal.problem, none) === "erase") {
@@ -909,6 +922,19 @@ function own(place: Place, setting: Setting): Owner {
     clearTimeout(askingAgain);
     place.release();
   };
+  const endSessions = async () => {
+    const held = live();
+    const open = [
+      ...(held === null ? [] : [held.refresh]),
+      ...db.look(unheard).map(({ refresh }) => refresh),
+    ];
+    const signal = AbortSignal.timeout(LOGOUT);
+    await Promise.all(
+      open.map((refreshToken) =>
+        call({ origin, token: null }, "logout", { body: { refreshToken } }, signal),
+      ),
+    );
+  };
   const depart = async (how: Going) => {
     if (leaving !== null || released) {
       return;
@@ -918,17 +944,7 @@ function own(place: Place, setting: Setting): Owner {
     stop.abort();
     quit.abort();
     if (how === "signing out") {
-      const held = live();
-      const open = [
-        ...(held === null ? [] : [held.refresh]),
-        ...db.look(unheard).map(({ refresh }) => refresh),
-      ];
-      const signal = AbortSignal.timeout(LOGOUT);
-      await Promise.all(
-        open.map((refreshToken) =>
-          call({ origin, token: null }, "logout", { body: { refreshToken } }, signal),
-        ),
-      );
+      await endSessions().catch(complain);
     }
     end();
     try {
@@ -937,7 +953,7 @@ function own(place: Place, setting: Setting): Owner {
       }
     } catch (failure) {
       console.error(failure);
-      ended.resolve("released");
+      setTimeout(() => ended.resolve("released"), BEAT);
       return;
     }
     post({ is: "gone", life: db.life, why: how });
@@ -1439,7 +1455,13 @@ function own(place: Place, setting: Setting): Owner {
       if (isFull(failure)) {
         throw failure;
       }
-      return failure instanceof OtherBytes ? "damaged" : "not reached";
+      if (failure instanceof OtherBytes) {
+        return "damaged";
+      }
+      if (!(failure instanceof TypeError || signal.aborted)) {
+        console.error(failure);
+      }
+      return "not reached";
     } finally {
       end();
     }
@@ -1483,6 +1505,7 @@ function own(place: Place, setting: Setting): Owner {
       }
     } catch (failure) {
       if (!released) {
+        noteFull(failure);
         post({ is: "failed", id, why: text(failure) });
       }
     } finally {
@@ -1540,6 +1563,7 @@ function standIn(post: Post, build: Build): Owner {
   const ended = Promise.withResolvers<"released">();
   const release = () => ended.resolve("released");
   setTimeout(release, BEAT);
+  post({ is: "owner", at: { term: Math.random(), count: 1 } });
   return {
     hasLogin: false,
     isFull: false,
@@ -1694,6 +1718,7 @@ export function start(port: Port): void {
     };
 
     channel.onmessage = hear;
+    channel.onmessageerror = () => console.error("a message to the owner cannot be read");
     port.postMessage({ is: "ready", channel: channel.name, stored: isStored, build });
     want = () => {
       if (around.visible && owner === null && !isClosed) {
@@ -1739,7 +1764,10 @@ export function start(port: Port): void {
     }
     around = order.around;
     if (order.do === "start") {
-      begin(order.start).catch((failure) => port.postMessage({ is: "failed", why: text(failure) }));
+      begin(order.start).catch((failure) => {
+        console.error(failure);
+        port.postMessage({ is: "failed", why: text(failure) });
+      });
       return;
     }
     if (isAway()) {

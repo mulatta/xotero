@@ -29,3 +29,15 @@ test("libraries that did not open give the reason, or lead to the newer version"
   expect(said(false)).toContain("TypeMismatchError");
   expect(said(true)).toContain("A newer version of xotero is open in another tab");
 });
+
+test("a copy that could not be deleted is not called deleted", () => {
+  const said = (is: "signed out" | "refused", isLeft: boolean) =>
+    renderToStaticMarkup(
+      <SignIn place={{ at: "sign in", news: { is }, canStore: true, isLeft }} frame={frame} />,
+    );
+  expect(said("signed out", false)).toContain("is deleted");
+  expect(said("signed out", true)).not.toContain("is deleted");
+  expect(said("signed out", true)).toContain("still on this device");
+  expect(said("refused", true)).toContain("The sign-in did not work");
+  expect(said("refused", true)).toContain("still on this device");
+});

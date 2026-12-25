@@ -6,7 +6,7 @@ import { fileOf } from "../reader/opening.ts";
 import { Reader } from "../reader/reader.tsx";
 import { useAnswer } from "../ui/live.ts";
 import { useDesk } from "./desk.ts";
-import { attachFile, store } from "./edits.ts";
+import { attachFile, notDone, store } from "./edits.ts";
 import { About, Field } from "./field.tsx";
 import { download, plain, sizeOf } from "./plain.ts";
 import { AddFiles, OpenAddress, type Shown, textOf } from "./shown.tsx";
@@ -73,18 +73,14 @@ function Bytes({ answer, title }: { answer: Attachment; title: string }) {
     }
     setIsBusy(true);
     setWhy(null);
-    try {
-      const opened = await client.file(at, isPin);
-      setWhy(whyClosed(opened));
-      if (opened.file !== null && !isPin) {
-        download(opened.file, stored?.filename ?? opened.file.name);
-      }
-    } catch (failure) {
-      console.error(failure);
-      setWhy(said.why["not reached"]);
+    const opened = await client.file(at, isPin);
+    setWhy(whyClosed(opened));
+    if (opened.file !== null && !isPin) {
+      download(opened.file, stored?.filename ?? opened.file.name);
     }
     setIsBusy(false);
   };
+  const unpin = async () => setWhy(notDone(await client.unpin(at.library, attachment)));
   const canPin = where !== "none" && where !== "waits";
   return (
     <>
@@ -120,11 +116,7 @@ function Bytes({ answer, title }: { answer: Attachment; title: string }) {
               className="text-button"
               aria-disabled={isBusy}
               aria-label={device.pinned ? said.unpinOf(title) : said.pinOf(title)}
-              onClick={() =>
-                device.pinned
-                  ? void client.unpin(at.library, attachment).catch(console.error)
-                  : void fetch(true)
-              }
+              onClick={() => void (device.pinned ? unpin() : fetch(true))}
             >
               {device.pinned ? said.unpin : said.pin}
             </button>

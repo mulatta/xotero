@@ -88,7 +88,10 @@ export function useOpening(asked: Asked) {
     };
     void open()
       .catch((failure): Opening => {
-        const why = failure instanceof NoAnswer ? failure.why : "broken";
+        if (!(failure instanceof NoAnswer)) {
+          console.error(failure);
+        }
+        const why = failure instanceof NoAnswer ? failure.why : "failed";
         return why === "locked"
           ? { at: "locked", file: wanted, isWrong: attempt.password !== undefined }
           : { at: "failed", why };
