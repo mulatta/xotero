@@ -11,6 +11,7 @@ import { build } from "vite";
 import type { Epoch, Libraries, LibraryId, Tokens, UserId } from "../src/api/generated.ts";
 import type { ListQuestion } from "../src/core/read/list.ts";
 import type { Question } from "../src/core/read.ts";
+import { figure } from "./figures.ts";
 import { megabytesBelow } from "./memory.ts";
 
 const home = "8d4b6f0a-2c1e-4a39-b7f5-1e3c5a7d9b02" as LibraryId;
@@ -687,15 +688,13 @@ try {
   await rm(folder, { recursive: true, force: true });
 }
 for (const name of Object.keys(runs[0] ?? {})) {
-  const sorted = runs.map((run) => run[name] ?? Number.NaN).sort((a, b) => a - b);
-  const [low, middle, high] = [0, sorted.length >> 1, sorted.length - 1].map((at) =>
-    (sorted[at] ?? Number.NaN).toFixed(name.endsWith(" s") ? 1 : 0),
+  const line = figure(
+    name,
+    runs.map((run) => run[name] ?? Number.NaN),
+    limits[name],
   );
-  const limit = limits[name];
-  const verdict =
-    limit === undefined ? "" : Number(high) <= limit ? `, limit ${limit}` : `, OVER ${limit}`;
-  console.log(`${name}: ${middle} (${low} to ${high})${verdict}`);
-  if (verdict.includes("OVER")) {
+  console.log(line);
+  if (line.includes("OVER")) {
     process.exitCode = 1;
   }
 }
