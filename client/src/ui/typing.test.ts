@@ -17,6 +17,7 @@ import {
   type Stored,
   Texts,
   textsOf,
+  unsavedTexts,
   Typing,
   watchTexts,
 } from "./typing.ts";
@@ -553,6 +554,24 @@ describe("the texts of a place", () => {
     expect(textsOf(client, "home")).not.toBe(textsOf(client, "group"));
     expect(textsOf(client, "home")).not.toBe(textsOf(other, "home"));
   });
+});
+
+test("the texts of an account are saved, and those that are not are counted", async () => {
+  const client = {};
+  const type = (place: string, key: string, answer: Stored) => {
+    const typing = textsOf(client, place).of(
+      key,
+      () => new Typing(field, cell("Old", 0), async () => answer),
+    );
+    typing.change("New");
+    return typing;
+  };
+  const good = type("home", "title", { base: base(9) });
+  type("home", "extra", { why: "too long" });
+  type("group", "extra", { why: "too long" });
+  expect(await unsavedTexts(client)).toBe(2);
+  expect(good.get().isOpen).toBe(false);
+  expect(await unsavedTexts({})).toBe(0);
 });
 
 describe("the end of a tab", () => {

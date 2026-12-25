@@ -385,6 +385,7 @@ export const texts = {
     lose: (lost: Work) => `Sign out and lose ${work(lost)}?`,
     changes: (n: number) => `${count(n, "change")} that the server did not take`,
     files: (n: number) => `${count(n, "file")} that did not reach the server`,
+    texts: (n: number) => `${count(n, "text")} that could not be saved`,
     others: (lost: Work) => `${work(lost)} in other tabs`,
     final: "Signing out deletes this work for good, together with the copy on this device.",
     finalOnline: "Signing out deletes this work for good.",

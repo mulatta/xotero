@@ -3,6 +3,7 @@ import type { Client } from "../host/tab.ts";
 import { Button } from "../ui/button.tsx";
 import { Dialog } from "../ui/dialog.tsx";
 import type { Work } from "../ui/format.ts";
+import { unsavedTexts } from "../ui/typing.ts";
 import { texts } from "./texts.ts";
 
 type Losses = Awaited<ReturnType<Client["losses"]>>;
@@ -30,12 +31,18 @@ export function SignOut({
   onClose: () => void;
 }) {
   const [losses, setLosses] = useState<Losses | null>(null);
+  const [unsaved, setUnsaved] = useState(0);
   const [isCopyKept, setIsCopyKept] = useState(false);
   const [step, setStep] = useState<"ask" | "more" | "going" | "failed">("ask");
   useEffect(() => {
-    Promise.all([client.losses(), isStored ? false : hasCopy()]).then(
-      ([losses, isKept]) => {
+    const look = async () => {
+      const unsaved = await unsavedTexts(client);
+      return Promise.all([client.losses(), isStored ? false : hasCopy(), unsaved]);
+    };
+    look().then(
+      ([losses, isKept, unsaved]) => {
         setIsCopyKept(isKept);
+        setUnsaved(unsaved);
         setLosses(losses);
       },
       (failure) => {
@@ -48,7 +55,7 @@ export function SignOut({
   const said = texts.signOut;
   const own = losses === null ? { changes: 0, files: 0 } : workOf(losses);
   const others = losses === null ? own : othersOf(losses);
-  const all = sum(own, others);
+  const all = sum(sum(own, others), { changes: unsaved, files: 0 });
   const isLoss = all.changes + all.files > 0;
   const leave = async (accepted: Losses) => {
     setStep("going");
@@ -96,6 +103,7 @@ export function SignOut({
             <ul>
               {own.changes > 0 && <li>{said.changes(own.changes)}</li>}
               {own.files > 0 && <li>{said.files(own.files)}</li>}
+              {unsaved > 0 && <li>{said.texts(unsaved)}</li>}
               {others.changes + others.files > 0 && <li>{said.others(others)}</li>}
             </ul>
             <p>{isStored ? said.final : said.finalOnline}</p>

@@ -2159,6 +2159,11 @@ async function notSaved(at: Trial): Promise<void> {
   await tab.getByRole("button", { name: /^My library/ }).click();
   await select(tab, "Alpha");
   await pane.getByText(tooLong).waitFor();
+  await press(tab, "Sign out");
+  const question = tab.getByRole("dialog", { name: "Sign out and lose 1 change?" });
+  await question.getByText("1 text that could not be saved").waitFor();
+  await at.picture(tab, "sign-out-with-a-text");
+  await press(tab, "Cancel");
   const extra = pane.getByLabel("Extra", { exact: true });
   await extra.press("Escape");
   await until("the stored value", async () => (await extra.inputValue()) === "");

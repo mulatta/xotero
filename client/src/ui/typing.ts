@@ -236,8 +236,12 @@ export class Texts {
     return () => this.#changed.delete(changed);
   };
 
+  get open(): number {
+    return [...this.#all.values()].filter((typing) => typing.get().isOpen).length;
+  }
+
   get isOpen(): boolean {
-    return [...this.#all.values()].some((typing) => typing.get().isOpen);
+    return this.open > 0;
   }
 
   of<T extends Any>(key: string, make: () => T): T {
@@ -301,17 +305,24 @@ export function textsOf(client: object, place: string): Texts {
   return texts;
 }
 
+const allOf = (client: object): Texts[] => [...(places.get(client)?.values() ?? [])];
+
+export async function unsavedTexts(client: object): Promise<number> {
+  const all = allOf(client);
+  await Promise.all(all.map((texts) => texts.save()));
+  return all.reduce((sum, { open }) => sum + open, 0);
+}
+
 type Page = Pick<EventTarget, "addEventListener" | "removeEventListener">;
 
 export function watchTexts(client: object, page: Page): () => void {
-  const all = () => [...(places.get(client)?.values() ?? [])];
   const save = () => {
-    for (const texts of all()) {
+    for (const texts of allOf(client)) {
       void texts.save();
     }
   };
   const stay = (event: Event) => {
-    if (all().some(({ isOpen }) => isOpen)) {
+    if (allOf(client).some(({ isOpen }) => isOpen)) {
       event.preventDefault();
       if (event.isTrusted) {
         save();
