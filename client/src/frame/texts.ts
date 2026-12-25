@@ -480,6 +480,10 @@ export const texts = {
     useTheirs: "Keep the version of the server",
     giveUp: "Give up my change",
     copy: "Copy my text",
+    earlier: {
+      title: "Your text before the server refused it. It goes with your decision.",
+      copy: "Copy this text",
+    },
     copied: "Your text is on the clipboard.",
     notCopied: "The browser did not let xotero copy. Select the text and copy it yourself.",
     sure: "This deletes your version for good.",
@@ -651,6 +655,8 @@ export const texts = {
         collection: (n: number) => count(n, "collection"),
       },
       shelves: "The items of a collection stay in the library.",
+      inParts:
+        "This is too large to delete at once, so a part can remain if another device changes something meanwhile.",
       final: "Nobody can bring it back, on any device.",
       confirm: "Delete permanently",
     },

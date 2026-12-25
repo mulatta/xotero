@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { call } from "../src/api/call.ts";
-import type { RecordId } from "../src/api/generated.ts";
+import { limits, type RecordId } from "../src/api/generated.ts";
 import { line, pdf } from "../test/pdf.ts";
 import {
   choose,
@@ -51,6 +51,7 @@ const names = [
   "two people at one field",
   "a long list",
   "a late deletion",
+  "a deletion in parts",
   "quick hands",
   "a file in the reader",
   "a press while the page changes",
@@ -1743,6 +1744,72 @@ async function lateDeletion(at: Trial): Promise<void> {
   await ends(earlier, [kept[0], "Coves"], "Added later", "Lakes", "Rivers");
 }
 
+async function inParts(at: Trial): Promise<void> {
+  const { send } = await program(at.user);
+  const [large, small, paper] = [newId<RecordId>(), newId<RecordId>(), newId<RecordId>()];
+  const items = [
+    [large, "Many marks"],
+    [small, "One file"],
+  ] as const;
+  const fileOf = (parent: RecordId, attachment = newId<RecordId>()): Sent => ({
+    type: "attachment.create",
+    attachment,
+    parent,
+    values: { title: "A file" },
+  });
+  const marks = Math.ceil(limits.purgedCells / 9);
+  const values = {
+    type: "highlight",
+    color: "#ffd400",
+    comment: "A comment",
+    order: "0",
+    page: "1",
+    position: "{}",
+    text: "A text",
+  };
+  await send(
+    ...items.map(([item, title]): Sent => ({ type: "item.create", item, values: { title } })),
+    ...items.map(
+      ([record]): Sent => ({
+        ...{ type: "record.trash", record, trashed: true, base: null },
+      }),
+    ),
+    fileOf(small),
+    fileOf(large, paper),
+    ...Array.from(
+      { length: marks },
+      (): Sent => ({ type: "annotation.create", annotation: newId(), parent: paper, values }),
+    ),
+  );
+  const tab = await at.device(0).open(at.user);
+  await synced(tab);
+  await press(tab, "Trash");
+  await shows(tab, "Many marks", "One file");
+  const dialog = tab.getByRole("dialog");
+  const line = dialog.getByText("a part can remain if another device changes something meanwhile");
+  await lineOf(tab, "One file").click();
+  await press(tab, "Delete permanently");
+  await dialog.getByText("1 file or link").waitFor();
+  at.equal(await line.count(), 0, "a deletion in one command says nothing about parts");
+  await press(tab, "Cancel");
+  await lineOf(tab, "Many marks").click();
+  await press(tab, "Delete permanently");
+  await dialog.getByText(`${marks.toLocaleString("en")} annotations`).waitFor();
+  at.equal(await line.count(), 1, "a deletion in parts says that a part can remain");
+  await at.picture(tab, "deletion-in-parts");
+  await dialog.getByRole("button", { name: "Delete permanently" }).click();
+  await lineOf(tab, "Many marks").waitFor({ state: "hidden", timeout: 4 * patience });
+  await shows(tab, "One file");
+  await synced(tab);
+  await until("the deletion of every part at the server", async () => {
+    const lives = `field = 'purged' and value = 'false' and record_id in ('${large}', '${paper}')`;
+    const below = `field = 'parent' and value in ('"${large}"', '"${paper}"')`;
+    const left = `select count(*) from cells where (${lives}) or (${below})`;
+    return (await server.sql(left)) === "0";
+  });
+  at.equal(await undecided(tab), 0, "the server refuses no part");
+}
+
 async function quickHands(at: Trial): Promise<void> {
   const { send } = await program(at.user);
   const [item, shelf] = [newId<RecordId>(), newId<RecordId>()];
@@ -1987,6 +2054,7 @@ const scenarios: Record<Name, (at: Trial) => Promise<void>> = {
   "two people at one field": twoAtOnce,
   "a long list": longList,
   "a late deletion": lateDeletion,
+  "a deletion in parts": inParts,
   "quick hands": quickHands,
   "a file in the reader": inReader,
   "a press while the page changes": slowPress,

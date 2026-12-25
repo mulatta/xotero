@@ -25,6 +25,7 @@ export const protocolHeader = "xotero-client";
 export const limits = {
   commands: 100,
   namesAndCells: 20000,
+  purgedCells: 10000,
   textBytes: 65536,
   noteTextBytes: 2097152,
   creators: 5000,

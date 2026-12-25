@@ -1,8 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { type LibraryId, limits } from "../api/generated.ts";
-import type { Draft } from "../core/command.ts";
 import { texts } from "../frame/texts.ts";
-import { type Client, type Saved, unset } from "../host/tab.ts";
+import type { Client } from "../host/tab.ts";
 import { docOf, treeOf } from "../note/doc.ts";
 import { Editor, type Handle } from "../note/editor.tsx";
 import { type Picture, type Pictures, pictures as picturesOf } from "../note/images.ts";
@@ -10,7 +9,7 @@ import { dueAt, Saving, type Store } from "../note/saving.ts";
 import { Shown as ShownNote } from "../note/show.tsx";
 import { clean, htmlOf } from "../note/tree.ts";
 import { useDesk } from "./desk.ts";
-import { attachFile, store as storeEdit, whyNot, whyOf } from "./edits.ts";
+import { addImage, saveText } from "./edits.ts";
 import { About } from "./field.tsx";
 import type { Shown } from "./shown.tsx";
 import type { Here } from "./typing.ts";
@@ -112,24 +111,12 @@ function Written({
   const [hasSaved, setHasSaved] = useState(false);
   const keys = useRef<{ first: number; timer: ReturnType<typeof setTimeout> } | null>(null);
 
-  const store: Store = async (doc, base) => {
+  const store: Store = async (doc, base, settles) => {
     const text = htmlOf(treeOf(doc));
     setShare(new TextEncoder().encode(text).length / limits.noteTextBytes);
-    let saved: Saved;
-    try {
-      saved = await client.edit(row.library, [{ type: "note.set_text", note: record, text, base }]);
-    } catch (failure) {
-      console.error(failure);
-      return { why: texts.unsaved.failed };
-    }
-    const why = whyNot(saved);
-    const fate = saved.saved ? saved.fates[0] : undefined;
-    if (why !== null || fate === undefined) {
-      const isTooLong = !saved.saved && saved.why === "broken" && saved.rule === "limit";
-      return { why: isTooLong ? note.tooLong : (why ?? texts.unsaved.failed) };
-    }
-    setHasSaved(true);
-    return { id: fate.id, base: fate.fate === "saved" ? fate.base : null };
+    const stored = await saveText(at, record, text, base, settles);
+    setHasSaved((before) => before || "id" in stored);
+    return stored;
   };
   const storing = useRef(store);
   storing.current = store;
@@ -173,18 +160,10 @@ function Written({
     const ending = ENDINGS[type];
     const title = (/\.[a-z0-9]{2,5}$/i.test(name) ? name : `${name}.${ending}`).toWellFormed();
     const named = new File([file], title, { type });
-    const parent = answer.parent.text === "here" ? answer.parent.value : null;
     void pictures.put(attachment, named);
-    void (async () => {
-      const draft: Draft = { type: "attachment.create", attachment, parent, values: { title } };
-      const why =
-        whyOf(await storeEdit(at, draft)) ?? (await attachFile(at, attachment, unset, named));
-      if (why !== null) {
-        say(note.picture.failed(why));
-      } else {
-        await client.file({ library: row.library, attachment });
-      }
-    })();
+    void addImage(at, record, attachment, named).then(
+      (why) => why !== null && say(note.picture.failed(why)),
+    );
     return attachment;
   };
 

@@ -369,6 +369,14 @@
   border-radius: var(--radius);
 }
 
+.decide-earlier summary {
+  cursor: pointer;
+}
+
+.decide-earlier > .note-text {
+  margin: 0.5rem 0;
+}
+
 .decide-actions {
   display: flex;
   flex-wrap: wrap;

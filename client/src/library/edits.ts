@@ -1,4 +1,5 @@
 import {
+  type CommandId,
   type Creator,
   type ItemType,
   type Kind,
@@ -10,13 +11,12 @@ import type { Base, Draft, Many } from "../core/command.ts";
 import type { CollectionRow, FamilyRow } from "../core/read.ts";
 import { texts } from "../frame/texts.ts";
 import { type Client, type NotDone, type Saved, unset } from "../host/tab.ts";
+import type { Stored as StoredText } from "../note/saving.ts";
 import { ask } from "./ask.ts";
 import { addressOf } from "./plain.ts";
 import type { Stored } from "./typing.ts";
 
 export const SLICE = 200;
-// The server reads at most this many cells for the purges of one request.
-const PURGED_CELLS = 10_000;
 
 export interface At {
   readonly client: Client;
@@ -180,14 +180,16 @@ export const familyOf = ({ client, library }: At, records: readonly RecordId[]) 
 
 type Purge = Extract<Draft, { type: "record.purge" }>;
 
-function purgesOf(chosen: ReadonlySet<RecordId>, family: readonly FamilyRow[]): Purge[] {
+type Family = readonly [top: FamilyRow, ...below: FamilyRow[]];
+
+function familiesOf(chosen: ReadonlySet<RecordId>, family: readonly FamilyRow[]): Family[] {
   const below = Map.groupBy(family, ({ above }) => above);
   const taken = new Set<RecordId>();
-  return family.toReversed().flatMap((top): Purge[] => {
+  return family.toReversed().flatMap((top): Family[] => {
     if (!chosen.has(top.record) || taken.has(top.record)) {
       return [];
     }
-    const part = [top];
+    const part: [FamilyRow, ...FamilyRow[]] = [top];
     taken.add(top.record);
     for (const row of part) {
       for (const child of below.get(row.record) ?? []) {
@@ -197,11 +199,21 @@ function purgesOf(chosen: ReadonlySet<RecordId>, family: readonly FamilyRow[]): 
         }
       }
     }
-    const cells = part.reduce((sum, { seen }) => sum + seen.length, 0);
-    const alone = ({ record, seen }: FamilyRow): Purge => ({ type: "record.purge", record, seen });
-    const rest = part.slice(1).map(({ record, seen }) => [record, seen] as const);
-    return cells > PURGED_CELLS ? part.toReversed().map(alone) : [{ ...alone(top), below: rest }];
+    return [part];
   });
+}
+
+const isTooLarge = (family: Family) =>
+  family.reduce((sum, { seen }) => sum + seen.length, 0) > limits.purgedCells;
+
+export const goesInParts = (records: readonly RecordId[], family: readonly FamilyRow[]) =>
+  familiesOf(new Set(records), family).some(isTooLarge);
+
+function purgesOf(family: Family): Purge[] {
+  const [top, ...below] = family;
+  const alone = ({ record, seen }: FamilyRow): Purge => ({ type: "record.purge", record, seen });
+  const rest = below.map(({ record, seen }) => [record, seen] as const);
+  return isTooLarge(family) ? family.toReversed().map(alone) : [{ ...alone(top), below: rest }];
 }
 
 const takenBy = ({ record, below = [] }: Purge) => [record, ...below.map(([lower]) => lower)];
@@ -214,7 +226,7 @@ export function purge(
   const chosen = new Set(records);
   return inSlices(
     at,
-    purgesOf(chosen, family),
+    familiesOf(chosen, family).flatMap(purgesOf),
     (slice) => slice,
     (draft) => takenBy(draft).filter((record) => chosen.has(record)).length,
     (draft) => takenBy(draft).length,
@@ -286,6 +298,54 @@ export async function attachFile(
   }
 }
 
+async function addFile(
+  at: At,
+  parent: RecordId | null,
+  attachment: RecordId,
+  file: File,
+): Promise<string | null> {
+  const values = { title: file.name.toWellFormed() };
+  const draft: Draft = { type: "attachment.create", attachment, parent, values };
+  return whyOf(await store(at, draft)) ?? (await attachFile(at, attachment, unset, file));
+}
+
+export async function addImage(
+  at: At,
+  note: RecordId,
+  attachment: RecordId,
+  file: File,
+): Promise<string | null> {
+  const why = await addFile(at, note, attachment, file);
+  if (why === null) {
+    await at.client.file({ library: at.library, attachment });
+  }
+  return why;
+}
+
+export async function saveText(
+  { client, library }: At,
+  note: RecordId,
+  text: string,
+  base: Base,
+  settles: readonly CommandId[],
+): Promise<StoredText> {
+  const { unsaved, note: said } = texts;
+  let answer: Saved;
+  try {
+    answer = await client.edit(library, [{ type: "note.set_text", note, text, base }], settles);
+  } catch (failure) {
+    console.error(failure);
+    return { why: unsaved.failed };
+  }
+  const why = whyNot(answer);
+  const fate = answer.saved ? answer.fates[0] : undefined;
+  if (why !== null || fate === undefined) {
+    const isTooLong = !answer.saved && answer.why === "broken" && answer.rule === "limit";
+    return { why: isTooLong ? said.tooLong : (why ?? unsaved.failed) };
+  }
+  return { id: fate.id, base: fate.fate === "saved" ? fate.base : null };
+}
+
 const isReadable = (file: File) =>
   file
     .slice(0, 1)
@@ -311,10 +371,7 @@ export async function addFiles(
       why.push(refused.empty(file.name));
     } else {
       const attachment = at.client.newRecord(at.library);
-      const values = { title: file.name.toWellFormed() };
-      const draft: Draft = { type: "attachment.create", attachment, parent, values };
-      const failed =
-        whyOf(await store(at, draft)) ?? (await attachFile(at, attachment, unset, file));
+      const failed = await addFile(at, parent, attachment, file);
       if (failed === null) {
         count += 1;
         last = attachment;

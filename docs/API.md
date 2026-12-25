@@ -419,10 +419,14 @@ outcome repeats the `id` as the request wrote it.
   `false`, the cell `parent` for every kind but an item, and one cell for
   each entry of `values`. All of them get the number of the command and
   its ID as their version.
-- `parent` is the ID of a record or `null`. A note and an attachment go
-  under an item, a collection under a collection, and an annotation under
-  an attachment. An annotation needs a parent. `item.create` takes no
-  `parent`.
+- `parent` is the ID of a record or `null`. A note goes under an item, an
+  attachment under an item or a note, a collection under a collection, and
+  an annotation under an attachment. An annotation needs a parent.
+  `item.create` takes no `parent`.
+- An attachment under a note belongs to the note. The client puts the images
+  of a note there. The server does not check that such an attachment is an
+  image or that the text of the note names it. `record.move` can move an
+  attachment between items and notes.
 - `present` and `trashed` are booleans.
 - `tag` is the name of a tag. It is text of 1 to 1,024 bytes without
   control characters. A tag is its name, so two clients that add the same
@@ -446,8 +450,10 @@ outcome repeats the `id` as the request wrote it.
   and no later command can create a record with that ID.
 - A purge takes a record with every record below it, or nothing. A record is
   below another when its cell `parent` holds the ID of that record or of a
-  record below it. The purge of an item takes its notes, its attachments and
-  their annotations. The purge of a collection takes the collections in it.
+  record below it. The purge of an item takes its notes, its attachments, the
+  attachments of its notes and the annotations of all of them. The purge of a
+  note takes its attachments. The purge of a collection takes the collections
+  in it.
   An item is not below its collection. Every record that the purge takes
   gets the cell `purged` with the number of the command and its ID as the
   version.

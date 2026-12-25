@@ -771,7 +771,7 @@ fn cells() -> String {
             format!("{}?: boolean", model::PURGED),
             format!("{}?: boolean", model::TRASHED),
         ];
-        if kind.parent().is_some() {
+        if !kind.parents().is_empty() {
             cells.push(format!("{}?: RecordId | null", model::PARENT));
         }
         if kind == Kind::Attachment {
@@ -801,6 +801,7 @@ fn limits() -> String {
     let values = [
         ("commands", limits::MAX_COMMANDS as i64),
         ("namesAndCells", limits::MAX_NAMES_AND_CELLS as i64),
+        ("purgedCells", limits::MAX_CELLS_READ as i64),
         ("textBytes", limits::MAX_VALUE as i64),
         ("noteTextBytes", limits::MAX_NOTE as i64),
         ("creators", limits::MAX_CREATORS as i64),

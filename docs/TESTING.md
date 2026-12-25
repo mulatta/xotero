@@ -230,9 +230,13 @@ pieces of markup a test bounds the time for 300,000 repeats at 5 seconds, and on
 `-->` at the far end. `doc.test.ts` writes 300 documents of the editor from a seed and reads each
 back. It also makes 15,000 texts from three seeds, and each text that the editor takes without a
 question has to keep every letter, image and form through an edit. `saving.test.ts` holds the base
-of each save, a save that fails, keys during a save, a refused save that the next one leaves
-alone, and a newer version. `diff.test.ts` covers the marks of two texts. `images.test.ts` covers
-the first bytes of a picture, the largest size and the right to files. `kept.test.ts` in
+of each save, a save that fails, keys during a save, a refused save whose place the next one
+takes, a save that was refused after the user saw it as saved and stays, and a newer version.
+`whole.test.ts` in `client/src/host` plays a refused note with the whole client: the user writes
+over all of it, goes on without a connection, decides once, and has it open in another editor, in
+another tab and after a reload. It also deletes a note with an image for good. `decide.test.tsx` in
+`client/src/frame` renders such a change with its earlier text. `diff.test.ts` covers the marks of
+two texts. `images.test.ts` covers the first bytes of a picture, the largest size and the right to files. `kept.test.ts` in
 `client/src/frame` has the line of each kind of kept edit, the other entries that a line names, and
 what a restore sends when the user takes it again, and the file of a change. `list.test.tsx` in
 `client/src/reader` counts one entry of the reader for each kept change, and holds when the reader
@@ -571,7 +575,10 @@ goes with the item when the same request purges it. A family of 5,000 notes
 does not fit one request and is refused with 413. It is then deleted in 18
 posts, the last of which takes the item with 3,264 notes. The test sends the
 first 10 posts, drops the answer to the tenth, and sends the tenth again with
-the 8 posts after it from a new session.
+the 8 posts after it from a new session. The cells of the attachments of a note
+count for the item above it: `a_family_counts_its_cells_below_a_note_too`. In
+`files.rs`, `a_purge_of_a_note_takes_its_files_and_leaves_those_of_its_item`
+deletes a note with a file whose text names no image.
 
 A second table in `rules.rs` lists every `run` of `spec/sync_test.qnt` with
 the tests that replay it. `secondTabTest` is left to the client, because
@@ -1260,6 +1267,9 @@ proxies, the login, and a program that writes through the API.
   the second order the two changes reach the server first. The device that deleted then asks about
   two refused deletions, and both devices keep the two items in the trash with their files. The
   trial reads the cells and the file rows of the server in both orders.
+- **A deletion in parts.** An item with 1,112 annotations has more cells than one command may delete.
+  The dialog says that a part can remain, and the server has nothing of the item in the end. The
+  dialog of an item with one file does not say it.
 - **Quick hands.** Two clicks at once on each button that removes something, and two types at once,
   leave no change to decide. The key Delete leaves an entry alone that the search has hidden.
 - **A file in the reader.** A click and a key open a PDF from the entry of its item, and a file of
@@ -1423,12 +1433,14 @@ the methods of a file and a page.
   that carries a file, so there the dropped file alone covers the code that both share. Each is
   shown from the device. A second device shows them after the
   sync, and the first one after a kill, without a connection. A file that is no picture and an
-  address of another site add nothing.
+  address of another site add nothing. The item lists the note and none of its images. The note
+  is then deleted for good, and the server has no file of it any more.
 - **A newer version.** The second device changes the open note. Without a cursor the first device
   follows. With one it keeps its text and offers the newer one. A text above 2 MiB, which cannot
   be saved, stays in the editor when the user asks for the newer version. A save on the older
-  base waits for a decision, and the next save of the same editor waits beside it. The focus is
-  still on the page after the button for the newer version went away.
+  base waits for a decision. The user goes on writing and then writes over the whole note, and it
+  stays one change. The change has the latest text and, below it, the text from before the refusal.
+  The focus is still on the page after the button for the newer version went away.
 - **A note that goes away.** A program moves a note to the trash while a device types in it. The
   editor closes under the cursor, and the keys up to that moment reach the server.
 - **Conflicts.** One device edits a note, a title, a tag, a collection and a relation without a

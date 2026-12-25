@@ -14,7 +14,7 @@ import { Dialog } from "../ui/dialog.tsx";
 import { useAnswer } from "../ui/live.ts";
 import { useLast } from "./ask.ts";
 import { useDesk } from "./desk.ts";
-import { type Changed, countOf, familyOf, inTrash, purge } from "./edits.ts";
+import { type Changed, countOf, familyOf, goesInParts, inTrash, purge } from "./edits.ts";
 import { orderOf } from "./list.tsx";
 import { addressOf, plain } from "./plain.ts";
 import { stepOf } from "./selection.ts";
@@ -225,6 +225,7 @@ export function PurgeDialog({
         </>
       )}
       {isShelf && <p>{said.shelves}</p>}
+      {goesInParts(chosen, family ?? []) && <p>{said.inParts}</p>}
       <p>{said.final}</p>
     </FormDialog>
   );

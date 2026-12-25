@@ -314,7 +314,7 @@ impl Seen {
         if let Some(parent) = creation.parent {
             match self.life(parent) {
                 Life::Absent | Life::Purged => return Final::Gone,
-                Life::Live(kind) if creation.kind.parent() != Some(kind) => {
+                Life::Live(kind) if !creation.kind.parents().contains(&kind) => {
                     return Final::Invalid(Rule::Parent)
                 }
                 Life::Live(_) => {}
@@ -325,7 +325,7 @@ impl Seen {
         let record = creation.record;
         self.whole.insert(record);
         self.put(record, Field::listed(PURGED), home, Stored::flag(false), id);
-        if creation.kind.parent().is_some() {
+        if !creation.kind.parents().is_empty() {
             let parent = Stored::parent(creation.parent);
             self.put(record, Field::listed(PARENT), home, parent, id);
         }
@@ -347,20 +347,20 @@ impl Seen {
                 Life::Live(kind) => (id, Home::Record(kind)),
             },
         };
-        let (other, wanted) = match write.needs {
+        let (other, wanted): (_, &[Kind]) = match write.needs {
             Some(Needs::Parent(parent)) => match home {
-                Home::Record(kind) => (Some(parent), kind.parent()),
-                Home::Library => (Some(parent), None),
+                Home::Record(kind) => (Some(parent), kind.parents()),
+                Home::Library => (Some(parent), &[]),
             },
-            Some(Needs::Collection(other)) => (Some(other), Some(Kind::Collection)),
-            Some(Needs::Item(other)) => (Some(other), Some(Kind::Item)),
-            None => (None, None),
+            Some(Needs::Collection(other)) => (Some(other), &[Kind::Collection]),
+            Some(Needs::Item(other)) => (Some(other), &[Kind::Item]),
+            None => (None, &[]),
         };
         if let Some(other) = other {
             let parent = matches!(write.needs, Some(Needs::Parent(_)));
             match self.life(other) {
                 Life::Absent | Life::Purged => return Final::Gone,
-                Life::Live(kind) if Some(kind) != wanted => {
+                Life::Live(kind) if !wanted.contains(&kind) => {
                     return Final::Invalid(if parent { Rule::Parent } else { Rule::Kind })
                 }
                 Life::Live(_) if parent && self.inside(other, record) => {
@@ -1339,6 +1339,86 @@ mod tests {
         assert_eq!(library.seen.retired, [sha('a')]);
         assert_eq!(library.seen.unfiled, [RecordId::parse(&paper).unwrap()]);
         assert!(library.seen.filed.is_empty());
+    }
+
+    #[test]
+    fn a_note_holds_attachments_and_no_other_kind() {
+        let (mut library, [item, note, paper, _]) = with_family();
+        let picture = record(5);
+        let born = v7(T, 5);
+        assert_eq!(
+            library.one(create(
+                &born,
+                "attachment",
+                &picture,
+                Some(&note),
+                json!({})
+            )),
+            applied(5, &born)
+        );
+        for (n, kind, parent) in [
+            (6, "note", &note),
+            (7, "annotation", &note),
+            (8, "collection", &note),
+            (9, "note", &picture),
+            (10, "attachment", &picture),
+        ] {
+            assert_eq!(
+                library.one(create(&v7(T, n), kind, &record(n), Some(parent), json!({}))),
+                Decision::Final(Final::Invalid(Rule::Parent)),
+                "{kind}"
+            );
+        }
+        let (enters, leaves) = (v7(T, 11), v7(T, 12));
+        assert_eq!(
+            library.one(moved(&enters, &paper, Some(&note), Some(&v7(T, 3)))),
+            applied(6, &enters)
+        );
+        assert_eq!(
+            library.one(moved(&leaves, &picture, Some(&item), Some(&born))),
+            applied(7, &leaves)
+        );
+        assert_eq!(
+            library.one(moved(&v7(T, 13), &note, Some(&picture), Some(&v7(T, 2)))),
+            Decision::Final(Final::Invalid(Rule::Parent))
+        );
+    }
+
+    #[test]
+    fn a_purge_of_a_note_retires_the_files_of_its_attachments() {
+        for of_the_item in [false, true] {
+            let (mut library, [item, note, paper, mark]) = with_family();
+            ready(&mut library, 'a', 1, 3);
+            let (picture, line) = (record(5), record(6));
+            let filed = v7(T, 7);
+            library.send(&[
+                create(
+                    &v7(T, 5),
+                    "attachment",
+                    &picture,
+                    Some(&note),
+                    json!({"title": "a.png"}),
+                ),
+                create(&v7(T, 6), "annotation", &line, Some(&picture), json!({})),
+                file(&filed, &picture, 'a', 3, None),
+            ]);
+            assert_eq!(library.seen.head, Number(7));
+            let below = [&note, &picture, &line];
+            let whole = [&item, &note, &paper, &mark, &picture, &line];
+            let taken: &[&String] = if of_the_item { &whole } else { &below };
+            let named: Vec<&str> = taken.iter().map(|record| record.as_str()).collect();
+            let digest = library.digest(&named);
+            let gone = v7(T, 8);
+            assert_eq!(
+                library.one(purge(&gone, taken[0], &digest)),
+                applied(8, &gone)
+            );
+            for record in whole {
+                assert_eq!(library.lives(record), !taken.contains(&record), "{record}");
+            }
+            assert_eq!(library.seen.retired, [sha('a')]);
+            assert_eq!(library.seen.unfiled, [RecordId::parse(&picture).unwrap()]);
+        }
     }
 
     #[test]

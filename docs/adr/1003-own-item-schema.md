@@ -36,6 +36,11 @@ Cells need less. A command sets one field, so most rules concern one value.
 - The server checks a command by itself: the field exists, the value has its
   form and its length, the record exists and belongs to the library, and a
   parent or a collection is in the same library.
+- An attachment has an item or a note above it, or nothing. Below a note it is an image of
+  that note: it goes to the trash with the note and is purged with it. The server takes any
+  attachment there. It does not read the text of a note, and an attachment is created before
+  it has a file, so the server could not tell an image from another file. The owner decided
+  this on 2026-12-25. Before that an image was beside its note and stayed when the note went.
 - The server does not check that a field suits the type of the item. A change of
   the type on one device and an edit on another would otherwise refuse one of
   them. The client offers the fields of the type and does not show the others.

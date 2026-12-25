@@ -842,6 +842,50 @@ async fn a_family_of_5000_notes_goes_in_parts_and_the_rest_after_the_device_died
 }
 
 #[tokio::test]
+async fn a_family_counts_its_cells_below_a_note_too() {
+    let (_server, desk) = alone().await;
+    let (item, _) = with_item(&desk, json!({})).await;
+    let (note, last) = (id(), id());
+    let mut made = vec![create(&id(), "note", &note, Some(&item), json!({}))];
+    let values = json!({"title": "a.png", "url": "", "accessed": ""});
+    made.extend(
+        (0..1_999).map(|_| create(&id(), "attachment", &id(), Some(&note), values.clone())),
+    );
+    made.push(create(&id(), "attachment", &last, Some(&note), json!({})));
+    made.push(trash(&id(), &note, true, None));
+    for hundred in made.chunks(100) {
+        let outcomes = desk.send(hundred).await;
+        assert!(outcomes
+            .iter()
+            .all(|outcome| outcome["result"] == "applied"));
+    }
+    let seen = desk.cells().await;
+    assert_eq!(seen.len(), 10_001);
+    assert_eq!(family(&seen, &note).len(), 2_001);
+    let whole = desk
+        .post(&[purge(&id(), &item, &digest(&seen, &item))])
+        .await;
+    assert_eq!(whole.status, StatusCode::PAYLOAD_TOO_LARGE, "{whole:?}");
+    assert_eq!(desk.cells().await, seen);
+
+    let (gone, head) = (id(), desk.head().await);
+    assert_eq!(
+        desk.one(purge(&id(), &last, &digest(&seen, &last))).await["result"],
+        json!("applied")
+    );
+    let rest = digest(&desk.cells().await, &item);
+    assert_eq!(
+        desk.one(purge(&gone, &item, &rest)).await,
+        wrote(&gone, head + 2)
+    );
+    assert!(desk
+        .cells()
+        .await
+        .iter()
+        .all(|((_, field), held)| field == "purged" && held.value == json!(true)));
+}
+
+#[tokio::test]
 pub async fn a_purge_and_a_child_refuse_each_other() {
     let Shared {
         server: _server,

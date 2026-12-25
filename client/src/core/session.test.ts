@@ -14,11 +14,11 @@ import {
   step,
 } from "../../test/rows.ts";
 import type { AccessToken, RefreshToken, Sha256 } from "../api/generated.ts";
-import type { Base } from "./command.ts";
+import type { Base, Drafted } from "./command.ts";
 import { type Db, openDb } from "./db.ts";
 import type { StoredBytes } from "./file.ts";
-import { bytes, type LocalLibrary, type LocalUpload } from "./ids.ts";
-import { dismiss } from "./log.ts";
+import { bytes, type LocalLibrary, type LocalUpload, type Seq } from "./ids.ts";
+import { add, dismiss } from "./log.ts";
 import {
   after401,
   earlier,
@@ -155,6 +155,23 @@ describe("a sign-out loses", () => {
     const seq = save(db, home, 1);
     db.change((tx) => send(tx, seq));
     expect(db.look(losses).edits).toEqual([commandId(1)]);
+  });
+
+  test("one change for the refused texts of a note that were written on one another", () => {
+    const { db, home } = device();
+    const text = (n: number, base: Base): Drafted => ({
+      type: "note.set_text",
+      id: commandId(n),
+      note: recordId(1),
+      text: "A text",
+      base,
+    });
+    db.change((tx) => {
+      add(tx, home, [text(1, { version: null } as Base)], []);
+      step(tx, known(tx.one<{ seq: Seq }>("select seq from edit")).seq, "refused");
+      add(tx, home, [text(2, { version: commandId(1) } as Base)], []);
+    });
+    expect(db.look(losses).edits).toEqual([commandId(2)]);
   });
 
   test("the kept texts and files of a library that the account has lost", () => {

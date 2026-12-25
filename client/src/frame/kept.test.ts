@@ -30,6 +30,7 @@ function kept(command: object, more: Partial<KeptEdit> = {}): KeptEdit {
     server: null,
     entry: { kind: "item", title: "A paper", parent: null },
     made: 0 as ServerMs,
+    before: [],
     ...more,
   };
 }

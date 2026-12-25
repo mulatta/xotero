@@ -390,13 +390,12 @@ fn shape(kind: &str, raw: &mut Raw, print: &mut Print) -> Result<Result<Body, Ru
     match (kind_of(subject), subject, verb) {
         (Some(kind), _, "create") => {
             let id = text(named_record(raw, kind), print)?;
-            let parent = match kind.parent() {
-                Some(_) => {
-                    let parent = need(raw.parent.take())?;
-                    print.part(parent.as_deref().unwrap_or("").as_bytes());
-                    parent
-                }
-                None => None,
+            let parent = if kind.parents().is_empty() {
+                None
+            } else {
+                let parent = need(raw.parent.take())?;
+                print.part(parent.as_deref().unwrap_or("").as_bytes());
+                parent
             };
             let mut values = Vec::new();
             for (name, value) in need(raw.values.take())?.0 {

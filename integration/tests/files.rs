@@ -244,6 +244,51 @@ async fn another_file_and_a_purge_queue_the_key_of_the_row_for_the_wait() {
     assert!(server.bucket().contains(&digest(OTHER)).await);
 }
 
+#[tokio::test]
+async fn a_purge_of_a_note_takes_its_files_and_leaves_those_of_its_item() {
+    let (server, desk) = alone().await;
+    uploaded(&desk, BYTES).await;
+    uploaded(&desk, OTHER).await;
+    let (item, note, picture, paper) = (id(), id(), id(), id());
+    let made = desk
+        .send(&[
+            create(&id(), "item", &item, None, json!({})),
+            create(
+                &id(),
+                "note",
+                &note,
+                Some(&item),
+                json!({"text": "<p>No image is named</p>"}),
+            ),
+            create(&id(), "attachment", &picture, Some(&note), json!({})),
+            create(&id(), "attachment", &paper, Some(&item), json!({})),
+            set_file(&id(), &picture, BYTES, None),
+            set_file(&id(), &paper, OTHER, None),
+            trash(&id(), &note, true, None),
+        ])
+        .await;
+    assert!(
+        made.iter().all(|outcome| outcome["result"] == "applied"),
+        "{made:?}"
+    );
+    purged(&desk, &note).await;
+    let alive = |record: &str| {
+        server.sql(&format!(
+            "select value from cells where record_id = '{record}' and field = 'purged'"
+        ))
+    };
+    assert_eq!(
+        [&item, &note, &picture, &paper].map(|record| alive(record)),
+        ["false", "true", "true", "false"]
+    );
+    assert_eq!(
+        (queue(&server, BYTES), queue(&server, OTHER)),
+        ("queued".to_owned(), String::new())
+    );
+    assert_eq!(count(&server, "files", BYTES), "0");
+    assert_eq!(count(&server, "files", OTHER), "1");
+}
+
 type Change = fn(&Cells, &str, &str) -> Value;
 
 fn version(cells: &Cells, record: &str, field: &str) -> String {

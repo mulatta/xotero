@@ -8,6 +8,7 @@ import { useKeptFocus } from "../library/focus.ts";
 import { NoteText, usePictures } from "../library/note.tsx";
 import { download, plain } from "../library/plain.ts";
 import { compared } from "../note/diff.ts";
+import type { Pictures } from "../note/images.ts";
 import { Shown } from "../note/show.tsx";
 import { clean, htmlOf, plainOf } from "../note/tree.ts";
 import { Button } from "../ui/button.tsx";
@@ -168,6 +169,7 @@ function Edit({
   const line = lineOf(edit, names);
   const retake = again(edit, row?.rights.records === true && row.state === "open");
   const isAside = ["400", "413", "500", "behind", "lost"].includes(edit.why);
+  const ids = [edit.id, ...edit.before.map(({ id }) => id)];
   const useMine = async () => {
     if (retake === null || isBusy) {
       return;
@@ -177,7 +179,7 @@ function Edit({
       const drafts = await retaken(retake, (record) =>
         belowRestored({ client, library: edit.library }, record),
       );
-      const why = whyNot(await client.edit(edit.library, drafts, [edit.id]));
+      const why = whyNot(await client.edit(edit.library, drafts, ids));
       setSaid(why === null ? null : decide.failed(why));
     } catch (failure) {
       console.error(failure);
@@ -185,12 +187,13 @@ function Edit({
     }
     setIsBusy(false);
   };
-  const giveUp = async () =>
-    setSaid(notDone(await client.dismiss({ edits: [edit.id], files: [] })));
-  const copyMine = async () => {
-    const html = line.note === null ? null : htmlOf(clean(line.note.mine).nodes);
-    const text = line.note === null ? line.mine : plainOf(clean(line.note.mine).nodes);
-    setSaid((await copy(text, html)) ? decide.copied : decide.notCopied);
+  const giveUp = async () => setSaid(notDone(await client.dismiss({ edits: ids, files: [] })));
+  const copyMine = async (note = line.note?.mine) => {
+    const nodes = note === undefined ? null : clean(note).nodes;
+    const isCopied = await (nodes === null
+      ? copy(line.mine, null)
+      : copy(plainOf(nodes), htmlOf(nodes)));
+    setSaid(isCopied ? decide.copied : decide.notCopied);
   };
   return (
     <li className="decide-entry">
@@ -207,6 +210,8 @@ function Edit({
           library={edit.library}
           mine={line.note.mine}
           now={line.note.now}
+          before={edit.before}
+          onCopy={(text) => void copyMine(text)}
         />
       ) : (
         <dl className="decide-values">
@@ -268,12 +273,16 @@ function Sides({
   library,
   mine,
   now,
+  before,
+  onCopy,
 }: {
   client: Client;
   row: LibraryRow | undefined;
   library: LibraryId;
   mine: string;
   now: string | null;
+  before: KeptEdit["before"];
+  onCopy: (text: string) => void;
 }) {
   const { decide } = texts;
   const pictures = usePictures(client, library, row?.rights.readFiles === true);
@@ -302,7 +311,37 @@ function Sides({
         </section>
       </div>
       {sides !== null && <p className="quiet">{decide[sides.state]}</p>}
+      {before.map(({ id, text }) => (
+        <Earlier key={id} text={text} latest={mine} pictures={pictures} onCopy={onCopy} />
+      ))}
     </>
+  );
+}
+
+function Earlier({
+  text,
+  latest,
+  pictures,
+  onCopy,
+}: {
+  text: string;
+  latest: string;
+  pictures: Pictures;
+  onCopy: (text: string) => void;
+}) {
+  const { earlier } = texts.decide;
+  const { mine, hasMore } = useMemo(
+    () => compared(clean(text).nodes, clean(latest).nodes),
+    [text, latest],
+  );
+  return (
+    <details className="decide-earlier" open={hasMore}>
+      <summary>{earlier.title}</summary>
+      <Shown nodes={mine} pictures={pictures} />
+      <Button variant="ghost" onClick={() => onCopy(text)}>
+        {earlier.copy}
+      </Button>
+    </details>
   );
 }
 

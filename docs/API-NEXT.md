@@ -184,9 +184,10 @@ and is `gone` otherwise. A command that removes a membership checks only the ite
 that holds the cell. For a link that is the item with the smaller id.
 
 A purge is the only command that destroys data. It deletes a record with every record
-below it: the notes and files of an item, the annotations of a file, the collections in
-a collection. An item is not below its collection. The digest is SHA-256 over the name
-and the version of every cell of all these records, the cells `purged` among them.
+below it: the notes and files of an item, the files of a note, the annotations of a file,
+the collections in a collection. An item is not below its collection. The digest is
+SHA-256 over the name and the version of every cell of all these records, the cells
+`purged` among them.
 [API.md](API.md#digest-of-a-purge) gives the bytes. The server computes the same digest
 over the records that it holds and answers `conflict` when it differs. It deletes
 nothing then. So a change that another device made to the record, or to any record
@@ -194,8 +195,11 @@ below it, keeps all of them, and so does a record that came below it or left it 
 An applied purge writes the cell `purged` of every one of these records under one
 number.
 
-A note or a file can still be purged alone, because nothing is below a note, and only
-its annotations are below a file.
+An attachment can have a note as its parent. It is an image of that note, and it is purged
+with the note.
+
+A note or a file can still be purged without its item. A note takes only its images along,
+and a file only its annotations.
 
 A request purges at most 10,000 cells, as the [limits](#limits) say. A record that another
 command of the request moves below a purged record counts with it. For a record with
@@ -309,7 +313,12 @@ know, and shows the text as expired.
   offline leaves one command. An edit with another base, for example from a second
   tab, is not merged. The client treats it as a conflict at once and keeps both
   texts. It does the same when the base is a command that was replaced or put aside,
-  because the server does not have that version.
+  because the server does not have that version. For the text of a note it also does the
+  same when the base is a text that was refused.
+- A later save of the same open editor takes the place of its own refused save. So a refused
+  note that the user goes on writing stays one change to decide, with its latest text. The
+  text that the user saw as saved before the refusal stays in that change until the user
+  decides. A refused save of another editor is never replaced.
 - The outbox belongs to one library and one account. It is never sent with
   another account's session. One tab sends at a time, and a request begins with
   the oldest command in the outbox.

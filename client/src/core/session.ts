@@ -1,6 +1,7 @@
 import type { AccessToken, CommandId, Problem, RefreshToken } from "../api/generated.ts";
 import type { Look, Tx } from "./db.ts";
 import { type LocalUpload, uuid } from "./ids.ts";
+import { continued } from "./log.ts";
 import type { DeviceMs } from "./time.ts";
 import { unsent } from "./upload.ts";
 
@@ -85,7 +86,8 @@ export function losses(look: Look): Losses {
   const edits = look.all<{ id: Uint8Array }>(
     `select d.id from library l cross join edit d indexed by edit_state
        on d.library = l.id and d.state in ('waiting', 'aside', 'expired', 'refused')
-     where not exists(select 1 from upload u where u.edit = d.id) order by d.seq`,
+     where not exists(select 1 from upload u where u.edit = d.id) and not ${continued}
+     order by d.seq`,
   );
   return { edits: edits.map(({ id }) => uuid(id)), files: unsent(look) };
 }

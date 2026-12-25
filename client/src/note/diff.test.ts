@@ -24,6 +24,17 @@ describe("two texts beside each other", () => {
     });
   });
 
+  test("say whether the first has something that the second lacks", () => {
+    const hasMore = (mine: string, theirs: string) =>
+      compared(clean(mine).nodes, clean(theirs).nodes).hasMore;
+    expect(hasMore("<p>one two</p>", "<p>one two</p>")).toBe(false);
+    expect(hasMore("<p>one two</p>", "<p>one and two and three</p>")).toBe(false);
+    expect(hasMore("<p>one two</p>", "<p>one</p>")).toBe(true);
+    expect(hasMore("<p>one two</p>", "<p>two one</p>")).toBe(true);
+    const long = Array.from({ length: MOST + 1 }, (_, n) => `w${n}`).join(" ");
+    expect(hasMore("<p>one</p>", `<p>${long}</p>`)).toBe(true);
+  });
+
   test("mark neighbours as one run", () => {
     expect(sides("<p>a b c d</p>", "<p>a d</p>").mine).toBe(
       '<p>a <mark differs="">b c</mark> d</p>',

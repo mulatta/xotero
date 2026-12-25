@@ -836,6 +836,39 @@ async function images(at: Trial): Promise<void> {
   ).catch(async () => {
     at.equal(await picturesOf(again), shownOffline, "each image is there after a restart");
   });
+
+  await one.connect(again, true);
+  await again.locator("#pane-back").click();
+  const children = paneOf(again).locator(".children li");
+  await children.first().waitFor();
+  at.equal(await children.count(), 1, "the item lists its note and none of the images");
+  const note = await children.locator(".child").getAttribute("data-child");
+  const below = await server.sql(
+    `select string_agg(quote_literal(record_id), ',') from cells
+     where field = 'parent' and value = '"${note}"'`,
+  );
+  const filesOfNote = () =>
+    server.sql(`select count(*) from files where attachment_id in (${below})`);
+  at.equal(await filesOfNote(), String(count), "each image is below its note at the server");
+  await children.getByRole("button", { name: /to the trash$/ }).click();
+  await until("the item without its note", async () => (await children.count()) === 0);
+  await again.getByRole("button", { name: "Trash", exact: true }).click();
+  await lineOf(again, "Offline picture").click();
+  await again.getByRole("button", { name: "Delete permanently" }).click();
+  const dialog = again.getByRole("dialog");
+  await dialog.getByText(`${count} files or links`).waitFor();
+  at.equal(
+    await dialog.getByText("a part can remain").count(),
+    0,
+    "a small deletion says nothing about parts",
+  );
+  await dialog.getByRole("button", { name: "Delete permanently" }).click();
+  await synced(again);
+  await until(
+    "the images gone with their note at the server",
+    async () => (await filesOfNote()) === "0",
+  );
+  at.equal(await decideOf(again).count(), 0, "the server refuses no deletion of a note");
 }
 
 async function withoutFiles(at: Trial): Promise<void> {
@@ -1036,28 +1069,43 @@ async function newer(at: Trial): Promise<void> {
   await saved(tab);
   await synced(tab);
   await sleep(1_000);
-  await until(
-    "the later text of the same editor waits beside the refused one",
-    async () => (await decideOf(tab).locator(".badge").innerText()) === "2",
-  ).catch(async () => {
-    at.equal(
-      await decideOf(tab).locator(".badge").innerText(),
-      "2",
-      "a later save of the same editor leaves the refused text to the user",
-    );
-  });
+  at.equal(
+    await decideOf(tab).locator(".badge").innerText(),
+    "1",
+    "a refused note that the user goes on writing stays one change",
+  );
+  await editorOf(tab).press(`${MOD}+a`);
+  await tab.keyboard.type("Written anew");
+  await saved(tab);
+  await synced(tab);
+  await sleep(1_000);
+  at.equal(await waitingOf(tab), 1, "a note that the user writes over stays one change");
+  await paneOf(tab).getByText("A change of yours was not taken").waitFor();
   await paneOf(tab).getByRole("button", { name: "Decide" }).first().click();
   const mine = tab.getByRole("region", { name: "Your version" });
   await mine.first().waitFor();
-  const refused = await mine.allInnerTexts();
+  const latest = await mine.allInnerTexts();
   at.holds(
-    refused.some((text) => /mine\s*$/.test(text)) &&
-      refused.some((text) => text.includes("mine and more")),
-    "the place shows each refused text of the user",
-    refused,
+    latest.length === 1 && latest[0]?.includes("Written anew") === true,
+    "the change has the latest text of the user",
+    latest,
   );
+  const before = await tab.locator(".decide-earlier").allInnerTexts();
+  at.holds(
+    before.length === 1 && before[0]?.includes("mine") === true && !before[0].includes("and more"),
+    "the change has the text that the user saw as saved before the server refused it",
+    before,
+  );
+  await at.named(tab, "a refused note with an earlier text");
+  await at.picture(tab, "earlier-text");
   const theirs = tab.getByRole("region", { name: "On the server now" }).first();
   at.holds((await theirs.innerText()).includes("theirs"), "the place shows the text of the server");
+  await tab.getByRole("button", { name: "Use my version" }).click();
+  await until("the decision", async () => (await waitingOf(tab)) === 0, 5_000).catch(() => {});
+  at.equal(await waitingOf(tab), 0, "one decision ends the change with all its texts");
+  await synced(tab);
+  const chosen = (await textOf(await programOf(at.user), to.library, note)) ?? "";
+  at.holds(chosen.includes("Written anew"), "the server has the latest text of the user", chosen);
 }
 
 async function away(at: Trial): Promise<void> {

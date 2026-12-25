@@ -371,6 +371,25 @@ describe("a conflict that the device knows", () => {
     refused(it, id(2), title("Ab", first));
   });
 
+  test("is a text of a note from one that was refused, and no other edit from a refused one", () => {
+    const it = device();
+    const note = recordId(2);
+    const text = (words: string, base: Base): Draft => ({
+      type: "note.set_text",
+      note,
+      text: words,
+      base,
+    });
+    const first = it.save(id(1), text("a", on(id(9))));
+    const second = it.save(id(2), title("A", on(id(8))));
+    it.sent();
+    it.hear([said(id(1), "conflict"), said(id(2), "conflict")]);
+    refused(it, id(3), text("ab", first));
+    refused(it, id(4), text("abc", first));
+    expect(it.save(id(5), text("theirs", on(id(7))))).toEqual({ version: id(5) });
+    expect(it.save(id(6), title("Ab", second))).toEqual({ version: id(6) });
+  });
+
   test("is an edit from a creation that came after a waiting edit of the cell", () => {
     const it = device();
     it.save(id(1), title("A", on(id(9))));
