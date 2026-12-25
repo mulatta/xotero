@@ -185,7 +185,7 @@ browser](#the-pdf-reader-in-a-browser).
 `client/test/tabs.ts` replaces the worker, the disk and the server, and can drop a message
 between tabs. `client/test/canned.ts` takes the place of the core. The locks and the channel are
 those of Node. `whole.test.ts` runs the host with the real core against the model server.
-The tests cover the handover, a lost answer, a missed announcement, the
+The tests cover the handover, a lost answer, a request that arrives twice, a missed announcement, the
 refresh of a session, a login, a full disk, two builds at once and two builds with different
 schemas. `file.test.ts` attaches
 and opens files there, with a bucket in memory from `client/test/bucket.ts`. Its channel
@@ -953,10 +953,10 @@ restore](#the-client-across-a-restore-and-an-update). The `bounds` in the same f
 something else. They say how long a user may have to wait, so a trial fails when the client takes
 longer.
 
-Playwright presses and releases the mouse at one place. When the page moves a button between the
-two, no button gets the click, and Playwright reports nothing. The runner then clicks again. The
-report counts these clicks and names each control. A user has to click again too, so a control in
-this list points at a page that moves under the mouse.
+A lost click is a fault of its scenario. The page moved a control between the press and the release
+of the mouse at one place, so the control got no click. Playwright reports nothing then. The runner
+listens in each tab, and the report names the control. The runner does not click again, because a
+user would have to. The client [holds the page still](DESIGN.md#the-page) while the mouse is down.
 
 `--only` takes a part of the name of a scenario and can be given several times. A part that no
 name has makes the trial fail. `--out` names a folder for the logs of the servers, the requests of each
@@ -1377,7 +1377,8 @@ seconds for an answer.
   end the selection and the focus are still in the field where the user went. A line that is typed
   during an add stays.
 - **A full disk.** The space of the site ends in the middle of 3,000 entries. The dialog says how
-  many are stored, and after there is room again "Add" stores the rest, none of them twice. This runs
+  many are stored, and after there is room again "Add" stores the rest, none of them twice. Before
+  that click the tab sends all its requests again, as it does while an answer is late. This runs
   in Chromium only, because Firefox lets no trial set the space of a site.
 - **A library to read.** The right to add goes away while the dialog is open, and "Add" does
   nothing. A reader may export.

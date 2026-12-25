@@ -147,6 +147,9 @@ goes.
 1315 is done. Both jobs keep one file, because two would store PDF.js twice on each device, 1.8 MB
 more. [DESIGN.md](DESIGN.md#files) says what each of them bounds.
 
+1317 is done. [TESTING.md](TESTING.md) describes the runner, its limits of time and what it does with a
+click that the page loses.
+
 1320 is done. [TESTING.md](TESTING.md#the-sync-model-against-the-server) says what holds the two servers
 together.
 
