@@ -204,6 +204,55 @@ module ticketsOk {
   import tickets(W = 3, S = 1, KEEP = 4, END = 10, RESTORES = 0, EXPIRE = true, FUTURE_CHECK = true, EXPIRE_FIRST = false, FLOOR = true, TOLERANCE = true).*
 }
 
+// The limits of the server, with one day as the unit, for traces that the integration check
+// plays against it. event names the last step and what the server answers to a delivery.
+module ticketsServer {
+  import tickets(W = 90, S = 1, KEEP = 91, END = 400, RESTORES = 1, EXPIRE = true, FUTURE_CHECK = true, EXPIRE_FIRST = false, FLOOR = true, TOLERANCE = true).*
+
+  var event: { kind: str, id: str, answer: str }
+
+  // Time moves in jumps, so that a short trace reaches the limits.
+  pure val JUMPS = Set(1, 89, 90, 91)
+  pure val AGES = Set(-90, -89, 0, 1, 2)
+
+  def answer(id: str): str =
+    if (remembered(id)) "repeat"
+    else if (early(id)) "early"
+    else if (expired(id)) "expired"
+    else "decided"
+
+  action did(kind: str, id: str): bool = event' = { kind: kind, id: id, answer: "" }
+
+  action jump(d: int): bool = all {
+    now + d <= END,
+    now' = now + d,
+    stamp' = stamp,
+    backs' = backs,
+    keepServer,
+  }
+
+  action start = all { init, did("start", "") }
+
+  action play = any {
+    all { nondet d = JUMPS.oneOf() jump(d), did("forward", "") },
+    all { back, did("back", "") },
+    all { save, did("save", "") },
+    all { restore, did("restore", "") },
+    all { event.answer == "decided" or event.kind.in(Set("sweep", "restore")), jump(0), did("restart", "") },
+    nondet id = IDS.oneOf()
+    any {
+      all { nondet d = AGES.oneOf() create(id, d), did("create", id) },
+      all { forget(id), did("sweep", id) },
+      // The server forgets at KEEP sharp, so it never answers from an outcome that is due.
+      all {
+        not(remembered(id) and time >= db.kept.get(id) + KEEP),
+        event' = { kind: "deliver", id: id, answer: answer(id) },
+        deliver(id),
+      },
+    },
+  }
+}
+
 module ticketsRestore {
   import tickets(W = 3, S = 1, KEEP = 4, END = 8, RESTORES = 1, EXPIRE = true, FUTURE_CHECK = true, EXPIRE_FIRST = false, FLOOR = true, TOLERANCE = true).*
 }

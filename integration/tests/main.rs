@@ -38,6 +38,7 @@ mod support;
 #[allow(dead_code)]
 #[path = "../../xotero/src/http/routes.rs"]
 mod table;
+mod ticket_replay;
 mod tickets;
 mod traces;
 mod translation;
