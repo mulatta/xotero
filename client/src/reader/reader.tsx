@@ -220,7 +220,7 @@ function Open({
   const reading = useAnswer(client, { ask: "annotations", library, attachment });
   const kept = useAnswer(client, { ask: "kept" })?.edits ?? nothingKept;
   const row = useAnswer(client, { ask: "libraries" })?.find((one) => one.library === library);
-  const canMark = row?.write === true;
+  const canMark = row?.rights.records === true;
 
   const before = useRef<readonly Mark[]>([]);
   const marks = useMemo(() => {

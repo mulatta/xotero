@@ -2,7 +2,9 @@ import type { Calls, Command, LibraryId, Outcomes, Page, Problem } from "../api/
 import type { Many } from "./command.ts";
 import {
   type Copy,
+  groupsDue,
   keepTexts,
+  learnGroups,
   learnLibraries,
   missingText,
   syncing,
@@ -37,9 +39,9 @@ type LibraryLane = {
   readonly library: LocalLibrary;
 };
 
-export type Lane = LibraryLane | { readonly of: "libraries" | "upload" | "fileText" };
+export type Lane = LibraryLane | { readonly of: "libraries" | "groups" | "upload" | "fileText" };
 
-type Asked = "commands" | "changes" | "noteText" | "libraries";
+type Asked = "commands" | "changes" | "noteText" | "libraries" | "groups";
 
 type Ask<R extends Asked> = {
   readonly route: R;
@@ -102,16 +104,23 @@ const DATE_STEP = 1000;
 const asides: Partial<Record<number, Aside>> = { 400: "400", 413: "413", 500: "500" };
 
 const listUnderWay = new WeakMap<Db, Call>();
+const groupsUnderWay = new WeakMap<Db, Call>();
+const askedBeforeGroups = new WeakSet<Call>();
 
 export function lanes(db: Db): Lane[] {
-  const open = db.look((look) =>
-    look.all<{ library: LocalLibrary }>(
-      "select id as library from library where state = 'open' order by id",
-    ),
+  const [open, hasGroupsDue] = db.look(
+    (look) =>
+      [
+        look.all<{ library: LocalLibrary }>(
+          "select id as library from library where state = 'open' order by id",
+        ),
+        groupsDue(look),
+      ] as const,
   );
   const kinds = ["commands", "aside", "changes", "text"] as const;
   return [
     { of: "libraries" },
+    ...(hasGroupsDue ? [{ of: "groups" } as const] : []),
     { of: "upload" },
     { of: "fileText" },
     ...open.flatMap(({ library }) => kinds.map((of) => ({ of, library }))),
@@ -140,6 +149,14 @@ export function next(db: Db, lane: Lane, memory: Memory, now: Moment): Committed
     if (lane.of === "libraries") {
       const call: Call = { route: "libraries", lane, request: {} };
       listUnderWay.set(db, call);
+      return { call };
+    }
+    if (lane.of === "groups") {
+      if (!groupsDue(tx)) {
+        return { wait: null };
+      }
+      const call: Call = { route: "groups", lane, request: {} };
+      groupsUnderWay.set(db, call);
       return { call };
     }
     const asked =
@@ -233,8 +250,18 @@ export function learn(db: Db, exchange: Exchange, before: Memory, now: Moment): 
       return refused(tx, exchange, exchange.reply, memory, now);
     }
     if (exchange.to === "libraries") {
-      learnLibraries(tx, exchange.reply.answer);
+      learnLibraries(tx, exchange.reply.answer, !askedBeforeGroups.has(exchange.call));
+      groupsUnderWay.delete(db);
       return done({ until: (now.steady + LISTS_EVERY) as SteadyMs });
+    }
+    if (exchange.to === "groups") {
+      const list = listUnderWay.get(db);
+      if (list !== undefined) {
+        askedBeforeGroups.add(list);
+      }
+      const isNewest = groupsUnderWay.get(db) === exchange.call;
+      const isChanged = learnGroups(tx, exchange.reply.answer, isNewest);
+      return { ...done(), signal: isChanged ? "ask libraries" : null };
     }
     const library = localLibrary(tx, exchange.call.request.params.library);
     if (library === undefined) {

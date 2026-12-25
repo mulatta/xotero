@@ -4,6 +4,7 @@ import type {
   AccessToken,
   ChangeNumber,
   Epoch,
+  GroupId,
   LibraryId,
   RecordId,
   SessionId,
@@ -80,6 +81,21 @@ describe("a request", () => {
       query: { copy: "delete" },
     });
     expect(requests[0]?.url).toBe(`${origin}/v1/me/sessions/..%2Fkeys%3Fx?copy=delete`);
+  });
+
+  test("names the version of the group that it changes, and of nothing else", async () => {
+    const requests = answering(() => new Response(null, { status: 204 }));
+    const id = "b1e7c3a9-4f2d-4c68-8e0b-7a9d1c3e5f24" as GroupId;
+    await call({ origin, token }, "changeGroup", {
+      params: { id },
+      version: 4,
+      body: { name: "Rivers" },
+    });
+    await call({ origin, token }, "libraries", {});
+    expect(requests[0]?.headers.get("If-Match")).toBe('"4"');
+    expect(requests[0]?.method).toBe("PATCH");
+    expect(requests[0]?.url).toBe(`${origin}/v1/groups/${id}`);
+    expect(requests[1]?.headers.has("If-Match")).toBe(false);
   });
 
   test("stops when its caller stops it", async () => {

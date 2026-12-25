@@ -22,6 +22,11 @@ export function uuid<Id extends string>(id: Uint8Array): Id {
   return hex(id).replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, "$1-$2-$3-$4-$5") as Id;
 }
 
+export function keptJson<T>(look: Look, key: string): T | undefined {
+  const row = look.one<{ value: string }>("select value from meta where key = ?", key);
+  return row && JSON.parse(row.value);
+}
+
 export function localLibrary(look: Look, library: LibraryId): LocalLibrary | undefined {
   return look.one<{ id: LocalLibrary }>("select id from library where uid = ?", bytes(library))?.id;
 }

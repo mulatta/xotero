@@ -1,11 +1,8 @@
 import { type FoundItem, fields, itemTypes, type RecordId, routes } from "../api/generated.ts";
 import type { Draft, Many } from "../core/command.ts";
-import type { LibraryRow } from "../core/read.ts";
 import { unset } from "../host/tab.ts";
 import { clean, htmlOf } from "../note/tree.ts";
 import { type At, type Changed, inSlices, SLICE } from "./edits.ts";
-
-export const mayAdd = ({ write }: Pick<LibraryRow, "write">): boolean => write;
 
 function decoded(text: string): string {
   try {

@@ -1,11 +1,14 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { LibraryId, RecordId } from "../api/generated.ts";
 import type { LibraryRow } from "../core/read.ts";
+import { useKeptFocus } from "../library/focus.ts";
 import { Alert } from "../ui/alert.tsx";
 import { Button } from "../ui/button.tsx";
 import { useLive } from "../ui/live.ts";
 import { Content } from "./content.tsx";
 import { Decide } from "./decide.tsx";
+import { GroupDialog, NewGroup } from "./group.tsx";
+import { aboutOf, type Gone, goneOf, nameOf } from "./groups.ts";
 import { type Action, noticesOf, type Situation, summaryOf } from "./notices.ts";
 import type { Frame, Place } from "./place.ts";
 import { SignOut } from "./sign-out.tsx";
@@ -14,19 +17,17 @@ import type { Updates } from "./update.ts";
 
 const TIME_TO_PERSIST = 10_000;
 
-const nameOf = ({ kind, library }: LibraryRow) =>
-  kind === "personal" ? texts.sidebar.personal : texts.sidebar.group(library.slice(-6));
+const none: readonly LibraryRow[] = [];
 
-function stateOf({ state, shown, loading, write }: LibraryRow): string | null {
-  const { halted, readOnly } = texts.sidebar;
-  if (state === "halted") {
-    return halted;
-  }
-  if (!shown && loading !== null) {
-    const { cursor, goal } = loading;
-    return texts.sidebar.loading(goal === null || goal === 0 ? null : Math.min(1, cursor / goal));
-  }
-  return write ? null : readOnly;
+function useGone(rows: readonly LibraryRow[]): [readonly Gone[], (gone: Gone) => void] {
+  const last = useRef(rows);
+  const [gone, setGone] = useState<readonly Gone[]>([]);
+  useEffect(() => {
+    const before = last.current;
+    last.current = rows;
+    setGone((now) => goneOf(now, before, rows));
+  }, [rows]);
+  return [gone, (hidden) => setGone((now) => now.filter((each) => each !== hidden))];
 }
 
 function useTime(ms: number): boolean {
@@ -48,7 +49,7 @@ export function Library({
   updates: Updates;
 }) {
   const state = useLive(liveState);
-  const all = useLive(liveLibraries) ?? [];
+  const all = useLive(liveLibraries) ?? none;
   const rows = all
     .filter(({ state }) => state === "open" || state === "halted")
     .sort((a, b) => Number(b.kind === "personal") - Number(a.kind === "personal"));
@@ -63,6 +64,11 @@ export function Library({
   const [hidden, setHidden] = useState<readonly string[]>([]);
   const [side, setSide] = useState<Element | null>(null);
   const [isLeaving, setIsLeaving] = useState(false);
+  const [group, setGroup] = useState<LibraryId | "new" | null>(null);
+  const [gone, forget] = useGone(all);
+  const whole = useRef<HTMLDivElement>(null);
+  const title = useRef<HTMLHeadingElement>(null);
+  useKeptFocus(whole, title);
   const [signingIn, setSigningIn] = useState<"asking" | "not reached" | null>(null);
   const isTooOld = state?.tooOld === true && client.ended() === null;
   useEffect(() => {
@@ -93,18 +99,19 @@ export function Library({
   const summary = summaryOf(situation, isLoading);
   const row = rows.find(({ library }) => library === picked) ?? rows[0];
   const isDeciding = picked === "decide";
-  const { sidebar, content, sync, notices, name } = texts;
+  const { sidebar, content, sync, notices, name, groups } = texts;
+  const managed = rows.find(({ library, kind }) => library === group && kind === "group");
   const heading = isDeciding ? sidebar.decide : row === undefined ? name : nameOf(row);
 
   return (
-    <div className="frame">
+    <div className="frame" ref={whole}>
       <aside className="sidebar">
         <p className="brand">{name}</p>
         <nav aria-label={sidebar.libraries}>
           <h2>{sidebar.libraries}</h2>
           <ul>
             {rows.map((each) => {
-              const about = stateOf(each);
+              const about = aboutOf(each);
               return (
                 <li key={each.library}>
                   <button
@@ -122,6 +129,11 @@ export function Library({
             })}
           </ul>
           {rows.length === 0 && <p className="quiet">{sidebar.empty}</p>}
+          {rows.length > 0 && (
+            <Button variant="ghost" className="new-group" onClick={() => setGroup("new")}>
+              {sidebar.newGroup}
+            </Button>
+          )}
           {(state.undecided > 0 || isDeciding) && (
             <button
               type="button"
@@ -151,7 +163,38 @@ export function Library({
         </footer>
       </aside>
       <main className="content">
-        <h1>{heading}</h1>
+        <div className="heading">
+          <h1 ref={title} tabIndex={-1}>
+            <bdi>{heading}</bdi>
+          </h1>
+          {!isDeciding && row?.kind === "group" && (
+            <Button
+              variant="outline"
+              aria-label={groups.openLabel(nameOf(row))}
+              onClick={() => setGroup(row.library)}
+            >
+              {groups.open}
+            </Button>
+          )}
+        </div>
+        {gone.map((lost) => (
+          <Alert
+            key={lost.library}
+            tone="warning"
+            title={groups.gone(lost.name)}
+            actions={
+              <Button
+                variant="ghost"
+                aria-label={`${notices.hide}: ${groups.gone(lost.name)}`}
+                onClick={() => forget(lost)}
+              >
+                {notices.hide}
+              </Button>
+            }
+          >
+            <p>{groups.goneText}</p>
+          </Alert>
+        ))}
         {noticesOf(situation)
           .filter(({ id }) => !hidden.includes(id))
           .map(({ id, tone, title, text, action, canHide }) => (
@@ -207,6 +250,26 @@ export function Library({
       </main>
       {isLeaving && (
         <SignOut client={client} isStored={state.stored} onClose={() => setIsLeaving(false)} />
+      )}
+      {group === "new" && (
+        <NewGroup
+          client={client}
+          state={state}
+          onMade={(made) => {
+            setPicked(made);
+            setGroup(null);
+          }}
+          onClose={() => setGroup(null)}
+        />
+      )}
+      {managed !== undefined && (
+        <GroupDialog
+          key={managed.library}
+          client={client}
+          row={managed}
+          state={state}
+          onClose={() => setGroup(null)}
+        />
       )}
     </div>
   );

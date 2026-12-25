@@ -103,7 +103,7 @@ function Record({
   if (last === undefined) {
     return null;
   }
-  const isReadOnly = !row.write || isTrue(last.trashed) || isTrue(outer?.trashed);
+  const isReadOnly = !row.rights.records || isTrue(last.trashed) || isTrue(outer?.trashed);
   const back = () => {
     setHad(inner);
     setInner(null);
@@ -301,7 +301,7 @@ function Children({
   const { below, act } = texts;
   const [isOver, setIsOver] = useState(false);
   const shown = children.filter(({ trashed }) => !trashed);
-  const canAdd = !isReadOnly && row.writeFiles;
+  const canAdd = !isReadOnly && row.rights.files;
   const add = async (files: readonly File[]) => {
     const { count, why } = await addFiles(at, item, files);
     say([count > 0 ? act.done.files(count) : null, why].filter(Boolean).join(". ") || null);

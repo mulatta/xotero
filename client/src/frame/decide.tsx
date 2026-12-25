@@ -166,7 +166,7 @@ function Edit({
   const [step, setStep] = useState<Step>("first");
   const [isBusy, setIsBusy] = useState(false);
   const line = lineOf(edit, names);
-  const retake = again(edit, row?.write === true && row.state === "open");
+  const retake = again(edit, row?.rights.records === true && row.state === "open");
   const isAside = ["400", "413", "500", "behind", "lost"].includes(edit.why);
   const useMine = async () => {
     if (retake === null || isBusy) {
@@ -277,7 +277,7 @@ function Sides({
   now: string | null;
 }) {
   const { decide } = texts;
-  const pictures = usePictures(client, library, row?.files === true);
+  const pictures = usePictures(client, library, row?.rights.readFiles === true);
   const sides = useMemo(
     () => (now === null ? null : compared(clean(mine).nodes, clean(now).nodes)),
     [mine, now],

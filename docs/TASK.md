@@ -92,12 +92,18 @@ connection in Chromium and Firefox.
 decide, and [GATE.md](GATE.md#1304-notes) has their times. A
 [trial](TESTING.md#notes-in-a-browser) opens the hostile notes and looks for each saved text after
 kills and refusals in Chromium and Firefox. It also decides the refused changes of annotations
-that the [reader](DESIGN.md#the-annotations) lists. A lost library has its lines in a Node test
-only.
+that the [reader](DESIGN.md#the-annotations) lists.
 
 1305 is done. [DESIGN.md](DESIGN.md#the-pdf-reader) describes the reader and the form of an
 annotation. A [trial](TESTING.md#the-pdf-reader-in-a-browser) plays each sentence of the row in Chromium and
 Firefox.
+
+1306 is built except where the server has no route or no answer for it.
+[DESIGN.md](DESIGN.md#groups-and-rights) describes it, and a
+[trial](TESTING.md#groups-and-roles-in-a-browser) compares the screens and the server with the
+permission table in Chromium and Firefox. No answer names the role of the user, so the client
+does not offer an admin the settings of a group under two of the six pairs of editing rules.
+The members of a group cannot be listed or invited, and a member cannot leave.
 
 1307 is done. [DESIGN.md](DESIGN.md#identifiers-files-of-references-and-export) describes the
 dialogs and what each says when the service or the connection is missing. A

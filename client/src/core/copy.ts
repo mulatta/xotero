@@ -3,7 +3,9 @@ import type {
   ChangeNumber,
   CommandId,
   Epoch,
+  Group,
   Libraries,
+  LibraryId,
   NoteText,
   Outcome,
   Page,
@@ -15,6 +17,7 @@ import {
   bytes,
   type CopyId,
   type EpochRank,
+  keptJson,
   type LocalLibrary,
   type LocalRecord,
   localLibrary,
@@ -23,6 +26,7 @@ import {
   uuid,
 } from "./ids.ts";
 import { prove, prune } from "./log.ts";
+import type { Rules, RulesOfFlags } from "./rights.ts";
 import { finish, leaveLists, projectEdited, projectOn } from "./view.ts";
 
 export interface Copy {
@@ -137,17 +141,62 @@ export function begin(tx: Tx, library: LocalLibrary, rank: EpochRank): void {
   }
 }
 
-export function learnLibraries(tx: Tx, { epoch, account, libraries }: Libraries): void {
+function keep(tx: Tx, key: string, value: Uint8Array | string | number): void {
+  tx.run(
+    "insert into meta(key, value) values(?, ?) on conflict do update set value = excluded.value",
+    key,
+    value,
+  );
+}
+
+export function groupsDue(look: Look): boolean {
+  return look.one("select 1 from meta where key = 'groups due'") !== undefined;
+}
+
+export function learnGroups(tx: Tx, groups: readonly Group[], isNewest: boolean): boolean {
+  const before = keptJson<readonly Group[]>(tx, "groups") ?? [];
+  const rules = keptJson<RulesOfFlags>(tx, "rules") ?? {};
+  const missing = before.filter((old) => !groups.some(({ groupID }) => groupID === old.groupID));
+  keep(tx, "groups", JSON.stringify([...groups, ...missing]));
+  if (isNewest) {
+    tx.run("delete from meta where key = 'groups due'");
+  }
+  tx.tell();
+  const listed = tx.all<{ uid: Uint8Array }>("select uid from library where state <> 'lost'");
+  const unproven = listed.map(({ uid }) => uuid(uid)).filter((id) => !(id in rules));
+  return groups.some(
+    ({ groupID, libraryID, version }) =>
+      before.some((old) => old.groupID === groupID && old.version !== version) ||
+      unproven.includes(libraryID),
+  );
+}
+
+export function learnLibraries(
+  tx: Tx,
+  { epoch, account, libraries }: Libraries,
+  isAfterGroups = true,
+): void {
   const rank = rankOf(tx, epoch);
   if (tx.one("select 1 from epoch where rank > ?", rank) !== undefined) {
     return;
   }
-  tx.run(
-    "insert into meta(key, value) values('account', ?) on conflict do update set value = excluded.value",
-    bytes(account),
-  );
+  keep(tx, "account", bytes(account));
+  const groups = keptJson<readonly Group[]>(tx, "groups") ?? [];
+  const rules = keptJson<RulesOfFlags>(tx, "rules") ?? {};
+  const isBetween = isAfterGroups && !groupsDue(tx);
+  const rulesOfFlags: Record<LibraryId, Rules> = {};
   for (const { id, kind, group, head, write, files, write_files } of libraries) {
-    const before = tx.one<{ state: string }>("select state from library where uid = ?", bytes(id));
+    const before = tx.one<{ state: string; flags: string }>(
+      `select state, json_array(can_write, can_read_files, can_write_files) as flags
+       from library where uid = ?`,
+      bytes(id),
+    );
+    const known = isBetween ? groups.find(({ libraryID }) => libraryID === id) : rules[id];
+    const flags = JSON.stringify([write, files, write_files].map(Number));
+    if (known !== undefined && before?.state !== "lost" && before?.flags === flags) {
+      const { libraryEditing, fileEditing } = known;
+      rulesOfFlags[id] = { libraryEditing, fileEditing };
+    }
     tx.run(
       `insert into library(uid, kind, team, head, can_write, can_read_files, can_write_files)
        values(?, ?, ?, ?, ?, ?, ?)
@@ -176,6 +225,14 @@ export function learnLibraries(tx: Tx, { epoch, account, libraries }: Libraries)
     if (before?.state === "hidden") {
       tx.turn(library);
     }
+  }
+  if (libraries.some(({ kind }) => kind === "group")) {
+    const listed = groups.filter(({ libraryID }) => libraries.some(({ id }) => id === libraryID));
+    keep(tx, "groups due", 1);
+    tx.run("update meta set value = ? where key = 'groups'", JSON.stringify(listed));
+    keep(tx, "rules", JSON.stringify(rulesOfFlags));
+  } else {
+    tx.run("delete from meta where key in ('groups', 'groups due', 'rules')");
   }
   const gone = tx.all<{ id: LocalLibrary }>(
     `select id from library where state <> 'lost'

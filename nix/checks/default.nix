@@ -393,4 +393,8 @@
     inherit pkgs xotero-client;
     trial = faults.client-faults-chromium;
   }
+  // import ./client-groups.nix {
+    inherit pkgs xotero-client;
+    trial = faults.client-faults-chromium;
+  }
 )

@@ -1,20 +1,31 @@
 import { type RefObject, useEffect } from "react";
 
-export function useKeptFocus(place: RefObject<HTMLElement | null>): void {
+const holders = new WeakMap<Event, Element>();
+
+export function useKeptFocus(
+  place: RefObject<HTMLElement | null>,
+  target: RefObject<HTMLElement | null> = place,
+): void {
   useEffect(() => {
     const kept = place.current;
     if (kept === null) {
       return;
     }
     let last: Node | null = null;
-    const hear = ({ target }: FocusEvent) => {
-      last = target as Node;
+    let holder: Element = kept;
+    const hear = (event: FocusEvent) => {
+      last = event.target as Node;
+      holder = holders.get(event) ?? kept;
+      holders.set(event, holder);
     };
     const watching = new MutationObserver(() => {
+      if (holder !== kept && holder.isConnected) {
+        return;
+      }
       const { activeElement, body } = document;
       if (last?.isConnected === false && (activeElement === null || activeElement === body)) {
         last = null;
-        kept.focus({ preventScroll: true });
+        target.current?.focus({ preventScroll: true });
       }
     });
     kept.addEventListener("focusin", hear);
@@ -23,5 +34,5 @@ export function useKeptFocus(place: RefObject<HTMLElement | null>): void {
       kept.removeEventListener("focusin", hear);
       watching.disconnect();
     };
-  }, [place]);
+  }, [place, target]);
 }

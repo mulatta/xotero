@@ -1400,13 +1400,50 @@ the methods of a file and a page.
 
 The trial makes the events of a paste and of a drop itself. It does not use the clipboard of the
 system, a real word processor, an input method for Korean, Japanese or Chinese, or a screen
-reader. A lost library, a refused new annotation and the colour and place of an annotation are
-covered by `kept.test.ts` and `list.test.tsx` only.
+reader. A refused new annotation and the colour and place of an annotation are covered by
+`kept.test.ts` and `list.test.tsx` only.
 `--seed` and `--runs` change the random steps and the number of measurements.
 
 ```sh
 node trial/notes.ts --browser=firefox --only="no text is lost" --seed=3
 ```
+
+#### Groups and roles in a browser
+
+`checks.x86_64-linux.client-groups-chromium` and `client-groups-firefox` run
+[`groups.ts`](../client/trial/groups.ts) in the same way, with four devices for each scenario.
+
+- **The table.** An owner, an admin and a member have one group open. The owner goes through the six
+  pairs of editing rules in the dialog. After each step the trial compares what each of the three
+  screens offers with the table of
+  [ADR 1005](adr/1005-accounts-and-devices.md#decision): a new item, a file, the settings, the
+  members and the deletion. It then sends a request for each of the five as the same account, and
+  compares the answer of the server with the same table. The screens differ from the table in two
+  of the 18 cases, where [the role is not known](DESIGN.md#groups-and-rights). The trial fails when
+  this number changes. A person outside sees no library of the group, and the server refuses their
+  requests.
+- **A group by keyboard.** The keys create a group and reach each control of its dialog. They rename
+  it, change a rule, add a member, change a role, remove a member, hand the group over and delete
+  it. An id that is none, an unknown account and the removal of the owner each say what is wrong.
+  The questions before a removal and a deletion have the focus on "Cancel".
+- **A rule and a role that change.** A member types a title while the owner closes the library to
+  members, and changes a date without a connection before the same change. The screens
+  become read only without a reload. Both texts wait under the changes to decide, and the server
+  has neither. The member then becomes an admin and can write again.
+- **A rule that opens the library.** The owner opens a library to a member and closes it again, and the
+  list of the groups first gets no answer. The dialog never calls the member an admin.
+- **Typing while a change is under way.** The trial holds a change on its way to the server. A second
+  press sends nothing, and a description and an account id that are typed meanwhile stay.
+- **An owner no more.** The question before the deletion is open and its box is ticked when another
+  session hands the group over. The question goes, and the focus stays in the dialog.
+- **A removed member, and a deleted group.** The member has an edit from offline and a text in a
+  field when the access ends. The library goes, the page says so, the focus is on the page, and both
+  texts are kept. After the removal the browser is killed, and the next start shows the same.
+- **Without a connection.** Each change of a group says that it needs the server. None is sent when
+  the connection is back. A name that was typed stays in the open dialog and can be saved then.
+
+The trial `library.ts` compares every control of a library that may only be read, and
+[`reader.ts`](#the-pdf-reader-in-a-browser) has a group with two members.
 
 #### The first load of a large library
 
@@ -1611,6 +1648,8 @@ The flake registers these checks on x86_64-linux:
 - `checks.x86_64-linux.client-faults-variants`
 - `checks.x86_64-linux.client-frame-chromium`
 - `checks.x86_64-linux.client-frame-firefox`
+- `checks.x86_64-linux.client-groups-chromium`
+- `checks.x86_64-linux.client-groups-firefox`
 - `checks.x86_64-linux.client-library-chromium`
 - `checks.x86_64-linux.client-library-firefox`
 - `checks.x86_64-linux.client-lookup-chromium`

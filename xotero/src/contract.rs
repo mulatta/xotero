@@ -3,9 +3,11 @@ use std::fmt::Write as _;
 use serde_json::{json, Map, Value as Json};
 use ts_rs::{Config, TS};
 
-use crate::domain::{CommandId, CreateKey, Epoch, KeyLibrary, RecordId, UserId};
+use crate::domain::{
+    CommandId, CreateKey, Epoch, GroupAction, GroupChanges, KeyLibrary, RecordId, UserId,
+};
 use crate::error::Problem;
-use crate::handlers::{account, auth, files, keys, libraries, sync, translation};
+use crate::handlers::{account, auth, files, groups, keys, libraries, sync, translation};
 use crate::http::routes::{Caller, Id, Method, CLIENT_HEADER, OLDEST_CLIENT, ROUTES};
 use crate::sync::feed::{self, Page, Row};
 use crate::sync::model::{self, Creator, Field, Home, Kind, Millis, Rule};
@@ -335,6 +337,110 @@ struct NoteText {
     text: String,
 }
 
+#[derive(Clone, Copy, serde::Deserialize, serde::Serialize, TS)]
+#[serde(rename_all = "lowercase")]
+enum LibraryEditing {
+    Members,
+    Admins,
+}
+
+#[derive(Clone, Copy, serde::Deserialize, serde::Serialize, TS)]
+#[serde(rename_all = "lowercase")]
+enum FileEditing {
+    Members,
+    Admins,
+    None,
+}
+
+#[derive(Clone, Copy, serde::Deserialize, serde::Serialize, TS)]
+#[serde(rename_all = "lowercase")]
+enum MemberRole {
+    Member,
+    Admin,
+}
+
+#[derive(serde::Deserialize, serde::Serialize, TS)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Group {
+    #[serde(rename = "groupID")]
+    #[ts(type = "GroupId")]
+    group_id: String,
+    #[serde(rename = "libraryID")]
+    #[ts(type = "LibraryId")]
+    library_id: String,
+    #[serde(rename = "ownerUserID")]
+    owner_user_id: UserId,
+    #[ts(type = "number")]
+    version: i64,
+    name: String,
+    description: String,
+    url: String,
+    library_editing: LibraryEditing,
+    file_editing: FileEditing,
+}
+
+#[derive(serde::Deserialize, serde::Serialize, TS)]
+#[serde(deny_unknown_fields)]
+struct CreatedGroup {
+    #[serde(rename = "groupID")]
+    #[ts(type = "GroupId")]
+    group_id: String,
+    #[serde(rename = "libraryID")]
+    #[ts(type = "LibraryId")]
+    library_id: String,
+}
+
+#[derive(serde::Deserialize, serde::Serialize, TS)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct NewGroup {
+    name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    library_editing: Option<LibraryEditing>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    file_editing: Option<FileEditing>,
+}
+
+#[derive(serde::Deserialize, serde::Serialize, TS)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct GroupChange {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    library_editing: Option<LibraryEditing>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    file_editing: Option<FileEditing>,
+}
+
+#[derive(serde::Deserialize, serde::Serialize, TS)]
+#[serde(deny_unknown_fields)]
+struct Membership {
+    role: MemberRole,
+}
+
+#[derive(serde::Deserialize, serde::Serialize, TS)]
+#[serde(deny_unknown_fields)]
+struct NewOwner {
+    #[serde(rename = "ownerUserID")]
+    owner_user_id: UserId,
+}
+
 enum Body {
     Nothing,
     Text,
@@ -364,6 +470,7 @@ impl Body {
 struct Call {
     params: &'static [(&'static str, &'static str)],
     query: Option<String>,
+    version: bool,
     sends: Body,
     answers: Body,
 }
@@ -373,6 +480,7 @@ impl Call {
         Self {
             params,
             query: None,
+            version: false,
             sends: Body::Nothing,
             answers: Body::Nothing,
         }
@@ -381,6 +489,13 @@ impl Call {
     fn query<T: TS>(self) -> Self {
         Self {
             query: Some(named::<T>()),
+            ..self
+        }
+    }
+
+    fn version(self) -> Self {
+        Self {
+            version: true,
             ..self
         }
     }
@@ -416,6 +531,8 @@ const UPLOAD: &[(&str, &str)] = &[("library", "LibraryId"), ("upload", "UploadId
 const ATTACHMENT: &[(&str, &str)] = &[("library", "LibraryId"), ("attachment", "RecordId")];
 const SESSION: &[(&str, &str)] = &[("id", "SessionId")];
 const KEY: &[(&str, &str)] = &[("id", "ApiKeyId")];
+const GROUP: &[(&str, &str)] = &[("id", "GroupId")];
+const MEMBER: &[(&str, &str)] = &[("id", "GroupId"), ("userId", "UserId")];
 
 fn call(id: Id) -> Option<Call> {
     Some(match id {
@@ -467,6 +584,15 @@ fn call(id: Id) -> Option<Call> {
             .sends(json::<CreateKey>())
             .answers(json::<keys::NewKey>()),
         Id::RevokeKey => Call::to(KEY),
+        Id::Groups => Call::to(&[]).answers(json::<Vec<Group>>()),
+        Id::CreateGroup => Call::to(&[])
+            .sends(json::<NewGroup>())
+            .answers(json::<CreatedGroup>()),
+        Id::ChangeGroup => Call::to(GROUP).version().sends(json::<GroupChange>()),
+        Id::DeleteGroup => Call::to(GROUP).version(),
+        Id::SetMember => Call::to(MEMBER).version().sends(json::<Membership>()),
+        Id::RemoveMember => Call::to(MEMBER).version(),
+        Id::HandOver => Call::to(GROUP).version().sends(json::<NewOwner>()),
         Id::Live
         | Id::Ready
         | Id::AcceptPage
@@ -478,14 +604,7 @@ fn call(id: Id) -> Option<Call> {
         | Id::AccountScript
         | Id::AccountPage
         | Id::RevokeOwnKey
-        | Id::Groups
-        | Id::CreateGroup
         | Id::Group
-        | Id::ChangeGroup
-        | Id::DeleteGroup
-        | Id::SetMember
-        | Id::RemoveMember
-        | Id::HandOver
         | Id::AdminGroups
         | Id::AdminCreateGroup
         | Id::AdminGroup
@@ -548,6 +667,9 @@ fn routes() -> String {
         }
         if let Some(query) = call.query {
             request.push(format!("query: {query}"));
+        }
+        if call.version {
+            request.push("version: number".to_owned());
         }
         if !matches!(call.sends, Body::Nothing) {
             request.push(format!("body: {}", call.sends.type_name()));
@@ -812,6 +934,18 @@ fn generated() -> String {
             declared::<keys::NewKey>(),
         ]
         .concat(),
+        [
+            declared::<LibraryEditing>(),
+            declared::<FileEditing>(),
+            declared::<MemberRole>(),
+            declared::<Group>(),
+            declared::<CreatedGroup>(),
+            declared::<NewGroup>(),
+            declared::<GroupChange>(),
+            declared::<Membership>(),
+            declared::<NewOwner>(),
+        ]
+        .concat(),
         problem_codes(),
         [declared::<Refusal>(), declared::<Problem>()].concat(),
         routes(),
@@ -965,6 +1099,87 @@ fn the_types_describe_found_items() {
     reads::<FoundItems>(&zotero::answer(items));
 }
 
+fn sorted(mut keys: Vec<String>) -> Vec<String> {
+    keys.sort_unstable();
+    keys
+}
+
+#[test]
+fn the_group_routes_take_the_bodies_of_the_types() {
+    let owner = UserId::parse(ACCOUNT).expect("an account");
+    let rules = [
+        (LibraryEditing::Members, FileEditing::Members),
+        (LibraryEditing::Admins, FileEditing::Admins),
+        (LibraryEditing::Admins, FileEditing::None),
+    ];
+    for (library_editing, file_editing) in rules {
+        let new = NewGroup {
+            name: "A group".into(),
+            description: Some("About it".into()),
+            url: Some("https://group.example".into()),
+            library_editing: Some(library_editing),
+            file_editing: Some(file_editing),
+        };
+        let sent = json!(new).to_string();
+        assert!(groups::group_input(GroupAction::Create, false, sent.as_bytes()).is_ok());
+        let change = GroupChange {
+            name: Some("Another name".into()),
+            description: Some(String::new()),
+            url: Some(String::new()),
+            library_editing: Some(library_editing),
+            file_editing: Some(file_editing),
+        };
+        let sent = json!(change).to_string();
+        assert!(groups::group_input(GroupAction::Update, false, sent.as_bytes()).is_ok());
+    }
+    for role in [MemberRole::Member, MemberRole::Admin] {
+        let sent = json!(Membership { role });
+        assert!(serde_json::from_value::<groups::MembershipChange>(sent).is_ok());
+    }
+    let sent = json!(NewOwner {
+        owner_user_id: owner
+    });
+    assert!(serde_json::from_value::<groups::OwnershipChange>(sent).is_ok());
+}
+
+#[test]
+fn the_types_name_every_key_of_a_group_body() {
+    let mut creation = keys_of::<groups::GroupCreation>();
+    creation.retain(|key| key != "ownerUserID");
+    assert_eq!(sorted(creation), sorted(keys_of::<NewGroup>()));
+    assert_eq!(
+        sorted(keys_of::<GroupChanges>()),
+        sorted(keys_of::<GroupChange>())
+    );
+    assert_eq!(
+        keys_of::<groups::MembershipChange>(),
+        keys_of::<Membership>()
+    );
+    assert_eq!(keys_of::<groups::OwnershipChange>(), keys_of::<NewOwner>());
+}
+
+fn written(code: &str, from: &str, to: &str, quote: char) -> Vec<String> {
+    let (_, rest) = code
+        .split_once(from)
+        .expect("the place that writes the keys");
+    let (inside, _) = rest.split_once(to).expect("its end");
+    inside
+        .split(quote)
+        .skip(1)
+        .step_by(2)
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn the_types_name_every_key_that_the_store_writes_for_a_group() {
+    let store = include_str!("store/group_management.rs");
+    let record = written(store, "jsonb_build_object(", ") from groups", '\'');
+    assert_eq!(sorted(record), sorted(keys_of::<Group>()));
+    let created = written(store, "Some(json!({", "}))", '"');
+    assert_eq!(sorted(created), sorted(keys_of::<CreatedGroup>()));
+}
+
 #[test]
 fn a_call_names_the_parameters_of_its_path() {
     for route in ROUTES {
@@ -981,5 +1196,8 @@ fn a_call_names_the_parameters_of_its_path() {
         assert_eq!(matches!(call.sends, Body::Nothing), {
             route.body == 0 || route.id == Id::FinishUpload
         });
+        let changes_a_group =
+            route.path.starts_with("/v1/groups/{id}") && !matches!(route.method, Method::Get);
+        assert_eq!(call.version, changes_a_group, "{}", route.path);
     }
 }

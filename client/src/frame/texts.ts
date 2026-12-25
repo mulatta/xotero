@@ -71,10 +71,103 @@ export const texts = {
       share === null ? "Loading" : `Loading, ${Math.floor(share * 100)}%`,
     halted: "Stopped",
     readOnly: "Read only",
+    roles: { owner: "Owner", admin: "Admin", member: "Member" },
+    newGroup: "New group",
     empty: "The list of your libraries has not arrived yet.",
     decide: "Changes to decide",
     switch: "Switch account",
     signOut: "Sign out",
+  },
+
+  rights: {
+    records: "You may read this library and not change it.",
+    recordsAdmins:
+      "You may read this library and not change it. In this group only the owner and the admins change entries.",
+    files: "You may not add or change files in this library.",
+    filesAdmins:
+      "You may not add or change files in this library. In this group only the owner and the admins do.",
+    filesOff: "Nobody adds or changes files in this library. The rules of the group turn that off.",
+  },
+
+  groups: {
+    open: "Group",
+    openLabel: (name: string) => `The group ${name}`,
+    title: (name: string) => `The group ${name}`,
+    waiting: "The details of this group have not arrived yet.",
+    close: "Close",
+    role: "Your role",
+    roleUnknown:
+      "Member or admin. The server does not tell this device which, so xotero does not offer what only an admin may do.",
+    offline: "A change of a group needs the server, and this device does not reach it.",
+    signedOut: "A change of a group needs the server, and you are signed out.",
+    working: "Asking the server",
+    done: "The server took the change.",
+    settings: "Name and rules",
+    name: "Name",
+    description: "Description",
+    libraryEditing: "Who changes entries",
+    fileEditing: "Who changes files",
+    rules: {
+      members: "Every member",
+      admins: "Only the owner and the admins",
+      none: "Nobody",
+    },
+    save: "Save",
+    same: "Nothing differs from what the group has.",
+    notYours: "Only the owner and the admins of a group change its name and its rules.",
+    members: "Members",
+    noList:
+      "The server lists no members and takes no invitations. Ask the person for their account id, and add them with it. They find it under New group.",
+    yourId: "Your account id",
+    user: "Account id of the person",
+    memberRole: "Role",
+    set: "Add or change the role",
+    remove: "Remove from the group",
+    handOver: "Make the owner",
+    handOverAsk: (id: string) =>
+      `Make the account ${id} the owner? You stay in the group as an admin.`,
+    removeAsk: (id: string) =>
+      `Remove the account ${id}? The copies of this library on their devices are deleted at their next contact with the server.`,
+    confirm: "Yes",
+    cancel: "Cancel",
+    onlyOwner:
+      "Only the owner adds, removes and promotes members. To leave the group, ask the owner to remove you.",
+    ownerStays: "The owner cannot leave. Make another member the owner first, or delete the group.",
+    delete: "Delete the group",
+    deleteAbout: (name: string) =>
+      `This deletes the group ${name} with every entry, note and file of its library, for all members. It cannot be undone.`,
+    deleteCheck: "I want to delete this group and its library",
+    deleteConfirm: "Delete for good",
+    create: {
+      title: "New group",
+      about: "You become its owner. Its library starts empty.",
+      join: "To join a group of somebody else, send its owner your account id.",
+      confirm: "Create",
+    },
+    gone: (name: string) => `You no longer reach ${name}`,
+    goneText:
+      "The group was deleted, or you were removed from it. Its copy on this device is deleted. Changes that the server had not taken wait in Changes to decide.",
+    wrong: {
+      name: "A group needs a name.",
+      nameLong: "The name is too long for the server.",
+      descriptionLong: "The description is too long for the server.",
+      user: "An account id has 36 characters, like 6f2a9c14-3b58-4e07-a1d6-9c4e2f7b5a83.",
+    },
+    why: {
+      "signed out": "You are signed out. Sign in and try again.",
+      unanswered:
+        "No answer came from the server. If the change shows here in a moment, the server took it.",
+      denied: "The server refused. Your role in this group does not allow this.",
+      changed: "Somebody changed the group in the meantime. Look at it and try again.",
+      unknown: "The server knows no such account, or the group is gone.",
+      conflict:
+        "The server refused. The owner cannot be changed or removed here, a new owner has to be a member first, and a disabled account cannot join.",
+      invalid: "The server does not take these values.",
+      tooLarge:
+        "The group has too many files to delete at once. Delete some of its files for good first.",
+      failed: "The server failed. Try again later.",
+      over: "This tab no longer works with the server. Load the page again.",
+    },
   },
 
   content: {

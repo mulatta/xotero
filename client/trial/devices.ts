@@ -317,7 +317,7 @@ export class Stage {
         },
         body: JSON.stringify(body),
       });
-    const made = await ask("POST", "/v1/groups", { name: "A group", ...rules });
+    const made = await ask("POST", "/v1/groups", { name: "Group of the trial", ...rules });
     const { groupID } = (await made.json()) as { groupID: string };
     const id = await this.server.sql(`select id from users where username = '${member}'`);
     const path = `/v1/groups/${groupID}/members/${id}`;

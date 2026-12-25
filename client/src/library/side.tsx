@@ -242,11 +242,11 @@ function Collections({
       setIsOpen(row.record, false);
     } else if (event.key === "ArrowLeft" && row.parent !== null) {
       focus(row.parent);
-    } else if (event.key === "F2" && library.write) {
+    } else if (event.key === "F2" && library.rights.records) {
       void rename(row);
-    } else if (event.key === "Delete" && library.write) {
+    } else if (event.key === "Delete" && library.rights.records) {
       void remove(row);
-    } else if (isMenuKey(event) && library.write) {
+    } else if (isMenuKey(event) && library.rights.records) {
       showMenu(row, event.currentTarget);
     } else {
       moveIn(tree, event);
@@ -255,7 +255,8 @@ function Collections({
     event.preventDefault();
   };
   const canDrop = (event: DragEvent) =>
-    library.write && event.dataTransfer.types.some((type) => type === DRAGGED || type === SHELF);
+    library.rights.records &&
+    event.dataTransfer.types.some((type) => type === DRAGGED || type === SHELF);
   const drop = async (event: DragEvent, target: CollectionRow | null) => {
     setOver(null);
     if (!canDrop(event)) {
@@ -275,7 +276,7 @@ function Collections({
     <section
       aria-label={side.collections}
       onDragOver={(event) => {
-        if (library.write && event.dataTransfer.types.includes(SHELF)) {
+        if (library.rights.records && event.dataTransfer.types.includes(SHELF)) {
           event.preventDefault();
           setOver("top");
         }
@@ -286,7 +287,7 @@ function Collections({
     >
       <div className="side-head">
         <h2>{side.collections}</h2>
-        {library.write && (
+        {library.rights.records && (
           <button
             type="button"
             className="icon-button"
@@ -321,13 +322,13 @@ function Collections({
               onKeyDown={(event) => press(event, node)}
               onClick={() => onScope({ collection: record })}
               onContextMenu={(event) => {
-                if (library.write) {
+                if (library.rights.records) {
                   event.preventDefault();
                   event.currentTarget.focus();
                   showMenu(row, event.currentTarget);
                 }
               }}
-              draggable={library.write}
+              draggable={library.rights.records}
               onDragStart={(event) => {
                 event.dataTransfer.effectAllowed = "copyMove";
                 event.dataTransfer.setData(SHELF, record);
@@ -354,7 +355,7 @@ function Collections({
               />
               <span className="kind kind-collection" aria-hidden="true" />
               <bdi className="side-name">{name}</bdi>
-              {library.write && (
+              {library.rights.records && (
                 <button
                   type="button"
                   className="icon-button side-more"
@@ -491,13 +492,13 @@ function Tags({
                   onTags(isChosen ? chosen.filter((one) => one !== tag) : [...chosen, tag])
                 }
                 onKeyDown={(event) => {
-                  if (library.write && isMenuKey(event)) {
+                  if (library.rights.records && isMenuKey(event)) {
                     event.preventDefault();
                     showColours(row, event.currentTarget);
                   }
                 }}
                 onContextMenu={(event) => {
-                  if (library.write) {
+                  if (library.rights.records) {
                     event.preventDefault();
                     event.currentTarget.focus();
                     showColours(row, event.currentTarget);
@@ -508,7 +509,7 @@ function Tags({
                 <bdi className="side-name">{name}</bdi>
                 <span className="about">{items.toLocaleString("en")}</span>
               </button>
-              {library.write && (
+              {library.rights.records && (
                 <button
                   type="button"
                   className="icon-button side-more"

@@ -34,6 +34,7 @@ type Route = (typeof routes)[RouteName];
 interface Parts {
   params?: Record<string, string>;
   query?: Record<string, string | number>;
+  version?: number;
   body?: unknown;
 }
 
@@ -107,6 +108,9 @@ export async function call<R extends RouteName>(
   const headers = new Headers({ [protocolHeader]: String(protocol) });
   if (route.signed && server.token !== null) {
     headers.set("Authorization", `Bearer ${server.token}`);
+  }
+  if (parts.version !== undefined) {
+    headers.set("If-Match", `"${parts.version}"`);
   }
   const init: RequestInit = {
     method: route.method,
