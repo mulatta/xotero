@@ -38,8 +38,7 @@ fn locks(statements: &[String]) -> Vec<(&str, &str)> {
 
 #[tokio::test]
 async fn key_revocation() {
-    let services = Services::dedicated().await;
-    let (server, _) = logging_server(&services).await;
+    let (server, _) = logging_server(Services::shared().await).await;
     let api = server.api();
     let session = password_session(&server, "alice").await;
     let mut targets = Vec::new();

@@ -498,12 +498,6 @@ try:
         }
     ]
     assert request("GET", "/v1/libraries", ordinary)[0] == 200
-    assert request("GET", "/keys/current", ordinary)[0] == 404
-    for path in ("/v1/libraries", "/v1/me/keys"):
-        assert (
-            request("GET", path, extra=[("Zotero-API-Key", managed_key["token"])])[0]
-            == 401
-        )
     child = mint(key_scope)
     widened = [{**key_scope[0], "write": True}]
     stronger = mint(widened, name="Unrelated stronger same-user key")

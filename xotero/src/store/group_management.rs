@@ -5,6 +5,7 @@ use sqlx::{PgConnection, Row};
 use super::audit::{append_group, AuditOutcome};
 use super::caller::{AdminDenial, Candidate};
 use super::handle::WriterTurn;
+use super::lock_plan::{LockPlan, Mode};
 use super::{Db, Listing, Tx};
 use crate::domain::{
     AccessToken, AdminAudit, GroupAction, GroupChanges, GroupId, GroupTarget, LibraryId, UserId,
@@ -108,11 +109,13 @@ pub async fn group_guard(
     .bind(target.admin)
     .bind(session.user())
     .bind(MAX_GROUPS as i64 + 1)
-    .map(|row: PgRow| Binding {
-        id: row.get("id"),
-        library: row.get("library_id"),
-        owner: row.get("owner_user_id"),
-        membership: false,
+    .try_map(|row: PgRow| {
+        Ok(Binding {
+            id: row.try_get("id")?,
+            library: row.try_get("library_id")?,
+            owner: row.try_get("owner_user_id")?,
+            membership: false,
+        })
     })
     .fetch_all(&mut *tx)
     .await?;
@@ -124,32 +127,19 @@ pub async fn group_guard(
     libraries.sort_unstable();
     libraries.dedup();
     let mut complete = true;
+    let mut plan = LockPlan::new();
+    let changes = target.action.mutation();
     for library in libraries {
-        let query = if target.action.mutation() && groups.iter().any(|g| g.library == library) {
-            "select id from library where id=$1 for update"
-        } else {
-            "select id from library where id=$1 for share"
-        };
-        complete &= sqlx::query(query)
-            .bind(library)
-            .fetch_optional(&mut *tx)
-            .await?
-            .is_some();
+        let changed = changes && groups.iter().any(|g| g.library == library);
+        complete &= plan
+            .library(&mut tx, library, Mode::update_if(changed))
+            .await?;
     }
     for group in &groups {
-        let query = if target.action.mutation() {
-            "select library_id,owner_user_id from groups where id=$1 for update"
-        } else {
-            "select library_id,owner_user_id from groups where id=$1 for share"
-        };
-        let locked = sqlx::query(query)
-            .bind(group.id)
-            .fetch_optional(&mut *tx)
+        let locked = plan
+            .group(&mut tx, group.id, Mode::update_if(changes))
             .await?;
-        complete &= locked.is_some_and(|row| {
-            row.get::<LibraryId, _>("library_id") == group.library
-                && row.get::<UserId, _>("owner_user_id") == group.owner
-        });
+        complete &= locked == Some((group.library, group.owner));
     }
     let mut users = vec![session.user()];
     users.extend(groups.iter().map(|g| g.owner));
@@ -159,31 +149,14 @@ pub async fn group_guard(
     users.dedup();
     // Missing requested owners are handled as404 after authenticating. Missing
     // actor/group owners cannot contribute positive evidence.
-    let locked_users: Vec<UserId> =
-        sqlx::query_scalar("select id from users where id=any($1) order by id for share")
-            .bind(&users)
-            .fetch_all(&mut *tx)
-            .await?;
+    let locked_users = plan.users(&mut tx, &users).await?;
     complete &= locked_users.contains(&session.user())
         && groups.iter().all(|g| locked_users.contains(&g.owner));
-    let role_locked = if target.admin {
-        sqlx::query("select user_id from instance_admins where user_id=$1 for share")
-            .bind(session.user())
-            .fetch_optional(&mut *tx)
-            .await?
-            .is_some()
-    } else {
-        false
-    };
-    let mapping = sqlx::query(
-        "select user_id from personal_libraries where user_id=$1 and library_id=$2 for share",
-    )
-    .bind(session.user())
-    .bind(session.library())
-    .fetch_optional(&mut *tx)
-    .await?
-    .is_some();
-    let identity = session.lock_identity(&mut tx).await?;
+    let role_locked = target.admin && plan.administrator(&mut tx, session.user()).await?;
+    let mapping = plan
+        .ownership(&mut tx, session.user(), session.library())
+        .await?;
+    let identity = plan.session(&mut tx, &session).await?;
     let mut guard = GroupGuard {
         tx,
         audit: audit.clone(),
@@ -192,34 +165,23 @@ pub async fn group_guard(
         groups,
         role_locked,
     };
+    let members_change = matches!(
+        target.action,
+        GroupAction::Delete
+            | GroupAction::SetMember
+            | GroupAction::RemoveMember
+            | GroupAction::TransferOwner
+    );
     for group in &mut guard.groups {
-        let query = if matches!(
-            target.action,
-            GroupAction::Delete
-                | GroupAction::SetMember
-                | GroupAction::RemoveMember
-                | GroupAction::TransferOwner
-        ) {
-            "select user_id from group_memberships where group_id=$1 order by user_id for update"
-        } else {
-            "select user_id from group_memberships where group_id=$1 order by user_id for share"
-        };
-        let members: Vec<UserId> = sqlx::query_scalar(query)
-            .bind(group.id)
-            .fetch_all(&mut *guard.tx)
+        let members = plan
+            .members(&mut guard.tx, group.id, Mode::update_if(members_change))
             .await?;
         group.membership = members.contains(&guard.session.user());
         complete &= members.contains(&group.owner);
     }
     if matches!(target.action, GroupAction::Delete) {
         for group in &guard.groups {
-            sqlx::query(
-                "select api_key_id from api_key_libraries where library_id=$1 \
-                 order by api_key_id for update",
-            )
-            .bind(group.library)
-            .execute(&mut *guard.tx)
-            .await?;
+            plan.grants(&mut guard.tx, group.library).await?;
         }
     }
     let session_result = guard
@@ -315,14 +277,14 @@ impl GroupGuard {
             let Some(current) = current else {
                 return Ok(Err(GroupDenial::Missing));
             };
-            if current.get::<LibraryId, _>("library_id") != group.library
-                || current.get::<UserId, _>("owner_user_id") != group.owner
-                || !current.get::<bool, _>("enabled")
+            if current.try_get::<LibraryId, _>("library_id")? != group.library
+                || current.try_get::<UserId, _>("owner_user_id")? != group.owner
+                || !current.try_get::<bool, _>("enabled")?
             {
                 return Ok(Err(GroupDenial::Conflict));
             }
             if !self.target.admin {
-                let role: Option<String> = current.get("role");
+                let role: Option<String> = current.try_get("role")?;
                 let allowed = group.membership
                     && match self.target.needs {
                         Needs::Nothing => {
@@ -334,12 +296,10 @@ impl GroupGuard {
                     return Ok(Err(GroupDenial::Unauthorized));
                 }
             }
-            if self
-                .target
-                .expected
-                .is_some_and(|expected| expected != current.get::<i64, _>("version"))
-            {
-                return Ok(Err(GroupDenial::Stale));
+            if let Some(expected) = self.target.expected {
+                if expected != current.try_get::<i64, _>("version")? {
+                    return Ok(Err(GroupDenial::Stale));
+                }
             }
             if self
                 .target
@@ -385,7 +345,10 @@ impl GroupGuard {
              order by created_at,id",
         )
         .bind(ids)
-        .map(|row: PgRow| each(row.get(0)))
+        .try_map(|row: PgRow| {
+            each(row.try_get(0)?);
+            Ok(())
+        })
         .fetch_all(&mut *self.tx)
         .await?;
         Ok(())

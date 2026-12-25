@@ -6,6 +6,7 @@ use reqwest::{Method, StatusCode};
 use sha2::{Digest as _, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpSocket, TcpStream};
+use tokio::sync::Mutex;
 
 use super::api::Request;
 use super::ids::ApiToken;
@@ -47,7 +48,10 @@ pub struct Case {
     pub translated: fn() -> String,
     pub make: fn(&Rig) -> Request,
     pub status: StatusCode,
+    pub fills_lock_table: bool,
 }
+
+pub static LOCK_TABLE: Mutex<()> = Mutex::const_new(());
 
 pub fn nothing() -> String {
     "[]".to_owned()
@@ -647,6 +651,7 @@ fn case(name: &'static str, make: fn(&Rig) -> Request) -> Case {
         translated: nothing,
         make,
         status: StatusCode::OK,
+        fills_lock_table: false,
     }
 }
 
@@ -754,6 +759,7 @@ pub fn worst(work: Work) -> Vec<Case> {
             },
             Case {
                 status: StatusCode::NO_CONTENT,
+                fills_lock_table: true,
                 ..case("a group with as many files as a deletion takes", |rig| {
                     files(rig, MAX_FILES_DELETED);
                     delete_group(rig, "/v1/groups")
@@ -761,6 +767,7 @@ pub fn worst(work: Work) -> Vec<Case> {
             },
             Case {
                 status: StatusCode::NO_CONTENT,
+                fills_lock_table: true,
                 ..case("the same group, for an administrator", |rig| {
                     files(rig, MAX_FILES_DELETED);
                     delete_group(rig, "/v1/admin/groups")

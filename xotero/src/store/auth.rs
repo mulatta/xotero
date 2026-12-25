@@ -400,11 +400,11 @@ pub async fn exchange_code(
     let Some(row) = row else {
         return Ok(None);
     };
-    if !row.get::<bool, _>("presentable") {
+    if !row.try_get::<bool, _>("presentable")? {
         return Ok(None);
     }
-    let user: UserId = row.get("user_id");
-    if let Some(session) = row.get::<Option<SessionId>, _>("session_id") {
+    let user: UserId = row.try_get("user_id")?;
+    if let Some(session) = row.try_get::<Option<SessionId>, _>("session_id")? {
         sqlx::query(
             "update sessions set revoked_at = clock_timestamp() \
              where id = $1 and revoked_at is null",
@@ -422,11 +422,11 @@ pub async fn exchange_code(
         tx.commit().await?;
         return Ok(None);
     }
-    if !row.get::<bool, _>("enabled") {
+    if !row.try_get::<bool, _>("enabled")? {
         return Ok(None);
     }
     let (session, lifetimes) =
-        open_session(&mut tx, user, row.get("remember"), device, pair).await?;
+        open_session(&mut tx, user, row.try_get("remember")?, device, pair).await?;
     sqlx::query("update authorization_codes set session_id = $2 where code_hash = $1")
         .bind(code.as_slice())
         .bind(session)
@@ -461,7 +461,7 @@ pub async fn refresh_session(
     .bind(session)
     .fetch_one(&mut *tx)
     .await?;
-    if row.get::<bool, _>("delete_copy") {
+    if row.try_get::<bool, _>("delete_copy")? {
         sqlx::query(
             "update sessions set delete_copy_delivered_at = \
              coalesce(delete_copy_delivered_at, clock_timestamp()) where id = $1",
@@ -472,7 +472,7 @@ pub async fn refresh_session(
         tx.commit().await?;
         return Ok(Renewal::DeleteCopy);
     }
-    if !row.get::<bool, _>("live") {
+    if !row.try_get::<bool, _>("live")? {
         return Ok(Renewal::Refused);
     }
     let (spent, racing): (bool, bool) = sqlx::query_as(
@@ -492,7 +492,7 @@ pub async fn refresh_session(
             .bind(session)
             .execute(&mut *tx)
             .await?;
-        let user: UserId = row.get("user_id");
+        let user: UserId = row.try_get("user_id")?;
         append_session(
             &mut tx,
             SessionAction::Reuse,
@@ -503,7 +503,7 @@ pub async fn refresh_session(
         tx.commit().await?;
         return Ok(Renewal::Refused);
     }
-    let granted = Lifetimes::of(row.get("remember"));
+    let granted = Lifetimes::of(row.try_get("remember")?);
     sqlx::query("update refresh_tokens set spent_at = clock_timestamp() where token_hash = $1")
         .bind(presented.as_slice())
         .execute(&mut *tx)
@@ -648,23 +648,25 @@ pub async fn listed_sessions(db: Db<'_>, token: &AccessToken) -> sqlx::Result<Op
     .bind(principal.user_id)
     .bind(ACCESS_SECONDS)
     .try_map(|row: PgRow| {
-        let id: SessionId = row.get("id");
+        let id: SessionId = row.try_get("id")?;
         sessions.add(&ListedSession {
             id,
-            device: row.get("device"),
-            created_at: row.get("created_at"),
-            last_used_at: row.get("last_used_at"),
-            expires_at: row.get("expires_at"),
-            remember: row.get("remember"),
-            method: row.get("method"),
+            device: row.try_get("device")?,
+            created_at: row.try_get("created_at")?,
+            last_used_at: row.try_get("last_used_at")?,
+            expires_at: row.try_get("expires_at")?,
+            remember: row.try_get("remember")?,
+            method: row.try_get("method")?,
             current: id == caller,
-            copy_order: row.get::<Option<bool>, _>("delivered").map(|delivered| {
-                if delivered {
-                    CopyOrder::Delivered
-                } else {
-                    CopyOrder::Pending
-                }
-            }),
+            copy_order: row
+                .try_get::<Option<bool>, _>("delivered")?
+                .map(|delivered| {
+                    if delivered {
+                        CopyOrder::Delivered
+                    } else {
+                        CopyOrder::Pending
+                    }
+                }),
         });
         Ok(())
     })

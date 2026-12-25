@@ -544,12 +544,12 @@ fn xotero(services: &Services, tenant: &Tenant, config: &ServerConfig, port: u16
         .env("NO_COLOR", "1")
         .envs(config.env(services, tenant, port));
     if config.one_cpu {
-        pin_to_one_cpu(&mut command);
+        pin_to_one_cpu(&mut command, tenant.number);
     }
     command
 }
 
-fn pin_to_one_cpu(command: &mut Command) {
+fn pin_to_one_cpu(command: &mut Command, turn: usize) {
     let cpu = unsafe {
         let mut allowed: libc::cpu_set_t = std::mem::zeroed();
         let size = std::mem::size_of_val(&allowed);
@@ -558,9 +558,10 @@ fn pin_to_one_cpu(command: &mut Command) {
             0,
             "read CPU affinity"
         );
-        (0..libc::CPU_SETSIZE as usize)
-            .find(|cpu| libc::CPU_ISSET(*cpu, &allowed))
-            .expect("an allowed CPU")
+        let allowed: Vec<usize> = (0..libc::CPU_SETSIZE as usize)
+            .filter(|cpu| libc::CPU_ISSET(*cpu, &allowed))
+            .collect();
+        allowed[turn % allowed.len()]
     };
     unsafe {
         command.pre_exec(move || {
