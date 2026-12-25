@@ -2,7 +2,8 @@
 // The instances of spec/sync.qnt that keep every rule. The check searches every state of
 // the modules before syncTwoEdits with TLC, and samples the others. An instance with a
 // restore or with answers that overtake is small enough to search, except syncRestorePages
-// and syncEverything, which turns every use on.
+// and syncEverything, which turns every use on. syncPagesAfterRestore is syncRestorePages
+// from the state right after the restore, and is searched.
 module syncPages {
   import rules.* from "./sync"
   import sync(
@@ -186,6 +187,110 @@ module syncRestoreTwoEdits {
     USES = { ...PLAIN, alone: true, restores: 1 },
     RULES = ALL,
   ).* from "./sync"
+}
+
+module syncPagesAfterRestore {
+  import rules.* from "./sync"
+
+  // A restore has kept a write of client a, which a knows of. The check cuts a module
+  // after its import for TLC, so the state that the search begins at stands before it.
+  pure val KEPT = { version: 11, text: "", at: 1 }
+  pure val RESTORED = {
+    server: {
+      epoch: 1,
+      head: 1,
+      time: 0,
+      cells: FIRST.set("f", KEPT),
+      outcomes: Set({ id: 11, cell: "f", result: "applied", at: 1, version: 11, time: 0 }),
+      decided: Set(11),
+      applied: Set(11),
+    },
+    copies: CLIENTS.mapBy(who => {
+      epoch: 0,
+      cursor: if (who == "a") 1 else 0,
+      shadow: if (who == "a") FIRST.set("f", KEPT) else FIRST,
+      frozen: FIRST,
+      rebuildTo: 0,
+      written: Set(),
+      highest: CELLS.mapBy(f => if (who == "a" and f == "f") { id: 11, at: 1 } else UNMARKED),
+    }),
+    logs: CLIENTS.mapBy(who =>
+      if (who == "a") [{ ...draft("a", [], "set", "f", "", NOTHING, Set({ cell: "f", version: 0 }), "", 0), state: "applied", epoch: 0, version: 11 }]
+      else []
+    ),
+    screens: CLIENTS.mapBy(who => {
+      val first = CELLS.map(f => { cell: f, known: FIRST.get(f) })
+      if (who == "a") first.union(Set({ cell: "f", known: { ...KEPT, at: 0 } }, { cell: "f", known: KEPT })) else first
+    }),
+    ghost: { restores: 1, backs: 0, twice: false, lied: false, shut: false, lost: false, order: false, deaf: false, decisions: Set({ id: 11, epoch: 0, applied: true }) },
+  }
+
+  action restored = all {
+    server' = RESTORED.server,
+    clock' = 0,
+    copies' = RESTORED.copies,
+    logs' = RESTORED.logs,
+    screens' = RESTORED.screens,
+    requests' = Set(),
+    replies' = Set(),
+    pages' = Set(),
+    texts' = Set(),
+    backup' = Set(),
+    ghost' = RESTORED.ghost,
+  }
+
+  import sync(
+    EDITS = Map("a" -> 1, "b" -> 2),
+    FIELDS = Set("f", "g"),
+    USES = { ...PLAIN, repeat: false, restores: 1 },
+    RULES = ALL,
+  ).* from "./sync"
+
+  // The model reaches the state that the search begins at.
+  run reachesRestoredTest =
+    init
+      .then(edit("a", "f", NOTHING, "", 0))
+      .then(send("a"))
+      .then(receiveAny("a", false, true))
+      .then(hearAny("a", false))
+      .then(readFeed("a"))
+      .then(takeAnyPage("a", false))
+      .then(save)
+      .then(restore(false))
+      .expect(and {
+        server == RESTORED.server,
+        clock == 0,
+        copies == RESTORED.copies,
+        logs == RESTORED.logs,
+        screens == RESTORED.screens,
+        requests == Set(),
+        replies == Set(),
+        pages == Set(),
+        texts == Set(),
+        backup == Set(),
+        ghost == RESTORED.ghost,
+      })
+
+  // Client b writes two cells while the second copy of client a loads. The first page
+  // ends before the head, which has moved on, and client a goes on showing its first copy.
+  run headMovesOnTest =
+    restored
+      .then(reset("a"))
+      .then(reset("b"))
+      .then(edit("b", "g", NOTHING, "", 0))
+      .expect(editWhileRebuilding)
+      .then(readFeed("b"))
+      .then(takeAnyPage("b", false))
+      .then(edit("b", "f", KEPT, "", 0))
+      .then(send("b"))
+      .then(receiveAny("b", false, true))
+      .then(readFeed("a"))
+      .expect(partialPage and headMovesOn)
+      .then(takeAnyPage("a", false))
+      .expect(rebuilding(copies.get("a")) and view(copies.get("a"), logs.get("a"), "f") == KEPT and ownWritesStay)
+      .then(readFeed("a"))
+      .then(takeAnyPage("a", false))
+      .expect(not(rebuilding(copies.get("a"))) and view(copies.get("a"), logs.get("a"), "f").version == 22 and ownWritesStay)
 }
 
 module syncTwoRestores {

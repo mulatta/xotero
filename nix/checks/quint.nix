@@ -99,9 +99,9 @@ let
             || { grep -F 'was witnessed' "$out/sync$size-run.log"; exit 1; }
         done <<EOF
         ${sampled}EOF
-        while read -r size temporal; do
+        while read -r size options; do
           alone sync_instances "sync$size"
-          quint verify "sync$size.qnt" --main "sync$size" --invariants $invariants ''${temporal:+--temporal=$temporal} \
+          quint verify "sync$size.qnt" --main "sync$size" --invariants $invariants $options \
             --backend=tlc --tlc-config="$TMPDIR/tlc.json" > "$out/sync$size-tlc.log" 2>&1 \
             || { cat "$out/sync$size-tlc.log"; exit 1; }
         done <<EOF
@@ -132,19 +132,20 @@ let
       '';
       searched = ''
         Pages
-        Converges converges
+        Converges --temporal=converges
         Records
         Creation
         Equal
         EqualEdit
         Aside
-        AsideConverges converges
+        AsideConverges --temporal=converges
         Overtake
       '';
     };
     restores = {
       tested = [
         "Restore"
+        "PagesAfterRestore"
         "TwoRestores"
         "Expired"
         "LateAnswer"
@@ -158,8 +159,9 @@ let
         Everything 10000 purgeApplied equalApplied editReplaced putAsideYetApplied replyOvertook pageOvertook expiredKnown childInside
       '';
       searched = ''
-        Restore converges
+        Restore --temporal=converges
         RestoreTwoEdits
+        PagesAfterRestore --init=restored
         TwoRestores
         Tickets
         TicketsRestore
