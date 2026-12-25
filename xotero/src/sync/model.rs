@@ -70,12 +70,13 @@ impl Kind {
         }
     }
 
-    pub fn parent(self) -> Option<Kind> {
+    pub fn parents(self) -> &'static [Kind] {
         match self {
-            Self::Item => None,
-            Self::Note | Self::Attachment => Some(Self::Item),
-            Self::Annotation => Some(Self::Attachment),
-            Self::Collection => Some(Self::Collection),
+            Self::Item => &[],
+            Self::Note => &[Self::Item],
+            Self::Attachment => &[Self::Item, Self::Note],
+            Self::Annotation => &[Self::Attachment],
+            Self::Collection => &[Self::Collection],
         }
     }
 }

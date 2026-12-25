@@ -97,6 +97,11 @@ function find(look: Look, id: CommandId): EditRow | undefined {
   );
 }
 
+export const continued = `(d.state = 'refused' and d.cell is 'text' and exists(
+  select 1 from record note cross join write later on later.record = note.id and later.cell = 'text'
+    cross join edit upon on upon.seq = later.edit
+  where note.id = d.record and note.kind = 'note' and upon.base = d.id and upon.state = 'refused'))`;
+
 function open(row: EditRow | undefined): row is EditRow {
   return row?.state === "waiting" || row?.state === "aside" || row?.state === "expired";
 }
@@ -184,12 +189,9 @@ function lastWaiting(tx: Tx, record: LocalRecord, cell: CellName | null): Last |
   );
 }
 
-function conflicts(
-  tx: Tx,
-  record: LocalRecord,
-  saw: readonly CommandId[],
-  last: Last | undefined,
-): boolean {
+function conflicts(tx: Tx, record: LocalRecord, drafted: Drafted, last: Last | undefined): boolean {
+  const saw = sawBy(drafted);
+  const ends = ["replaced", "aside", ...(drafted.type === "note.set_text" ? ["refused"] : [])];
   const purge = tx.one(
     "select 1 from write w join edit e on e.seq = w.edit where w.record = ? and w.cell = 'purged' and w.value = 'true' and e.state = 'waiting'",
     record,
@@ -197,7 +199,7 @@ function conflicts(
   return (
     purge !== undefined ||
     (last !== undefined && uuid(last.id) !== saw[0]) ||
-    saw.some((version) => ["replaced", "aside"].includes(find(tx, version)?.state ?? ""))
+    saw.some((version) => ends.includes(find(tx, version)?.state ?? ""))
   );
 }
 
@@ -242,7 +244,7 @@ function store(tx: Tx, library: LocalLibrary, drafted: Drafted): Cause | null {
   const { record, kind } = recordOf(asked, home);
   const at = localRecord(tx, library, record, kind);
   const last = lastWaiting(tx, at, cell);
-  const refused = conflicts(tx, at, sawBy(drafted), last);
+  const refused = conflicts(tx, at, drafted, last);
   const replaced = !refused && last?.free ? last : undefined;
   if (replaced !== undefined) {
     dropText(tx, replaced.seq, "replaced", id);

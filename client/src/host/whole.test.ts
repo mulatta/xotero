@@ -20,7 +20,19 @@ import type { CommandId, LibraryId, RecordId } from "../api/generated.ts";
 import type { Base, Draft, Many } from "../core/command.ts";
 import type { Answer, Question } from "../core/read.ts";
 import { DAY } from "../core/time.ts";
-import { familyOf, inTrash, purge, trash } from "../library/edits.ts";
+import {
+  addFiles,
+  addImage,
+  createNote,
+  familyOf,
+  inTrash,
+  purge,
+  saveText,
+  trash,
+} from "../library/edits.ts";
+import { docOf, treeOf } from "../note/doc.ts";
+import { Saving, type Store } from "../note/saving.ts";
+import { clean, htmlOf, plainOf } from "../note/tree.ts";
 import type { Message } from "./owner.ts";
 
 vi.mock("./disk.ts", async () => (await import("../../test/tabs.ts")).disk.module);
@@ -115,6 +127,134 @@ test("a text that the user dismisses is gone", async () => {
   expect(states()).toEqual(["applied", "dismissed"]);
 }, 60_000);
 
+describe("a refused text of a note that the user goes on writing", () => {
+  const docWith = (text: string) => docOf(clean(`<p>${text}</p>`).nodes).doc;
+  const plainText = (html: string) => plainOf(clean(html).nodes);
+
+  function editorOf({ client }: Tab, note: RecordId, text: string, base: Base) {
+    const saving = new Saving({ base, kept: [] }, docWith(text));
+    const live = client.watch({ ask: "record", library: groupId, record: note });
+    const see = () => {
+      const now = live.get();
+      if (now?.kind === "note" && now.cells.text.text === "here") {
+        saving.see(now.cells.text);
+      }
+    };
+    live.subscribe(see);
+    const at = { client, library: groupId };
+    const store: Store = (doc, on, settles) => saveText(at, note, htmlOf(treeOf(doc)), on, settles);
+    return {
+      saving,
+      types: async (words: string) => {
+        saving.change(docWith(words));
+        await saving.save(store);
+      },
+    };
+  }
+
+  function writeNoteAsBob(note: RecordId, text: string): void {
+    const base = online.server.held(groupId, note, "text")?.version ?? null;
+    const command = { id: idAt<CommandId>(Date.now()), type: "note.set_text", note, text, base };
+    online.server.answer(bob, "commands", {
+      params: { library: groupId },
+      body: { epoch: online.server.epoch, commands: [command] },
+    } as never);
+  }
+
+  async function refusedNote() {
+    const one = await tab();
+    const { item } = await titled(one, "A paper");
+    const note = one.client.newRecord(groupId);
+    const answer = await one.client.edit(groupId, [
+      { type: "note.create", note, parent: item, values: { text: "<p>Shared</p>" } },
+    ]);
+    await until(() => states().every((state) => state === "applied"), 30_000);
+    const base = Object(answer).fates[0].base as Base;
+    const editor = editorOf(one, note, "Shared", base);
+    const kept = watching(one, { ask: "kept" });
+    const state = watching(one, { ask: "state" });
+    const texts = () =>
+      kept()?.edits.map(({ command, before }) => [
+        plainText(Object(command).text),
+        ...before.map(({ text }) => plainText(text)),
+      ]);
+    online.isDown = () => true;
+    await editor.types("Shared FIRSTTEXT");
+    expect(editor.saving.get()).toMatchObject({ isOpen: false, why: null });
+    expect(states().at(-1)).toBe("waiting");
+    writeNoteAsBob(note, "<p>From Bob</p>");
+    online.isDown = () => false;
+    const { get } = editor.saving;
+    await until(() => kept()?.edits.length === 1 && get().isKept && get().isNewer, 90_000);
+    return { one, note, base, editor, kept, state, texts };
+  }
+
+  test("is lost by no later save, also when the user wrote over all of it", async () => {
+    const { editor, kept } = await refusedNote();
+    await editor.types("something else");
+    await pass(5_000);
+    await editor.types("something else again");
+    await pass(5_000);
+    expect(JSON.stringify(kept()?.edits)).toContain("FIRSTTEXT");
+    expect(JSON.stringify(kept()?.edits)).toContain("something else again");
+  }, 60_000);
+
+  test("stays one change with the latest text, also without a connection", async () => {
+    const { editor, state, texts } = await refusedNote();
+    online.isDown = () => true;
+    for (const words of ["Shared FIRSTTEXT a", "Shared FIRSTTEXT ab", "Shared FIRSTTEXT abc"]) {
+      await editor.types(words);
+      await until(() => texts()?.[0]?.[0] === words);
+      expect(texts()).toEqual([[words, "Shared FIRSTTEXT"]]);
+      expect(state()).toMatchObject({ undecided: 1, waiting: 0 });
+    }
+    expect(states().filter((state) => state === "refused")).toHaveLength(2);
+    online.isDown = () => false;
+    await pass(10_000);
+    expect(texts()).toEqual([["Shared FIRSTTEXT abc", "Shared FIRSTTEXT"]]);
+  }, 60_000);
+
+  test("goes with one decision, and the user's version is the latest", async () => {
+    const { one, note, editor, kept, texts } = await refusedNote();
+    await editor.types("Shared FIRSTTEXT and more");
+    await until(() => texts()?.[0]?.length === 2);
+    const [edit] = kept()?.edits ?? [];
+    const { server } = Object(edit) as { server: { base: Base } };
+    const ids = [edit, ...(edit?.before ?? [])].map((each) => Object(each).id as CommandId);
+    const text = "<p>Shared FIRSTTEXT and more</p>";
+    await one.client.edit(groupId, [{ type: "note.set_text", note, text, base: server.base }], ids);
+    await until(() => kept()?.edits.length === 0 && states().at(-1) === "applied", 30_000);
+    expect(online.server.held(groupId, note, "text")?.value).toBe(JSON.stringify(text));
+    expect(states().filter((state) => state === "refused")).toEqual([]);
+  }, 60_000);
+
+  test("does not take the place of a refused text of another editor", async () => {
+    const { one, note, base, editor, texts } = await refusedNote();
+    const two = await tab({ who: { account } });
+    const other = editorOf(two, note, "Shared", base);
+    await other.types("Shared in another tab");
+    await until(() => texts()?.length === 2, 90_000);
+    await editor.types("Shared FIRSTTEXT on");
+    await other.types("Shared in another tab too");
+    await until(() => JSON.stringify(texts()).includes("tab too"), 90_000);
+    const again = editorOf(one, note, "From Bob", {
+      version: online.server.held(groupId, note, "text")?.version ?? null,
+    } as Base);
+    writeNoteAsBob(note, "<p>From Bob again</p>");
+    await again.types("From Bob after a reload");
+    await until(() => texts()?.length === 3, 90_000);
+    await editor.types("Shared FIRSTTEXT on and on");
+    await until(() => JSON.stringify(texts()).includes("on and on"), 90_000);
+    expect(texts()?.toSorted()).toEqual(
+      [
+        ["From Bob after a reload"],
+        ["Shared FIRSTTEXT on and on", "Shared FIRSTTEXT"],
+        ["Shared in another tab too", "Shared in another tab"],
+      ].toSorted(),
+    );
+  }, 60_000);
+});
+
 test("the screens delete an item for good with what is below it, or leave all of it", async () => {
   const one = await tab();
   const { item } = await titled(one, "A paper");
@@ -178,6 +318,44 @@ test("the screens delete an item for good with what is below it, or leave all of
   });
   await until(() => states().at(-1) === "applied", 30_000);
   expect(kept()?.edits).toEqual([]);
+}, 60_000);
+
+test("a note takes its images along when it is deleted for good, and its item keeps its files", async () => {
+  const one = await tab();
+  const { item } = await titled(one, "A paper");
+  const at = { client: one.client, library: groupId };
+  const { note } = await createNote(at, item);
+  const { last: paper } = await addFiles(at, item, [new File(["%PDF"], "paper.pdf")]);
+  const image = one.client.newRecord(groupId);
+  expect(await addImage(at, note, image, new File(["bytes"], "a.png"))).toBeNull();
+  const held = (record: RecordId | null, cell: string) =>
+    online.server.held(groupId, record as RecordId, cell);
+  await until(() => held(image, "file") !== undefined && held(paper, "file") !== undefined, 90_000);
+  expect(held(image, "parent")?.value).toBe(JSON.stringify(note));
+  const shown = watching(one, { ask: "record", library: groupId, record: item });
+  await until(() => shown()?.children.length === 2, 90_000);
+  expect(
+    shown()
+      ?.children.map(({ record }) => record)
+      .toSorted(),
+  ).toEqual([note, paper].toSorted());
+  const ofNote = watching(one, { ask: "record", library: groupId, record: note });
+  await until(() => ofNote()?.children.length === 1);
+
+  expect(await trash(at, [note], true)).toEqual({ count: 1, why: null });
+  const family = watching(one, { ask: "family", library: groupId, records: [note] });
+  const version = () => held(image, "file")?.version ?? "none";
+  await until(() => JSON.stringify(family()).includes(version()), 90_000);
+  await until(() => held(note, "trashed")?.value === "true", 90_000);
+  expect(await purge(at, [note], family() ?? [])).toEqual({ count: 1, why: null });
+  await until(() => held(note, "purged")?.value === "true", 90_000);
+  expect(held(image, "purged")).toMatchObject({
+    value: "true",
+    version: held(note, "purged")?.version,
+  });
+  expect(held(image, "file")).toBeUndefined();
+  expect(held(paper, "file")).toBeDefined();
+  await until(() => shown()?.children.length === 1, 90_000);
 }, 60_000);
 
 test("two accounts on one device", async () => {

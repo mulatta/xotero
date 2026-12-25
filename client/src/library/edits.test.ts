@@ -1,12 +1,13 @@
 import { describe, expect, test, vi } from "vitest";
 import { homeId, recordId } from "../../test/rows.ts";
 import { live } from "../../test/situations.ts";
-import type { Kind, RecordId } from "../api/generated.ts";
+import type { CommandId, Kind, RecordId } from "../api/generated.ts";
 import type { Base, Draft, Seen } from "../core/command.ts";
 import type { Cell, CellOfRecord, CollectionRow, FamilyRow, Question } from "../core/read.ts";
 import type { Attached, Client, Saved } from "../host/tab.ts";
 import {
   addFiles,
+  addImage,
   belowOf,
   belowRestored,
   cleanedCreators,
@@ -14,8 +15,10 @@ import {
   countOf,
   createItem,
   createLink,
+  goesInParts,
   inTrash,
   purge,
+  saveText,
   store,
   trash,
   whyOf,
@@ -228,6 +231,10 @@ describe("a change of many records", () => {
 
     const { at, batches } = opened();
     const mark = row(9, 10);
+    expect(goesInParts(one, [...notes, row(1)])).toBe(false);
+    expect(goesInParts(one, [mark, ...notes, row(1)])).toBe(true);
+    expect(goesInParts([1, 2].map(recordId), [...notes, row(1), mark, row(2)])).toBe(true);
+    expect(goesInParts([1, 2].map(recordId), [...notes, row(1), row(2)])).toBe(false);
     expect(await purge(at, one, [mark, ...notes, row(1)])).toEqual({ count: 1, why: null });
     expect(batches.map(({ length }) => length)).toEqual([...Array(16).fill(200), 135]);
     expect(batches.flat()).toEqual(
@@ -326,6 +333,81 @@ test("files are added one by one, and one that cannot be read leaves no entry", 
     { type: "attachment.create", parent: recordId(1), values: { title: "a.pdf" } },
     { type: "attachment.create", parent: recordId(1), values: { title: "b.pdf" } },
   ]);
+});
+
+describe("an image of a note", () => {
+  const image = file("a.png");
+  const asked: unknown[] = [];
+  const client = {
+    file: async (given: unknown) => {
+      asked.push(given);
+      return { file: image };
+    },
+  } as unknown as Partial<Client>;
+
+  test("is an attachment below the note, and its bytes stay on the device", async () => {
+    const { at, batches, attached } = opened([], client);
+    expect(await addImage(at, recordId(5), recordId(7), image)).toBeNull();
+    expect(batches).toEqual([
+      [
+        {
+          type: "attachment.create",
+          attachment: recordId(7),
+          parent: recordId(5),
+          values: { title: "a.png" },
+        },
+      ],
+    ]);
+    expect(attached).toEqual(["007 a.png"]);
+    expect(asked).toEqual([{ library: homeId, attachment: recordId(7) }]);
+  });
+
+  test("that is not stored says why, and no file is opened", async () => {
+    asked.length = 0;
+    const edit = async (): Promise<Saved> => ({ saved: false, why: "disk full" });
+    const { at, attached } = opened([], { ...client, edit });
+    expect(await addImage(at, recordId(5), recordId(7), image)).toMatch(/disk is full/);
+    expect([attached, asked]).toEqual([[], []]);
+  });
+});
+
+describe("the text of a note", () => {
+  const save = (answer: Saved | Error) => {
+    const edit = vi.fn(async () => {
+      if (answer instanceof Error) {
+        throw answer;
+      }
+      return answer;
+    });
+    const { at } = opened([], { edit });
+    const base = { version: "b" } as unknown as Base;
+    const settles = ["e1"] as unknown as CommandId[];
+    return { edit, base, settles, stored: saveText(at, recordId(5), "<p>x</p>", base, settles) };
+  };
+  const fate = (fate: object) => ({ saved: true, fates: [fate] }) as unknown as Saved;
+
+  test("is stored with the refused save that it takes the place of", async () => {
+    const { edit, base, settles, stored } = save(fate({ id: "e2", fate: "saved", base: none }));
+    expect(await stored).toEqual({ id: "e2", base: none });
+    const draft = { type: "note.set_text", note: recordId(5), text: "<p>x</p>", base };
+    expect(edit).toHaveBeenCalledWith(homeId, [draft], settles);
+    expect(await save(fate({ id: "e2", fate: "refused" })).stored).toEqual({
+      id: "e2",
+      base: null,
+    });
+  });
+
+  test("that is not stored says why", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const tooLong = save({ saved: false, why: "broken", rule: "limit" } as unknown as Saved);
+    expect(await tooLong.stored).toEqual({ why: expect.stringContaining("too long") });
+    const full = save({ saved: false, why: "disk full" });
+    expect(await full.stored).toEqual({ why: expect.stringContaining("disk is full") });
+    expect(await save(new Error("x")).stored).toEqual({
+      why: expect.stringContaining("not saved"),
+    });
+    vi.restoreAllMocks();
+  });
 });
 
 test("creators are cleaned, and one without a family name is not stored", () => {

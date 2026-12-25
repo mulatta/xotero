@@ -110,11 +110,12 @@ export interface ModelServer {
   save(): () => void;
 }
 
-const parents: Partial<Record<Kind, Kind>> = {
-  note: "item",
-  attachment: "item",
-  annotation: "attachment",
-  collection: "collection",
+const parents: Record<Kind, readonly Kind[]> = {
+  item: [],
+  note: ["item"],
+  attachment: ["item", "note"],
+  annotation: ["attachment"],
+  collection: ["collection"],
 };
 
 let made = 0;
@@ -268,7 +269,6 @@ const invalid = (rule: Extract<Decided, { rule: unknown }>["rule"]): Decided => 
   result: "invalid",
   rule,
 });
-const CELLS_READ = 10_000;
 const BODY = 3_300_000;
 const FORM = 300_000;
 const WEEK = 7 * 86_400_000;
@@ -449,7 +449,7 @@ export function modelServer(clock: number): ModelServer {
         if (above === "absent" || above === "purged") {
           return { result: "gone" };
         }
-        if (above !== parents[work.kind]) {
+        if (!parents[work.kind].includes(above)) {
           return invalid("parent");
         }
       }
@@ -492,7 +492,8 @@ export function modelServer(clock: number): ModelServer {
       if (other === "absent" || other === "purged") {
         return { result: "gone" };
       }
-      if (other !== (as === "parent" ? parents[kind as Kind] : as)) {
+      const wanted = as === "parent" ? parents[kind as Kind] : [as];
+      if (!wanted.includes(other)) {
         return invalid(as === "parent" ? "parent" : "kind");
       }
       if (as === "parent" && inside(library, record, work.record)) {
@@ -714,7 +715,7 @@ export function modelServer(clock: number): ModelServer {
       const heads = works.flatMap((work) => (work.does === "purge" ? [work.record] : []));
       const read = heads.length === 0 ? [] : [...familyOf(library, heads, works.flatMap(enters))];
       const cells = read.reduce((sum, record) => sum + (library.cells.get(record)?.size ?? 0), 0);
-      if (Math.max(read.length, cells) > CELLS_READ) {
+      if (Math.max(read.length, cells) > limits.purgedCells) {
         return refused(413);
       }
       const outcomes = decideAll(library, account, body.commands);

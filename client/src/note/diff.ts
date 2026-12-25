@@ -6,6 +6,7 @@ export interface Sides {
   readonly mine: readonly Node[];
   readonly theirs: readonly Node[];
   readonly state: "equal" | "marked" | "unmarked";
+  readonly hasMore: boolean;
 }
 
 const WORDS = /\s+|\S+/g;
@@ -176,11 +177,16 @@ export function compared(mine: readonly Node[], theirs: readonly Node[]): Sides 
   keysOf(theirs, "", b);
   const found = only(a, b);
   if (found === null) {
-    return { mine, theirs, state: "unmarked" };
+    return { mine, theirs, state: "unmarked", hasMore: true };
   }
   const [onlyMine, onlyTheirs] = found;
   if (onlyMine.size + onlyTheirs.size === 0) {
-    return { mine, theirs, state: "equal" };
+    return { mine, theirs, state: "equal", hasMore: false };
   }
-  return { mine: marked(mine, onlyMine), theirs: marked(theirs, onlyTheirs), state: "marked" };
+  return {
+    mine: marked(mine, onlyMine),
+    theirs: marked(theirs, onlyTheirs),
+    state: "marked",
+    hasMore: onlyMine.size > 0,
+  };
 }

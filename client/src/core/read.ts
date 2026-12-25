@@ -27,7 +27,7 @@ import {
   type LocalUpload,
   uuid,
 } from "./ids.ts";
-import type { Cause } from "./log.ts";
+import { type Cause, continued } from "./log.ts";
 import { type Rights, type RulesOfFlags, rightsOf, type Team } from "./rights.ts";
 import type { Session } from "./session.ts";
 import { type DeviceMs, daysLeft, type ServerMs, type Skew, serverTime } from "./time.ts";
@@ -201,6 +201,7 @@ export interface KeptEdit {
     readonly parent: RecordId | null;
   } | null;
   readonly made: ServerMs;
+  readonly before: readonly { readonly id: CommandId; readonly text: string }[];
 }
 
 export interface KeptFile {
@@ -542,9 +543,11 @@ interface RawWrite {
   readonly cell: string;
   readonly state: string;
   readonly version: Id | null;
+  readonly continued: number;
 }
 
-const writeColumns = `w.edit, d.id, w.cell, w.value, d.state, d.epoch as rank, d.number, d.version`;
+const writeColumns = `w.edit, d.id, w.cell, w.value, d.state, d.epoch as rank, d.number, d.version,
+  ${continued} as continued`;
 
 function cellsFrom(rank: EpochRank, raw: readonly RawCell[], own: readonly RawWrite[]): CellsOf {
   const cells = raw.map((row): CellRow => ({ ...row, version: uuid(row.version) }));
@@ -573,7 +576,7 @@ function cellsFrom(rank: EpochRank, raw: readonly RawCell[], own: readonly RawWr
         value: JSON.parse(value),
         base: { version } as Base,
         from,
-        kept: kept.filter((row) => row.cell === name).map((row) => row.id),
+        kept: kept.filter((row) => row.cell === name && !row.continued).map((row) => row.id),
       };
     },
   };
@@ -832,9 +835,11 @@ function kept(look: Look): Answers["kept"] {
     command: string;
     why: KeptEdit["why"];
     made: ServerMs;
+    base: Id | null;
     here: number;
+    continued: number;
   }>(
-    `select d.id, l.uid as library, r.uid as record, r.id as local, d.cell, d.command, d.time as made,
+    `select d.id, d.base, ${continued} as continued, l.uid as library, r.uid as record, r.id as local, d.cell, d.command, d.time as made,
        case when l.state = 'lost' and d.state in ('waiting', 'aside') then 'lost'
          else coalesce(d.cause, d.state) end as why,
        r.uid = l.uid or exists(select 1 from entry e where e.copy = l.shown and e.record = r.id) as here
@@ -851,8 +856,19 @@ function kept(look: Look): Answers["kept"] {
      from ${everyUpload} cross join record r on r.id = u.attachment
      where u.state <> 'over' and ${keptUpload} order by u.id`,
   );
+  const earlier = new Map(
+    edits
+      .filter(({ continued }) => continued === 1)
+      .map((edit) => [uuid<CommandId>(edit.id), edit] as const),
+  );
+  const under = (base: Id | null): typeof edits => {
+    const edit = base === null ? undefined : earlier.get(uuid(base));
+    return edit === undefined ? [] : [edit, ...under(edit.base)];
+  };
+  const latest = edits.filter(({ continued }) => continued === 0);
   return {
-    edits: edits.map(({ local, cell, here, ...edit }) => {
+    edits: latest.map(({ local, cell, here, ...edit }) => {
+      const before = under(edit.base);
       const library = uuid<LibraryId>(edit.library);
       const copy = here === 1 ? shownCopy(look, library) : undefined;
       const at = cell === null ? undefined : copy;
@@ -867,11 +883,15 @@ function kept(look: Look): Answers["kept"] {
         library,
         record: uuid(edit.record),
         command: JSON.parse(edit.command),
-        why: edit.why,
+        why: before.at(-1)?.why ?? edit.why,
         server: at === undefined || cell === null ? null : cellsOf(look, at, local).cell(cell),
         entry:
           entry === undefined ? null : { ...entry, parent: entry.parent && uuid(entry.parent) },
         made: edit.made,
+        before: before.map(({ id, command }) => ({
+          id: uuid(id),
+          text: JSON.parse(command).text,
+        })),
       };
     }),
     files: files.map((file) => ({
@@ -885,7 +905,7 @@ function kept(look: Look): Answers["kept"] {
 function state(look: Look, { now, ...around }: Around): StateAnswer {
   const counted = look.one<{ waiting: number; undecided: number; early: number }>(
     `select count(*) filter (where not ${undecided} and not ${ofFile}) as waiting,
-       count(*) filter (where ${undecided} and not ${ofFile}) as undecided,
+       count(*) filter (where ${undecided} and not ${ofFile} and not ${continued}) as undecided,
        count(*) filter (where not ${undecided} and d.due is not null) as early
      from ${open}`,
   ) ?? { waiting: 0, undecided: 0, early: 0 };

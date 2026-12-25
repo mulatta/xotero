@@ -11,7 +11,7 @@ export type Stored =
   | { readonly id: CommandId; readonly base: Base | null }
   | { readonly why: string };
 
-export type Store = (doc: Doc, base: Base) => Promise<Stored>;
+export type Store = (doc: Doc, base: Base, settles: readonly CommandId[]) => Promise<Stored>;
 
 export interface Shown {
   readonly isOpen: boolean;
@@ -29,6 +29,7 @@ export const dueAt = (firstKey: number, lastKey: number): number =>
 export class Saving {
   #cell: Seen;
   #built: Base;
+  #settles: readonly CommandId[] = [];
   #mine: (CommandId | null)[];
   #stored: Doc;
   #doc: Doc;
@@ -101,6 +102,7 @@ export class Saving {
   follow(cell: Seen, doc: Doc): void {
     this.#cell = cell;
     this.#built = cell.base;
+    this.#settles = [];
     this.#mine = [cell.base.version];
     this.#stored = doc;
     this.#doc = doc;
@@ -123,7 +125,7 @@ export class Saving {
     const mine = this.#mine;
     let answer: Stored;
     try {
-      answer = await store(doc, this.#built);
+      answer = await store(doc, this.#built, this.#settles);
     } catch (failure) {
       answer = { why: failure instanceof Error ? failure.message : String(failure) };
     }
@@ -138,6 +140,7 @@ export class Saving {
       this.#stored = doc;
       this.#mine = [...mine, answer.id];
       this.#built = answer.base ?? this.#built;
+      this.#settles = answer.base === null ? [answer.id] : [];
       this.#why = null;
     }
     this.#tell();

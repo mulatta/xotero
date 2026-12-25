@@ -152,18 +152,24 @@ function own(
   at: LocalRecord,
   cell: string,
   value: Json,
-  { library: of = home, time = today, creation = false } = {},
+  {
+    library: of = home,
+    time = today,
+    creation = false,
+    base = null,
+  }: { library?: LocalLibrary; time?: number; creation?: boolean; base?: CommandId | null } = {},
 ): { seq: Seq; id: CommandId } {
   edits += 1;
   const id = commandAt(time, 1000 + edits);
   tx.run(
-    "insert into edit(id, library, time, command, record, cell, state) values(?, ?, ?, ?, ?, ?, 'waiting')",
+    "insert into edit(id, library, time, command, record, cell, base, state) values(?, ?, ?, ?, ?, ?, ?, 'waiting')",
     bytes(id),
     of,
     time,
-    JSON.stringify({ id, value }),
+    JSON.stringify(cell === "text" ? { id, text: value } : { id, value }),
     at,
     creation ? null : cell,
+    base && bytes(base),
   );
   const seq = tx.one<{ seq: Seq }>("select max(seq) as seq from edit")?.seq as Seq;
   tx.run("insert into write values(?, ?, ?, ?)", seq, at, cell, JSON.stringify(value));
@@ -870,6 +876,7 @@ describe("what is kept for the user", () => {
       },
       entry: { kind: "item", title: "Theirs", parent: null },
       made: today,
+      before: [],
     });
     expect(found.map(({ why }) => why)).toEqual([
       "conflict",
@@ -885,6 +892,70 @@ describe("what is kept for the user", () => {
       [homeId, expect.objectContaining({ value: null, base: { version: null } })],
     ]);
     expect(found.slice(3).map(({ entry: named }) => named)).toEqual([null, null, null]);
+  });
+
+  test("has one change for the texts of a note that were written on one another", () => {
+    const text = (tx: Tx, note: LocalRecord, words: string, on: CommandId | null = null) => {
+      const made = own(tx, note, "text", words, { base: on });
+      step(tx, made.seq, "refused");
+      return made.id;
+    };
+    const made: CommandId[] = [];
+    write((tx) => {
+      const [note, other] = [entry(tx, 1, { kind: "note" }), entry(tx, 2, { kind: "note" })];
+      const item = entry(tx, 3);
+      const first = text(tx, note, "one");
+      const second = text(tx, note, "two", first);
+      const latest = text(tx, note, "three", second);
+      const editor = text(tx, note, "another editor", served(1));
+      const apart = text(tx, other, "another note", served(2));
+      const title = own(tx, item, "title", "A");
+      step(tx, title.seq, "refused");
+      const again = own(tx, item, "title", "Ab", { base: title.id });
+      step(tx, again.seq, "refused");
+      made.push(first, second, latest, editor, apart, title.id, again.id);
+    });
+    const [first, second, latest, editor, apart, title, again] = made;
+    expect(kept().edits.map(({ id, before }) => [id, before])).toEqual([
+      [
+        latest,
+        [
+          { id: second, text: "two" },
+          { id: first, text: "one" },
+        ],
+      ],
+      [editor, []],
+      [apart, []],
+      [title, []],
+      [again, []],
+    ]);
+    expect(ask({ ask: "state" }).undecided).toBe(5);
+    const answer = ask({ ask: "record", library: homeId, record: recordId(1) });
+    expect(answer?.kind === "note" && answer.cells.text).toMatchObject({ kept: [latest, editor] });
+  });
+
+  test("has the refused creation of a note beside the text that was written after it", () => {
+    write((tx) => {
+      const note = record(tx, home, 1, "note");
+      const born = own(tx, note, "purged", false, { creation: true });
+      step(tx, born.seq, "refused");
+      step(tx, own(tx, note, "text", "one", { base: born.id }).seq, "refused");
+    });
+    expect(kept().edits.map(({ before }) => before)).toEqual([[], []]);
+    expect(ask({ ask: "state" }).undecided).toBe(2);
+  });
+
+  test("says of such a change why the first text was refused, and not the later ones", () => {
+    write((tx) => {
+      const note = entry(tx, 1, { kind: "note" });
+      const first = own(tx, note, "text", "one");
+      step(tx, first.seq, "refused");
+      const later = own(tx, note, "text", "two", { base: first.id });
+      tx.run("update edit set state = 'refused', cause = 'device' where seq = ?", later.seq);
+      const alone = own(tx, note, "text", "three", { base: served(1) });
+      tx.run("update edit set state = 'refused', cause = 'device' where seq = ?", alone.seq);
+    });
+    expect(kept().edits.map(({ why }) => why)).toEqual(["conflict", "device"]);
   });
 
   test("names the entry of an edit and the entry above it", () => {

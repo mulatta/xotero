@@ -476,6 +476,11 @@ export function play(seed: number, steps: number): ReadonlySet<string> {
       waiting: answer(look, { ask: "state" }, new Map(), around).waiting,
     }));
     const texts = new Map(kept.map(({ id, command }) => [id, withoutBase(command)]));
+    for (const { id, text } of kept.flatMap(({ before }) => before)) {
+      const { command } = known(mine.get(id));
+      texts.set(id, withoutBase({ ...command, text } as Command));
+      met.add("refused: a text under a later one");
+    }
     const ofUser = [...edits].filter(([id]) => !isFile(known(mine.get(id)).command));
     for (const [id, { state }] of ofUser) {
       const text = ["aside", "expired", "refused"].includes(state)

@@ -112,18 +112,62 @@ describe("a save of a note", () => {
     expect(calls.map(({ base }) => base)).toEqual(["b0", "e1"]);
   });
 
-  test("that the device refused keeps the base, and the next one leaves it to the user", async () => {
+  test("that the device refused keeps the base, and the next one takes its place", async () => {
     const saving = new Saving(cell("b0"), doc("a"));
-    const { calls, stored } = store({ id: id("e1"), base: null });
+    const { calls, stored } = store(
+      { id: id("e1"), base: null },
+      { why: "disk full" },
+      { id: id("e2"), base: null },
+    );
     saving.change(doc("ab"));
     await saving.save(stored);
     saving.see(cell("b0", "e1"));
     expect(saving.get()).toMatchObject({ isOpen: false, isKept: true, isNewer: false });
     saving.change(doc("abc"));
     await saving.save(stored);
-    expect(calls[1]).toEqual({ text: "abc", base: "b0", settles: [] });
-    saving.see(cell("b0", "e1", "e2"));
+    await saving.save(stored);
+    saving.change(doc("abcd"));
+    await saving.save(stored);
+    saving.change(doc("abcde"));
+    await saving.save(stored);
+    expect(calls.slice(1)).toEqual([
+      { text: "abc", base: "b0", settles: ["e1"] },
+      { text: "abc", base: "b0", settles: ["e1"] },
+      { text: "abcd", base: "b0", settles: ["e2"] },
+      { text: "abcde", base: "e4", settles: [] },
+    ]);
+    saving.see(cell("b0", "e2"));
     expect(saving.get()).toMatchObject({ isOpen: false, isKept: true });
+  });
+
+  test("that the user saw as saved is not settled by a later one, also once it was refused", async () => {
+    const saving = new Saving(cell("b0"), doc("a"));
+    const { calls, stored } = store(
+      { id: id("e1"), base: base("e1") },
+      { id: id("e2"), base: null },
+    );
+    saving.change(doc("ab"));
+    await saving.save(stored);
+    saving.see(cell("theirs", "e1"));
+    for (const text of ["something else", "something else again"]) {
+      saving.change(doc(text));
+      await saving.save(stored);
+    }
+    expect(calls.slice(1).map(({ base, settles }) => [base, settles])).toEqual([
+      ["e1", []],
+      ["e1", ["e2"]],
+    ]);
+  });
+
+  test("of an editor that took the newer version settles nothing from before", async () => {
+    const saving = new Saving(cell("b0"), doc("a"));
+    const { calls, stored } = store({ id: id("e1"), base: null });
+    saving.change(doc("ab"));
+    await saving.save(stored);
+    saving.follow(cell("theirs", "e1"), doc("theirs"));
+    saving.change(doc("theirs and mine"));
+    await saving.save(stored);
+    expect(calls[1]).toEqual({ text: "theirs and mine", base: "theirs", settles: [] });
   });
 });
 
