@@ -1121,7 +1121,7 @@ these functions in a browser.
 | `library/` | The screens of a library: its sidebar, its list, the entry beside the list, and the edits that they make |
 | `note/` | The text of a note: its parser, its editor, its images and the comparison of two texts |
 | `reader/` | The [PDF reader](#the-pdf-reader) and its annotations |
-| `ui/` | The button, the menu, the dialog and the notice, in the style of shadcn/ui. `ui/live.ts` has the hooks that read a value of the tab |
+| `ui/` | The button, the menu, the dialog and the notice, in the style of shadcn/ui. `ui/live.ts` has the hooks that read a value of the tab, and `ui/press.ts` knows when the mouse is down |
 | `sw/` | The service worker |
 
 `client/src/imports.test.ts` holds the table of the imports that each module may have. It also
@@ -1662,6 +1662,11 @@ A button that works for a while has `aria-disabled` and not `disabled`, because 
 focus from a disabled button. When the control that has the focus goes away in the entry beside the
 list or among the tags, `library/focus.ts` gives the focus to the part of the page that held it.
 When that part goes away too, as with a whole library, the heading of the page gets the focus.
+
+A notice or a new line moves what is below it. A browser drops a click when the mouse goes up over
+another element than the one it went down on. While the main button of the mouse is down on a
+button, a link, a row or a collection, the page therefore keeps showing the answers that it has.
+`ui/press.ts` hears the press, and `useLive` shows the new answers after the click.
 
 ### What happens to a failure
 

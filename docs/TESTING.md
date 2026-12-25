@@ -1268,6 +1268,9 @@ proxies, the login, and a program that writes through the API.
   device shows both marks. Its reader is open when the first device puts the file into the trash,
   and the focus then goes to the list. The first device deletes the item permanently. Afterwards
   neither device has an entry in the library or in the trash, and none has a change to decide.
+- **A press while the page changes.** The mouse is down on a button for 11 seconds. Meanwhile the item
+  gets a file, and the notice about the copy on the device is due. The click counts, and the page
+  shows both afterwards.
 
 The trial looks for controls without a name at several places. Not covered are a screen reader,
 phones, and a file that is dragged from the desktop, for which the trial makes the event itself.

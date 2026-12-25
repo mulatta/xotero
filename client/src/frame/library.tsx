@@ -5,6 +5,7 @@ import { useKeptFocus } from "../library/focus.ts";
 import { Alert } from "../ui/alert.tsx";
 import { Button } from "../ui/button.tsx";
 import { useLive } from "../ui/live.ts";
+import { afterPress } from "../ui/press.ts";
 import { Content } from "./content.tsx";
 import { Decide } from "./decide.tsx";
 import { GroupDialog, NewGroup } from "./group.tsx";
@@ -33,7 +34,7 @@ function useGone(rows: readonly LibraryRow[]): [readonly Gone[], (gone: Gone) =>
 function useTime(ms: number): boolean {
   const [isOver, setIsOver] = useState(false);
   useEffect(() => {
-    const timer = setTimeout(() => setIsOver(true), ms);
+    const timer = setTimeout(() => afterPress(() => setIsOver(true)), ms);
     return () => clearTimeout(timer);
   }, [ms]);
   return isOver;
