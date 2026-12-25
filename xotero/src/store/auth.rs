@@ -399,7 +399,7 @@ pub async fn exchange_code(
                 and c.expires_at > clock_timestamp() as presentable, \
                 u.disabled_at is null as enabled \
          from authorization_codes c join users u on u.id = c.user_id \
-         where c.code_hash = $1 for update of c",
+         where c.code_hash = $1 for key share of u for update of c",
     )
     .bind(code.as_slice())
     .bind(grant.redirect_uri)

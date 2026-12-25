@@ -37,7 +37,7 @@ async fn started(ui_origins: Option<&str>) -> Server<'static> {
     server
 }
 
-async fn listed() -> Server<'static> {
+pub async fn listed() -> Server<'static> {
     started(Some(&format!("{UI},{OTHER_UI}"))).await
 }
 
@@ -229,8 +229,12 @@ fn redirected_code(response: &Response) -> String {
 }
 
 pub async fn authorized(api: &Api, remember: bool) -> String {
+    authorized_as(api, OWNER_USERNAME, remember).await
+}
+
+pub async fn authorized_as(api: &Api, username: &str, remember: bool) -> String {
     let fields = login_form(&body(&page(api, &request()).await));
-    let mut extra = vec![("username", OWNER_USERNAME), ("password", PASSWORD)];
+    let mut extra = vec![("username", username), ("password", PASSWORD)];
     if remember {
         extra.push(("remember", "on"));
     }
