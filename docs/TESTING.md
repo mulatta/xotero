@@ -202,7 +202,8 @@ private file system.
 
 `leave.test.ts` runs the host with the real core against a server that knows sessions. It
 ends a session, orders a copy deleted, takes the access to a group away and signs out, each
-time with an edit that was not sent and a file that is not attached. `accounts.test.ts` covers the
+time with an edit that was not sent and a file that is not attached. It also takes the access away
+from a device that kept a file of the group, and the bytes go. `accounts.test.ts` covers the
 login through the page of the server and the list of the accounts, with a page and a disk made by hand.
 `builds.test.ts` holds the order of the builds that a device met.
 
@@ -378,7 +379,9 @@ The test files under `integration/tests/` cover these API areas:
   purge queue, a file row marked missing, the signed download with its
   headers, the text of a file with the digest it belongs to, a text with
   more distinct words than the index takes, a text of 1 MiB that the index
-  does not take within 5 seconds, and the search with its limits
+  does not take within 5 seconds, the search with its limits, and the log of
+  the server after an upload and a download, which holds neither the key nor
+  a signature
 - `upload_traces.rs` and `upload_rules.rs`: the traces and the rules of the
   [upload model](#the-upload-model-against-the-server)
 - `restored.rs`: `xotero restored` with its questions and their answers in
@@ -1747,7 +1750,10 @@ It makes the library from a fixed seed and serves its pages itself, without xote
 PostgreSQL. It measures the first load, the memory that the browser adds, the stored bytes,
 and the time to open the database and list the first items after a restart of the browser.
 Then it asks for other orders, a search, the unfiled items and the tags. For each it prints
-the median, the lowest and the highest value. The first four have the limits of the
+the median, the lowest and the highest value. `--binary` names the program of a browser, and the
+program then needs no `PLAYWRIGHT_DRIVER`. The memory is the proportional share of the processes
+of the browser on Linux. Without `/proc` the program adds up what `ps` gives as resident, which
+counts a shared page once for each process and is therefore higher. The first four have the limits of the
 [gate](ROADMAP.md#gate-prototype), and the program ends with status 1 when a run is over one
 of them.
 
@@ -1814,7 +1820,9 @@ The server VMs check:
     bucket; this check does not cover TLS or login
 - `checks.x86_64-linux.nixos-client`
   - the module alone installs the server and the client on two host names, with
-    HTTPS and a certificate authority of the test
+    HTTPS and a certificate authority of the test. The check registers the
+    administrator, starts the server and asks the bucket for CORS with the
+    commands of the README, which [`readme.nix`](../nix/checks/readme.nix) holds
   - every file of the client arrives with its bytes, its type and the headers of
     `client/headers.json`, also when the request asks for a range outside the
     file. A path without a file is a `404` that no browser keeps
@@ -1873,7 +1881,8 @@ The server VMs check:
     retired blob from the database and bucket while the server keeps serving
   - an operator stops the server, restores a dump, copies the saved objects
     back, forgets the command and gets status 78, runs `xotero-restored`, and
-    starts the server. The old key is refused, the epoch is new, the lost file
+    starts the server, with the commands and the answers of the README from
+    [`readme.nix`](../nix/checks/readme.nix). The old key is refused, the epoch is new, the lost file
     is marked and the object of a later upload is queued. With the mark of another
     database in the bucket, the journals of the server and of the collector name
     that database, a due key stays in the queue and in the bucket, and
@@ -2004,8 +2013,161 @@ The standalone Linux release builds the backend and the translation engine
 separately. The operations VM starts the backend and exercises its
 authenticated HTTP service.
 
-## Remaining release-gate work
+## Evidence for the alpha
 
-The checks above cover what is left of the first generation. The
-[roadmap](ROADMAP.md#alpha) holds the criteria for alpha, which the
-second generation has to meet.
+Task 1402 reads these tables. Each row names what proves a promise on the code of today: a test
+by its file and its name, and the check that runs it. A check is written without
+`checks.x86_64-linux.`, and `client-notes` stands for `client-notes-chromium` and
+`client-notes-firefox`. Task 1401 read each named test against its row.
+
+### The security work
+
+The rows are the sentences of the column "Test" in the
+[security work](ROADMAP.md#security-work), for the phases up to 3.
+
+| Sentence of the roadmap | What proves it | Check |
+| --- | --- | --- |
+| A note with known attacks runs nothing | [`notes.ts`](../client/trial/notes.ts), "hostile notes" and "hostile text that is pasted": the 124 attacks of `client/test/hostile.ts`, shown, edited and pasted. `tree.test.ts` holds the parser | `client-notes`, `client` |
+| The policy blocks an injected script | [`frame.ts`](../client/trial/frame.ts), "scripts in a note" and "what the headers forbid". `served.py` compares what nginx sends with `client/headers.json` | `client-frame`, `nixos-client` |
+| CI fails on a known bad package | The lock files under `refused/` of both checks, with `minimist` 1.2.0 and `smallvec` 1.6.0 | `client-dependencies`, `rust-dependencies` |
+| Hostile notes make no request and run nothing | `notes.ts`, "hostile notes": no request leaves for an address other than the API and the bucket | `client-notes` |
+| Hostile names make no request and run nothing | [`library.ts`](../client/trial/library.ts), "hostile values": nothing runs, no image or script is made, and a file name is plain. [`lookup.ts`](../client/trial/lookup.ts), "hostile answers", reads the requests. `files.rs`, `a_download_is_signed_with_its_disposition_and_a_type_from_the_list` | `client-library`, `client-lookup`, `integration` |
+| Hostile PDFs make no request and run nothing | [`reader.ts`](../client/trial/reader.ts), "a hostile file" and "hostile annotations". `pdf.test.ts` has the script and the address in Node | `client-reader`, `client` |
+| Each cell of the table in ADR 1005 for commands, feed, notes, search, export and files | [`permissions.rs`](../integration/tests/permissions.rs): 46 cells, 46 tests, and `every_cell_of_the_table_of_adr_1005_has_a_test`. The 24 cells of the four rows on records and files each ask the changes, the text of a note, an export and the list, or the download and the search, or three commands, or the upload, its finish, `attachment.set_file` and the text. [`groups.ts`](../client/trial/groups.ts), "the table", compares the screens | `integration`, `client-groups` |
+| The copy and the files of a removed member are gone after contact | [`accounts.ts`](../client/trial/accounts.ts), "lost access to a group". `leave.test.ts`, "lost access to a group": the cells go, and so do the bytes of a file that the device kept. `groups.ts`, "a removed member" | `client-accounts`, `client`, `client-groups` |
+| The texts of edits that were not decided, the refused texts and the files that were not attached stay until the user dismisses them | The same two scenarios: the edit and the file are kept as `lost`, and nothing of them is on the disk after the dismissal. `copy.test.ts`, "leaves of a lost library the texts that the server did not take, and no file", has the refused text | `client-accounts`, `client` |
+| Storage is empty without the box and after sign-out | `accounts.ts`, "without the box", also in a private window of Firefox, and "a sign-out". [`run.ts`](../client/trial/run.ts) has a device without the box | `client-accounts`, `client-faults` |
+| The worst request | [`memory.rs`](../integration/tests/memory.rs), the eleven tests `the_worst_…_within_its_reserve` and `every_kind_of_work_in_the_table_has_a_worst_request` | `integration` |
+| Eight accounts at once | `memory.rs`, `eight_accounts_finish_the_work_of_the_gate_within_the_total` and `the_smallest_total_holds_and_work_goes_on` | `integration` |
+| The bucket test of task 1106 | [`bucket_contract.rs`](../integration/tests/bucket_contract.rs), the four tests with `sha256` in their names that store or refuse | `integration` |
+| After a restore a revoked key, an old invitation and an old session are refused | [`restored.rs`](../integration/tests/restored.rs), `everything_that_gave_access_ends_and_a_password_stays`. The operations VM asks with the old key | `integration`, `nixos-operations` |
+| The server refuses to start when the mark in the bucket is ahead of the database | `bucket_mark.rs`, `a_restored_database_is_not_served_before_the_command` and `a_backup_from_before_an_earlier_restore_is_noticed`. The operations VM sees status 78 | `integration`, `nixos-operations` |
+| The logs of a test run contain no signed address and no key | `files.rs`, `the_log_of_an_upload_and_a_download_holds_no_signed_address_and_no_key`. `authorize.rs`, `the_login_page_hands_a_listed_ui_a_session_through_a_code`, for the tokens of a session. The operations VM reads the whole journal of the unit for keys, tokens and a password | `integration`, `nixos-operations` |
+| A hostile answer of the translation server is refused | [`translation.rs`](../integration/tests/translation.rs): seven tests of answers that are too large, too slow, a redirect, another status, broken off, or hostile to a conversion or an export, such as `an_answer_that_is_too_large_is_refused`. `each_refusal_of_the_mapping_reaches_the_answer` | `integration` |
+| An identifier that is an address is refused | `translation.rs`, `an_identifier_that_is_an_address_is_refused_before_a_request_leaves` | `integration`, `nixos-translation` |
+| Conversion and export make no connection | The translation VM, "the process for files opens no connection" | `nixos-translation` |
+
+Two rows have a part that no check reads. The log of nginx and the console of the client are
+not searched for a signed address. A hostile name is tested in the fields of the library and in
+an answer of a lookup, and the request list is read in the second only.
+
+### The conditions of the acceptance
+
+The rows are the [conditions that are due before alpha](ROADMAP.md#conditions-of-the-acceptance).
+
+| Weak point of the gate | Settled at | Where the documents say so | What proves it today |
+| --- | --- | --- | --- |
+| The prototypes were not reviewed | 1113, 1118, 1205, 1206, 1303, 1305, 1401. The laptop is open | [GATE.md](GATE.md), one section for each task | [The rows of the gate](#the-rows-of-the-gate-on-the-code-of-today), below |
+| The time of the model check | 1110 | [ROADMAP.md](ROADMAP.md#conditions-of-the-acceptance): 24 minutes | The seven `quint-` checks |
+| The model has no permissions, limits, parents or trash | 1113, 1117, 1118 | [The table of routes and the permissions](#the-table-of-routes-and-the-permissions) | `commands.rs`, `a_move_follows_the_base_and_refuses_a_cycle_and_a_parent_out_of_the_library` and `the_trash_follows_the_base`. `permissions.rs`. `memory.rs`. All in `integration` |
+| Files, accounts, libraries and a second digest | 1114, 1117, 1119, 1207 | [The upload model against the server](#the-upload-model-against-the-server), [DESIGN.md](DESIGN.md#times) | `upload_traces.rs` and `upload_rules.rs`. `files.rs`, `two_files_race_for_one_attachment_and_the_second_is_a_conflict`. `restores.rs`, `into_the_same_bucket_with_an_upload_and_a_delete_that_arrive_late`. `uploads.rs`, `an_upload_can_be_finished_after_its_form_and_not_after_its_body_time` |
+| Only the pinned RustFS was tested for SHA-256 | 1114 | [DESIGN.md](DESIGN.md#what-xotero-asks-of-a-bucket), [Testing another bucket](#testing-another-bucket) | `bucket_contract.rs` against the bucket that `XOTERO_TEST_S3_ENDPOINT` names. The checks run it on the pinned RustFS |
+| A new epoch, a purge, creations, large notes, three devices | 1202, 1206 | [GATE.md](GATE.md#1206-a-restore-and-an-update) | `client-faults` and `client-restore`, with `check.ts` |
+| The check of the fault trial was not read | 1202 | [The sync model against the server](#the-sync-model-against-the-server) | `rules.rs`, `every_rule_of_the_model_has_a_side_and_a_test` and `every_test_of_the_client_that_a_rule_names_exists`. `client-faults-variants`, `client-restore-variants` and `check.test.ts`. No check drops a rule. The tasks did so once with patches outside the repository |
+| Most figures come from one workstation | Open | [GATE.md](GATE.md#1401-the-browser-rows-on-the-code-of-the-candidate) has the workstation | [The browser rows on a laptop](#the-browser-rows-on-a-laptop) |
+| One first load in Firefox took 110 seconds | Open | The same section: ten loads on the workstation | Ten loads in Firefox on a laptop, with the same steps |
+| Memory for 30 seconds with another driver | 1118 | [GATE.md](GATE.md#more-accounts-than-fit): four runs of an hour | `memory.rs`, the four tests of accounts at once, for 5 seconds in `integration` and for an hour by hand |
+| The size of the database under edits | 1113 | [GATE.md](GATE.md#size) and the decision of 2026-12-23 | No check. The tool is not in the repository |
+| Limits and reserves were proposals | 1114, 1118 | [GATE.md](GATE.md#1118-the-memory-of-the-server), [ADR 1006](adr/1006-admission-and-memory.md#settled-by-task-1118) | `routes.rs`, `the_reference_names_the_limits_of_the_code`. `files.rs`, `a_text_with_more_distinct_words_than_the_index_takes_is_refused_by_name` and `a_text_that_the_index_does_not_take_in_time_is_refused_by_name` |
+| The annotation trial and what it left out | 1305 | [The PDF reader in a browser](#the-pdf-reader-in-a-browser) | `client-reader`: "each kind on each page" with vertical text, text from right to left and a scan, "a finger", "the keyboard", "two devices" and "a kill" |
+| Tabs of an old and a new version together | 1301 | [The page and its updates in a browser](#the-page-and-its-updates-in-a-browser) | `frame.ts`, "an update waits for its tabs" and "an update that is killed". `client-frame` |
+| An order to delete the copy and an ended session | 1112, 1205 | [DESIGN.md](DESIGN.md#accounts-and-logins) | `delete_copy.rs`, `a_device_is_told_to_delete_its_copy_and_an_ended_session_is_not`. `accounts.ts`, "an ended session", "an order to delete the copy", "an order after the session has ended" and "lost access to a group". `integration`, `client-accounts` |
+| A hidden tab on a computer | 1202 | [DESIGN.md](DESIGN.md#one-owner-among-the-tabs) | `tab.test.ts`, "a hidden tab on a computer goes on syncing". `client` |
+
+#### The rows of the gate on the code of today
+
+| Row of the gate | Figures on the reviewed code | What runs it today |
+| --- | --- | --- |
+| First load of 100,000 items | [1303](GATE.md#1303-the-screens-with-100000-items) and [1401](GATE.md#1401-the-browser-rows-on-the-code-of-the-candidate), on the workstation | [`load.ts`](#the-first-load-of-a-large-library), by hand |
+| Opening the list after that | The same two sections | `load.ts`, by hand |
+| Memory that the client adds, and stored bytes | 1401, on the workstation | `load.ts`, by hand |
+| A start without "Remember this device" | [1205](GATE.md#1205-the-start-without-a-stored-copy) and 1401, on the workstation | `load.ts --without-box`, by hand |
+| A full disk | None | `lookup.ts`, "a full disk", and `frame.ts`, "an update on a full disk", in Chromium only. `tab.test.ts`, "a full disk". No check fills the disk of Firefox |
+| A browser that refuses persistent storage | None | The browsers of the trials do not grant it, so every trial that kills a browser runs without it. No trial asserts that |
+| Annotations on PDF.js | [1305](GATE.md#1305-the-reader-of-the-client) | `client-reader`, "each kind on each page" |
+| The worst request, page and search | [1118](GATE.md#the-worst-request-of-each-kind) | `memory.rs` in `integration` |
+| Eight accounts at once | [1118](GATE.md#more-accounts-than-fit) | `memory.rs` in `integration` |
+| 100 commands in one request | [1113](GATE.md#time-of-a-request-and-of-a-page), [1118](GATE.md#the-time-of-a-request) and [1403](GATE.md#both-together) | No check. The tool is not in the repository |
+| Database size | [1113](GATE.md#size) | No check. The tool is not in the repository |
+| Faults | [1206](GATE.md#1206-a-restore-and-an-update) | `client-faults`, `client-restore` |
+
+The row on the phone is not run again.
+
+#### The browser rows on a laptop
+
+The owner runs these rows on a laptop, once now and once on the candidate. Task 1401 did not
+run these steps on macOS.
+
+The four figures of the load come from `load.ts`. It needs Node and a browser, and no server.
+`--binary` names the program of an installed browser, so the versions are those that a user has:
+
+```sh
+nix develop
+cd client
+npm ci
+chrome="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+firefox=/Applications/Firefox.app/Contents/MacOS/firefox
+node trial/load.ts --browser=chromium --binary="$chrome" --runs=5
+node trial/load.ts --browser=firefox --binary="$firefox" --runs=10
+node trial/load.ts --browser=chromium --binary="$chrome" --runs=10 --items=10000 --without-box
+node trial/load.ts --browser=firefox --binary="$firefox" --runs=10 --items=10000 --without-box
+```
+
+Close the other programs first. Each command prints one line for each run and then the median
+with the lowest and the highest value. A figure over its limit is marked `OVER`, and the command
+ends with status 1. Copy the last lines into [GATE.md](GATE.md), with the model of the laptop and
+the versions of the browsers. The second command is the ten loads in Firefox that the
+[conditions](ROADMAP.md#conditions-of-the-acceptance) ask for.
+
+The other two rows need the client of an installation, with a person at the keyboard.
+
+1. Open the client in Chrome and in Firefox and sign in with "Remember this device".
+2. Add a PDF with two columns, one with vertical text or text from right to left, and a scan.
+   Open each. Make one annotation with each tool: Highlight, Underline, Note, Text, Area and
+   Draw.
+3. Reload the page. Zoom in and out, and turn the pages. Each mark has to stay on its text.
+4. In Chrome, open the developer tools, then Application, then Storage. Tick "Simulate custom
+   storage quota" and enter a number just above the megabytes that the pane shows as used.
+5. Change titles until the notice "The disk is full" comes. Untick the box and reload the page.
+   No change that the page showed as saved may be missing.
+6. In a new profile of Firefox, sign in with "Remember this device". Do not allow it when the
+   browser asks whether the site may store data in persistent storage. After ten seconds the
+   notice "The browser may delete the copy on this device" comes. Change a title, wait until
+   nothing waits for the server, and end the browser with `kill -9`. The title is there after
+   the next start.
+
+### The alpha criteria
+
+The rows are the four points of the [alpha](ROADMAP.md#alpha).
+
+| Criterion | What proves it | Check |
+| --- | --- | --- |
+| The alpha scope works end to end on one candidate | The table below, and the demo, in which two browsers use one installation | `demo` |
+| A fresh installation was done from the documentation | The client VM installs with the module on two host names, runs `xotero init` and the start as the README has them, and signs in from Chromium and Firefox. `readmeModule` evaluates the module that the README prints | `nixos-client`, `nixos-install-config` |
+| An update of the client was done from the documentation | The same VM switches to a system with another client. The open page keeps its build and offers the update. The README names no command for it | `nixos-client` |
+| A restore was done from the documentation | The operations VM, "an operator restores a backup by following the documentation", with the commands and the answers of the README | `nixos-operations` |
+| The permission tests and the tests of the security work pass | [The security work](#the-security-work), above | The checks of that table |
+| A change of the schema or the API comes with a migration | The operations VM compares the catalog and the checksum of the baseline, and the server refuses another checksum. `migrations.test.ts` wants a stored database for each local schema. `routes.rs`, `a_request_that_names_no_accepted_protocol_gets_426_where_its_row_asks_for_one` | `nixos-operations`, `client`, `integration` |
+
+[`nix/checks/readme.nix`](../nix/checks/readme.nix) lists twelve commands and options of the
+README: the question to the bucket, `xotero init`, the start, the stop, `pg_restore`, the name of
+the mark, `xotero-restored` with its four answers, and the start of the server and the timer.
+The two VM checks take them from this list. Each one has to equal a code span of the README or
+a line of one of its code blocks. The evaluation of both checks fails for one that does not, and
+names it. So a changed command fails in the README, and a shorter one fails in the list. The
+README does not say how to make the dump. The check uses `pg_dump --format=custom`.
+
+No check does a restore across two versions of the schema, because there is one version.
+
+| Row of the [alpha scope](ROADMAP.md#alpha-scope) | Scenarios | Check |
+| --- | --- | --- |
+| Personal libraries and private groups with roles and editing rules | `groups.ts`, "the table" and "a rule and a role that change" | `client-groups` |
+| Items, collections, tags with colours, notes with images, linked URLs, links between items, who added an item | `library.ts`, "the scope, online" and "the scope, offline". `notes.ts`, "images". `library.ts`, "a library to read", for who added an item | `client-library`, `client-notes` |
+| Trash and permanent deletion | `library.ts`, the two scopes, "a late deletion" and "a deletion in parts" | `client-library` |
+| Files, opened and pinned for offline use | `library.ts`, the two scopes: a second device downloads a file, keeps it and opens it without a connection | `client-library` |
+| Reading a PDF and annotating it | `reader.ts`. `library.ts`, "a file in the reader" | `client-reader`, `client-library` |
+| Adding an item by DOI, ISBN, PMID or arXiv id | `lookup.ts`, "by identifier", with a fake process for lookups. No check asks a service on the internet | `client-lookup` |
+| RIS and BibTeX in both directions | `lookup.ts`, "from a file" and "an export", with the real translation server | `client-lookup`, `nixos-translation` |
+| Search over metadata offline, over the text of files online | `library.ts`, "the scope, offline" and "the text of files" | `client-library` |
+| Resolving a conflict by choosing a version | `notes.ts`, "conflicts" and "a newer version" | `client-notes` |
+| Chromium and Firefox on a computer | Every trial has a check for each browser | The `client-` checks, `nixos-client` |

@@ -1470,3 +1470,35 @@ was cut off after 4 minutes and is not counted.
 
 Not measured: a quiet machine, the laptop, and the time of a real lookup, which depends on the
 services on the internet.
+
+## 1401: the browser rows on the code of the candidate
+
+[`load.ts`](TESTING.md#the-first-load-of-a-large-library) measured the four figures of the load
+again with the client as it is before the candidate, on the workstation. Each run had a new
+profile of the browser on a disk. The figures are the median and the range.
+
+| 100,000 items | Chromium 156, 5 runs | Firefox 157, 10 runs | Limit |
+| --- | --- | --- | --- |
+| First load, seconds | 31.5, 30.9 to 32.3 | 77.0, 55.1 to 136.9 | 180 |
+| Opening the list after a restart, ms | 149, 139 to 158 | 449, 299 to 710 | 1,000 |
+| Memory that the browser adds, MB | 290, 263 to 344 | 327, 274 to 402 | 1,000 |
+| Stored, MB | 942 | 700 | 2,000 |
+
+| 10,000 items without "Remember this device" | Chromium 156, 10 runs | Firefox 157, 10 runs | Limit |
+| --- | --- | --- | --- |
+| Start, seconds | 3.4, 2.8 to 4.4 | 3.9, 3.3 to 8.2 | 30 |
+| Memory that the browser adds, MB | 194, 185 to 220 | 197, 149 to 250 | None |
+
+No run was over a limit. In every run the list had all items, and a run without the box stored
+nothing. The ten loads in Firefox took 82, 75, 67, 59, 55, 74, 87, 77, 137 and 85 seconds, in this
+order.
+
+Other work ran on the machine, which has 48 processors. Its load average was between 4 and 7
+during the loads in Chromium. It rose to 43 during the loads in Firefox and was between 22 and
+34 during the starts. The load of 137 seconds came in the minutes with the highest load. These
+runs do not tell the browser from the other work, and nothing here measured what bounds the
+load in Firefox. The memory is read once a second, so a shorter peak does not show.
+
+The laptop is open. [TESTING.md](TESTING.md#the-browser-rows-on-a-laptop) has the steps, with
+the two rows that need a person: a full disk with a refused persistent storage, and the
+annotations.
