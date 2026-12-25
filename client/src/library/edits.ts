@@ -1,0 +1,282 @@
+import {
+  type Creator,
+  type ItemType,
+  type Kind,
+  type LibraryId,
+  limits,
+  type RecordId,
+} from "../api/generated.ts";
+import type { Base, Draft, Many } from "../core/command.ts";
+import type { CollectionRow, FamilyRow } from "../core/read.ts";
+import { texts } from "../frame/texts.ts";
+import { type Client, type Saved, unset } from "../host/tab.ts";
+import { ask } from "./ask.ts";
+import { addressOf } from "./plain.ts";
+import type { Stored } from "./typing.ts";
+
+const SLICE = 200;
+
+export interface At {
+  readonly client: Client;
+  readonly library: LibraryId;
+}
+
+export interface Changed {
+  readonly count: number;
+  readonly why: string | null;
+}
+
+export function whyNot(answer: Saved): string | null {
+  const { unsaved } = texts;
+  if (answer.saved) {
+    return null;
+  }
+  switch (answer.why) {
+    case "broken":
+      return answer.rule === "limit" || answer.rule === "field"
+        ? unsaved[answer.rule]
+        : unsaved.value;
+    case "disk full":
+      return unsaved["disk full"];
+    default:
+      return unsaved.over;
+  }
+}
+
+export async function store({ client, library }: At, ...drafts: Many<Draft>): Promise<Stored> {
+  let answer: Saved;
+  try {
+    answer = await client.edit(library, drafts);
+  } catch (failure) {
+    console.error(failure);
+    return { why: texts.unsaved.failed };
+  }
+  const why = whyNot(answer);
+  if (why !== null) {
+    return { why };
+  }
+  const fate = answer.saved ? answer.fates.at(-1) : undefined;
+  return { base: fate?.fate === "saved" ? fate.base : unset };
+}
+
+export const whyOf = (stored: Stored): string | null => ("why" in stored ? stored.why : null);
+
+const lastOf = new WeakMap<Client, Promise<unknown>>();
+
+function inSlices<T>(
+  at: At,
+  all: readonly T[],
+  draftsOf: (slice: readonly T[]) => Promise<readonly Draft[]> | readonly Draft[],
+  isCounted: (draft: Draft) => boolean = () => true,
+): Promise<Changed> {
+  const work = async () => {
+    let count = 0;
+    for (let from = 0; from < all.length; from += SLICE) {
+      const drafts = await draftsOf(all.slice(from, from + SLICE));
+      const [first, ...rest] = drafts;
+      if (first !== undefined) {
+        const why = whyOf(await store(at, first, ...rest));
+        if (why !== null) {
+          return { count, why };
+        }
+        count += drafts.filter(isCounted).length;
+      }
+    }
+    return { count, why: null };
+  };
+  const changing = (lastOf.get(at.client) ?? Promise.resolve()).then(work, work);
+  lastOf.set(at.client, changing);
+  return changing;
+}
+
+export function trash(at: At, records: readonly RecordId[], trashed: boolean): Promise<Changed> {
+  const chosen = new Set(records);
+  return inSlices(
+    at,
+    records,
+    async (slice) => {
+      const all = trashed ? slice : await withBelow(at, await inTrash(at, slice));
+      const question = { ask: "cell", library: at.library, records: all, cell: "trashed" } as const;
+      return (await ask(at.client, question)).flatMap(({ record, cell }) => {
+        const isTrashed = cell.text === "here" && cell.value === true;
+        const next = chosen.has(record) ? trashed : isTrashed;
+        return cell.text === "here" && (next !== isTrashed || !chosen.has(record))
+          ? [{ type: "record.trash" as const, record, trashed: next, base: cell.base }]
+          : [];
+      });
+    },
+    (draft) => "record" in draft && chosen.has(draft.record),
+  );
+}
+
+const withBelow = async (at: At, records: readonly RecordId[]) =>
+  (await familyOf(at, records)).map(({ record }) => record);
+
+export async function collect(
+  at: At,
+  records: readonly RecordId[],
+  collection: RecordId,
+  present: boolean,
+): Promise<Changed> {
+  let isRefused = false;
+  const { count, why } = await inSlices(at, records, async (slice) => {
+    const cell = `collection:${collection}` as const;
+    const question = { ask: "cell", library: at.library, records: slice, cell } as const;
+    const rows = await ask(at.client, question);
+    isRefused ||= present && rows.some(({ kind }) => kind !== "item");
+    return rows.flatMap(({ record, kind, cell }) =>
+      kind === "item" && cell.text === "here" && (cell.value === true) !== present
+        ? [{ type: "item.collect" as const, item: record, collection, present, base: cell.base }]
+        : [],
+    );
+  });
+  return { count, why: why ?? (isRefused ? texts.act.onlyItems : null) };
+}
+
+export async function inTrash(
+  { client, library }: At,
+  records: readonly RecordId[],
+): Promise<RecordId[]> {
+  const rows = await ask(client, { ask: "cell", library, records, cell: "trashed" });
+  return rows.flatMap(({ record, cell }) =>
+    cell.text === "here" && cell.value === true ? [record] : [],
+  );
+}
+
+export const familyOf = ({ client, library }: At, records: readonly RecordId[]) =>
+  ask(client, { ask: "family", library, records });
+
+export const purge = (at: At, family: readonly FamilyRow[]): Promise<Changed> =>
+  inSlices(at, family, (slice) =>
+    slice.map(({ record, seen }) => ({ type: "record.purge", record, seen })),
+  );
+
+export async function createItem(
+  at: At,
+  type: ItemType,
+  collection: RecordId | null,
+): Promise<{ item: RecordId; why: string | null }> {
+  const item = at.client.newRecord(at.library);
+  const drafts: Many<Draft> = [{ type: "item.create", item, values: { type } }];
+  if (collection !== null) {
+    drafts.push({ type: "item.collect", item, collection, present: true, base: unset });
+  }
+  return { item, why: whyOf(await store(at, ...drafts)) };
+}
+
+export async function createLink(
+  at: At,
+  parent: RecordId | null,
+  { url, title }: { url: string; title: string },
+): Promise<{ attachment: RecordId; why: string | null }> {
+  const attachment = at.client.newRecord(at.library);
+  const values = { url, title: title || (addressOf(url)?.host ?? url) };
+  const draft: Draft = { type: "attachment.create", attachment, parent, values };
+  return { attachment, why: whyOf(await store(at, draft)) };
+}
+
+export async function createCollection(
+  at: At,
+  parent: RecordId | null,
+  name: string,
+): Promise<{ collection: RecordId; why: string | null }> {
+  const collection = at.client.newRecord(at.library);
+  const draft: Draft = { type: "collection.create", collection, parent, values: { name } };
+  return { collection, why: whyOf(await store(at, draft)) };
+}
+
+export async function attachFile(
+  { client, library }: At,
+  attachment: RecordId,
+  base: Base,
+  file: File,
+): Promise<string | null> {
+  const { refused } = texts.file;
+  try {
+    const answer = await client.attach(library, attachment, base, file);
+    if (answer.saved) {
+      return null;
+    }
+    const { why } = answer;
+    return why === "empty" || why === "too large"
+      ? refused[why](file.name)
+      : whyNot({ saved: false, why });
+  } catch (failure) {
+    console.error(failure);
+    return refused.unread(file.name);
+  }
+}
+
+const isReadable = (file: File) =>
+  file
+    .slice(0, 1)
+    .arrayBuffer()
+    .then(
+      ({ byteLength }) => byteLength === 1,
+      () => false,
+    );
+
+export async function addFiles(
+  at: At,
+  parent: RecordId | null,
+  files: readonly File[],
+): Promise<Changed & { readonly last: RecordId | null }> {
+  const { refused } = texts.file;
+  let count = 0;
+  let last: RecordId | null = null;
+  const why: string[] = [];
+  for (const file of files) {
+    if (file.size > limits.fileBytes) {
+      why.push(refused["too large"](file.name));
+    } else if (!(await isReadable(file))) {
+      why.push(refused.empty(file.name));
+    } else {
+      const attachment = at.client.newRecord(at.library);
+      const values = { title: file.name.toWellFormed() };
+      const draft: Draft = { type: "attachment.create", attachment, parent, values };
+      const failed =
+        whyOf(await store(at, draft)) ?? (await attachFile(at, attachment, unset, file));
+      if (failed === null) {
+        count += 1;
+        last = attachment;
+      } else {
+        why.push(failed);
+      }
+    }
+  }
+  return { count, last, why: why.length === 0 ? null : why.join(" ") };
+}
+
+export const cleaned = (text: string) => text.trim().toWellFormed();
+
+export function cleanedCreators(creators: readonly Creator[]): Creator[] | null {
+  const kept = creators
+    .map((creator): Creator => {
+      const { role } = creator;
+      if (creator.name !== undefined) {
+        return { role, name: cleaned(creator.name) };
+      }
+      const [family, given] = [cleaned(creator.family), cleaned(creator.given ?? "")];
+      return given === "" ? { role, family } : { role, family, given };
+    })
+    .filter(({ name, family, given }) => name || family || given);
+  return kept.some(({ name, family }) => !name && !family) ? null : kept;
+}
+
+export function belowOf(rows: readonly CollectionRow[], top: RecordId): ReadonlySet<RecordId> {
+  const found = new Set([top]);
+  let size = 0;
+  while (size !== found.size) {
+    size = found.size;
+    for (const { record, parent } of rows) {
+      if (parent !== null && found.has(parent)) {
+        found.add(record);
+      }
+    }
+  }
+  return found;
+}
+
+export function countOf(family: readonly FamilyRow[]): readonly (readonly [Kind, number])[] {
+  return [...Map.groupBy(family, ({ kind }) => kind)].map(([kind, rows]) => [kind, rows.length]);
+}

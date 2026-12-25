@@ -83,11 +83,14 @@ starts before 1109, except 1111, 1116 and 1120.
 1302 is done. The [README](../README.md#install-on-nixos) says how to install both, and a
 [VM check](TESTING.md#nixos-vm-checks) does it with Chromium and Firefox.
 
-1303 and 1304 can run side by side.
+1303 is done. [DESIGN.md](DESIGN.md#the-library) describes the screens, and
+[GATE.md](GATE.md#1303-the-screens-with-100000-items) has their times. A
+[trial](TESTING.md#the-library-in-a-browser) does the work of the row with and without a
+connection in Chromium and Firefox.
 
 1305 is done. [DESIGN.md](DESIGN.md#the-pdf-reader) describes the reader and the form of an
 annotation. A [trial](TESTING.md#the-pdf-reader-in-a-browser) plays each sentence of the row in Chromium and
-Firefox. No screen of the client opens the reader yet. Task 1303 does that.
+Firefox.
 
 ## Phase 4: alpha candidate
 

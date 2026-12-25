@@ -990,9 +990,9 @@ an operator runs the bucket tests against another server.
 `client/` holds a TypeScript package that Vite builds into static files. The
 flake output `xotero-client` contains them. The package has the types of the API, a
 local database, the sync that fills the database and sends the edits of the user, and the
-[page](#the-page) around them. A user signs in there and sees the libraries and the state of
-the sync. The items have no screen yet. The last part of this chapter says
-[what else is missing](#what-the-client-does-not-do-yet).
+[page](#the-page) around them. A user signs in there and works with the
+[entries of a library](#the-library), with and without a connection. The last part of this
+chapter says [what is missing](#what-the-client-does-not-do-yet).
 
 ### Types from the server
 
@@ -1095,11 +1095,13 @@ these functions in a browser.
 | `host/builds.ts` | The order in which the device met the builds of the client |
 | `host/trusted.ts` | The addresses from which a worker may start |
 | `frame/` | The page: where it is, its notices, its texts and its updates |
+| `library/` | The screens of a library: its sidebar, its list, the entry beside the list, and the edits that they make |
 | `reader/` | The [PDF reader](#the-pdf-reader) and its annotations |
-| `ui/` | The button, the dialog and the notice, in the style of shadcn/ui |
+| `ui/` | The button, the menu, the dialog and the notice, in the style of shadcn/ui. `ui/live.ts` has the hooks that read a value of the tab |
 | `sw/` | The service worker |
 
-`client/src/imports.test.ts` holds the table of the imports that each module may have.
+`client/src/imports.test.ts` holds the table of the imports that each module may have. It also
+fails when the imports of code form a cycle. An import of a type alone does not count.
 
 ### A change of the local schema
 
@@ -1217,9 +1219,30 @@ the line, so that a device that already holds the cell loads the library again.
 
 ### What a screen reads
 
-A screen asks a question of `core/read.ts` and gets a typed answer: `state`, `libraries`,
-`list`, `record`, `annotations`, `collections`, `tags` or `kept`. `watch` in `host/tab.ts` asks
-again when something that the answer depends on has changed.
+A screen asks a question of `core/read.ts` and gets a typed answer. `watch` in `host/tab.ts`
+asks again when something that the answer depends on has changed.
+
+| Question | Answer |
+| --- | --- |
+| `state` | The session, the connection, what waits and what needs a decision |
+| `libraries` | The libraries with their state and the rights of the user |
+| `list` | The number of the entries in one order, and the rows of a window |
+| `ids` | The ids of a part of that order |
+| `place` | The index of a record in that order |
+| `record` | Every cell of a record, its children, and who added it |
+| `cell` | One cell of each of many records |
+| `family` | The given records and all below them, each child before its parent |
+| `annotations` | The annotations of an attachment, with who made each |
+| `collections` | The collections in the order of their names |
+| `tags` | The tags with their colour and the number of their items |
+| `kept` | The edits and files that need a decision |
+
+- A list holds items, and the notes and files without a parent. The server keeps the
+  collections and tags for items only, so a list of either has only items. The trash has
+  records of every kind.
+- Each order of the list has an index on `entry`. SQLite then sorts no rows, except to put the
+  notes and files without a parent among the items.
+- Each row of `family` has `seen`, which a permanent deletion has to name.
 
 - A cell comes with its base, and an editor gives this base back with the edit. The text
   of a large note that has not arrived has no base, so the compiler refuses to edit it.
@@ -1233,7 +1256,8 @@ again when something that the answer depends on has changed.
   account of the user, and `learnLibraries` in `core/copy.ts` keeps it in the table `meta`. A new
   device therefore knows it before it shows a library. A copy that was stored before the server
   named the account has none until its next list. Until then the device takes the account from a
-  record of the personal library or from an edit of its own that the server has.
+  record of the personal library or from an edit of its own that the server has. `added.mine` of `record`
+  says by the same rule whether the user added the entry.
 - `state` has the number of waiting edits, the number of `files` on their way, and the days
   that the oldest edit without an outcome has left. `soon` is true when these are 14 or fewer.
   The owner looks at this age with each heartbeat, so a screen that stays open gets the warning
@@ -1244,7 +1268,11 @@ again when something that the answer depends on has changed.
   The owner keeps the order of the last four lists. While records change, it computes an
   order again at most twice a second.
 - A search looks at the title, the creators, the publication, the date, the identifiers and the
-  tags. It does not look at abstracts, notes or files.
+  tags. It does not look at abstracts, notes or files. It finds a note or file without a parent
+  by its title only.
+- `search` in `host/tab.ts` looks for words in the text of files. The owner asks the server,
+  because only the owner has the tokens, and stores nothing. An empty answer, a refusal, a search
+  that was too slow and a missing connection are four different answers.
 - A collection is shown while neither it nor one above it is in the trash.
 
 ### The lanes of the sync
@@ -1578,20 +1606,116 @@ first. It is a function without side effects. `frame/texts.ts` holds the texts o
 second language would be a second object of the same type. One text is in `index.html`, because
 the page shows it before a script runs.
 
-The page shows the number of changes that wait for a decision, and not the changes.
+The page shows the number of changes that wait for a decision, and not the changes. A field with
+such a change says so and leads there.
 
 React draws the page. The components are plain functions over CSS with variables for the light
 and the dark theme, which follows the system. The dialog is the `<dialog>` of the browser, which
-keeps the focus inside and closes with Escape. The linter checks the names and roles for screen
-readers.
+keeps the focus inside and closes with Escape. When it closes, the focus goes back to where it
+was. The linter checks the names and roles for screen readers.
+
+A button that works for a while has `aria-disabled` and not `disabled`, because a browser takes the
+focus from a disabled button. When the control that has the focus goes away in the entry beside the
+list or among the tags, `library/focus.ts` gives the focus to the part of the page that held it.
+
+### The library
+
+`library/view.tsx` holds what the user looks at: the place, the tags, the words, the order and the
+selected records. The sidebar, the list and the entry beside the list get their data through
+`watch` and share one context, `library/desk.ts`.
+
+**The list.** It draws the blocks of 50 rows that are near the window and leaves the others out. A
+row has a fixed height, so the height of the whole list needs no measurement. While a new order is
+computed, the list shows the old one, and it changes the number of rows and the rows together. A
+key that the user types meanwhile replaces the order that is not asked for yet, so the database
+never works on more than one old search. An answer for a place that the user has left is not shown.
+
+The selection holds ids, and only the active row has an index. When a change moves this row, the
+list asks for its `place`. A range asks for `ids`, so 100,000 entries can be selected without their
+rows. After a deletion the list selects the next row, unless the user has selected something else in
+the meantime.
+
+The keys of the list take effect one after the other, and they wait while a new order is computed.
+With Control, an arrow moves the active row and leaves the selection, and Space adds the row or
+takes it out. New words, tags or another place take out of the selection what the list no longer
+has. The key Delete looks again, so it never deletes an entry that the list does not show.
+
+**The entry beside the list.** One answer brings all of it but the titles of the related items. A
+second question brings those. Until its answer is here, the list of the related items has
+`aria-busy`, because a list that still loads looks like the list of an item without relations.
+
+**A field.** `Typing` in `library/typing.ts` holds a text from the first key until the store has
+it:
+
+1. The first change takes the base of the value that the user saw. A value that arrives later from
+   another device does not change this base, so the server can see the conflict.
+2. The text is stored when the user leaves the field or presses Enter. Escape brings the stored
+   value back.
+3. If the text breaks a rule or the disk is full, the text stays with the reason. It is still there
+   when the user comes back to the entry, and the tab objects to being closed.
+
+The creators are one cell, so the whole group of fields is one text.
+
+**A tag, a collection, a relation and the type** are stored with one click. `Chain` in
+`library/chain.ts` remembers the click until the screen shows its result. The same click again
+sends nothing. Another value goes out on the version that the first one got. Two quick clicks are
+therefore no conflict.
+
+**A change of the type.** `library/types.ts` has the fields that the screen shows for each type.
+They are those that the server fills when it takes an item over from Zotero. Each field is a cell
+of its own, so a change of the type deletes no value. A field that the new type does not have is no
+longer shown, and a dialog names the filled ones first. They are back when the type is changed
+back.
+
+**Many records at once.** `library/edits.ts` sends them in edits of 200 commands. Another edit can
+come between two of them, and a full disk stops the rest. The message says how many were changed.
+One such change begins when the one before is stored, so a second click finds nothing left to do.
+Only an item can be in a collection. The message says so when the selection holds a file or a note.
+
+**The trash.** An item in the trash keeps its notes and files, and they are not listed beside it. A
+note or file that was put there by itself is listed. If its item is in the trash too, restoring the
+note or file alone shows it with its item and not in the library.
+
+A restore also writes the cell `trashed` of everything below the record, with the value that it
+has. Each of them gets a new version. A permanent deletion that another device made before it knew
+of the restore then names old versions, and the server refuses it for the files as well as for the
+item. Any other change of the item protects only the item. The deletion then takes its notes and
+files, and the item stays in the trash.
+
+**A permanent deletion.** The dialog names only records that are in the trash at that moment, and
+counts what goes with them. The children go first, because the server refuses to delete a parent
+that has some. The annotations of a file are its children, so they go before the file. One deletion
+takes at most 5,000 chosen records, because the tab has to name what the user saw of each.
+
+**Files.** "Open" shows a PDF in the [reader](#the-pdf-reader), over the library. A file is a PDF
+when its type is `application/pdf`. The same test decides whether the client reads its text. When
+the reader closes, the focus goes back to the button that opened it. If the entry of the file went
+away meanwhile, the focus goes to the list.
+
+"Download" saves a file of any type to the disk of the user, and the page opens no other type
+itself. Its bytes get the type `application/octet-stream`, so a file with a script does not
+run at the origin of the client. Beside the name stands whether the bytes are on the device, kept
+for offline use, on their way, or only at the server.
+
+The style sheets of the library and of the reader are both loaded when the page starts. A class
+that both use would get two meanings, so a test compares their names.
+
+**Texts of other people.** React puts every value into the page as text. `plain` in
+`library/plain.ts` removes line breaks and the characters that turn the direction of a text, so a
+file name cannot hide its ending. Only an address with `http` or `https` becomes a link. It opens in
+a new tab without `opener`.
+
+**Rights.** Without the right to write, the screen has no field, button, menu or key that edits.
+Without the right to files it does not offer to add one or to download one.
 
 ### The PDF reader
 
 `Reader` in `client/src/reader/reader.tsx` shows the PDF of one attachment over the whole window.
-It draws the pages in the window and one page on each side. It has zoom, rotation, page labels, the
-table of contents, small pages, a search and a list of the annotations. Everything except a drawing
-works with the keyboard. The text cursor selects words. With another tool in hand, Enter puts a mark
-into the middle of the window, and the arrows move it from there.
+The [library](#the-library) opens it from the entry of a file. It draws the pages in the window and
+one page on each side. It has zoom, rotation, page labels, the table of contents, small pages, a
+search and a list of the annotations. Everything except a drawing works with the keyboard. The text
+cursor selects words. With another tool in hand, Enter puts a mark into the middle of the window,
+and the arrows move it from there.
 
 **PDF.js** runs in a worker and nowhere else. The tab gets pictures and letters, so nothing of a
 PDF reaches the document of the page as HTML. The worker runs no script of the file, reads no XFA
@@ -1806,8 +1930,13 @@ session this way.
   one that its own tab has not stored after 5 seconds. The sign-out drops it, and `attach` answers
   `signing out`.
 - **The names of accounts and groups.** No answer of the server that the client reads holds
-  them. The page shows the last six digits of the id of the library, and the reader the last six
-  of the account that made an annotation.
+  them. The page shows the last six digits of the id of the library, and of the account that added
+  an entry or made an annotation. For the account of the user it says "you".
+- **Notes.** The page shows the text of a note without its form, and creates and edits none. Task
+  1304 has the notes and the changes that wait for a decision.
+- **Moving a file.** A file or a note cannot be moved from one item to another.
+- **Dragging out of a collection.** An item goes into a collection by dragging, and leaves it by the
+  menu, the button or the keys only.
 - **The reader.** It opens no second file beside the first, shows no preview of a reference,
   writes no annotation into the PDF and does not read those of other programs.
 - **The text of a change that a sign-out would lose.** The question gives the number of changes and

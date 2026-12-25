@@ -5,6 +5,7 @@ import {
   type CommandId,
   type LibraryId,
   limits,
+  type Matches,
   type RecordId,
   type RefreshToken,
   type Rule,
@@ -134,6 +135,12 @@ export type Linked =
       readonly url: null;
       readonly why: "no file" | "missing" | "denied" | "not reached" | "replaced" | Refused;
     };
+export type Found =
+  | Matches
+  | {
+      readonly attachments: null;
+      readonly why: "denied" | "slow" | "not reached" | "signed out" | Refused;
+    };
 
 export interface Asks {
   ask: { question: Question; after: number | null };
@@ -142,6 +149,7 @@ export interface Asks {
   file: { which: Which; pin: boolean };
   link: { library: LibraryId; attachment: RecordId; sha256: Sha256 };
   unpin: { library: LibraryId; attachment: RecordId };
+  search: { library: LibraryId; words: string };
   dismiss: { kept: Losses };
   losses: Record<never, never>;
   leave: { accepted: Parting };
@@ -155,6 +163,7 @@ export interface Replies {
   file: Opened;
   link: Linked;
   unpin: null;
+  search: Found;
   dismiss: null;
   losses: Parting;
   leave: Parting;
@@ -994,6 +1003,8 @@ function own(place: Place, setting: Setting): Owner {
           }),
         );
         return null;
+      case "search":
+        return searched(ask);
       case "dismiss":
         kept(
           db.change((tx) => {
@@ -1183,20 +1194,26 @@ function own(place: Place, setting: Setting): Owner {
       throw failure;
     }
   };
-  const signed = async (params: {
+  const signed = async <R extends "download" | "search">(
+    route: R,
+    request: Calls[R]["request"],
+  ): Promise<Result<Calls[R]["answer"]>> => {
+    const ask = () => call({ origin, token: line.token() }, route, request, soon(stop.signal));
+    const result = await ask();
+    if (!result.ok && result.failure.kind === "refused" && result.failure.status === 401) {
+      refresh();
+      await Promise.race([refreshed, new Promise((resolve) => setTimeout(resolve, SOON))]);
+      return ask();
+    }
+    return result;
+  };
+  const address = async (params: {
     library: LibraryId;
     attachment: RecordId;
   }): Promise<
     { url: string } | { url: null; why: "denied" | "missing" | "no file" | "not reached" }
   > => {
-    const ask = () =>
-      call({ origin, token: line.token() }, "download", { params }, soon(stop.signal));
-    let result = await ask();
-    if (!result.ok && result.failure.kind === "refused" && result.failure.status === 401) {
-      refresh();
-      await Promise.race([refreshed, new Promise((resolve) => setTimeout(resolve, SOON))]);
-      result = await ask();
-    }
+    const result = await signed("download", { params });
     if (result.ok) {
       return { url: result.answer.url };
     }
@@ -1216,18 +1233,43 @@ function own(place: Place, setting: Setting): Owner {
     attachment,
     sha256,
   }: Extract<Ask, { do: "link" }>): Promise<Linked | undefined> => {
-    const found = await signed({ library, attachment });
+    const found = await address({ library, attachment });
     if (isDone()) {
       return undefined;
     }
     const isSame = found.url === null || new URL(found.url).pathname.endsWith(`/${sha256}`);
     return isSame ? found : { url: null, why: "replaced" };
   };
+  const searched = async ({
+    library,
+    words,
+  }: Extract<Ask, { do: "search" }>): Promise<Found | undefined> => {
+    if (live() === null) {
+      return { attachments: null, why: "signed out" };
+    }
+    const result = await signed("search", { params: { library }, query: { q: words } });
+    if (isDone()) {
+      return undefined;
+    }
+    if (result.ok) {
+      return result.answer;
+    }
+    const status = result.failure.kind === "refused" ? result.failure.status : 0;
+    const why =
+      status === 401
+        ? "signed out"
+        : status >= 500
+          ? "slow"
+          : status === 0
+            ? "not reached"
+            : "denied";
+    return { attachments: null, why };
+  };
   const download = async (
     params: { library: LibraryId; attachment: RecordId },
     sha256: Sha256,
   ): Promise<Extract<Opened, { file: null }>["why"] | null> => {
-    const found = await signed(params);
+    const found = await address(params);
     if (found.url === null) {
       return found.why;
     }

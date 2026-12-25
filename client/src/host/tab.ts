@@ -14,6 +14,7 @@ import type {
   Attached,
   Build,
   Linked,
+  Found,
   Message,
   Opened,
   Order,
@@ -25,7 +26,9 @@ import type {
 } from "./owner.ts";
 import type { Parting } from "./parting.ts";
 
-export type { Attached, Linked, Opened, Saved, Which } from "./owner.ts";
+export type { Attached, Found, Linked, Opened, Saved, Which } from "./owner.ts";
+
+export const unset = { version: null } as Base;
 
 export interface Live<T> {
   get(): T | undefined;
@@ -40,6 +43,7 @@ export interface Client {
   file(which: Which, pin?: boolean): Promise<Opened>;
   link(library: LibraryId, attachment: RecordId, sha256: Sha256): Promise<Linked>;
   unpin(library: LibraryId, attachment: RecordId): Promise<void>;
+  search(library: LibraryId, words: string): Promise<Found>;
   login(tokens: Tokens): Promise<Replies["login"]>;
   dismiss(kept: Losses): Promise<void>;
   losses(): Promise<Parting>;
@@ -205,7 +209,7 @@ export async function open(
 
   const show = (one: Watched, answer: Answer<Question>) => {
     const isKnown = one.question.ask !== "state" || stored || one.asOf === calls;
-    one.answer = isKnown ? answer : ({ ...answer, saved: false } as Answer<Question>);
+    one.answer = isKnown ? answer : { ...(answer as StateAnswer), saved: false };
     for (const each of one.changed) {
       each();
     }
@@ -487,6 +491,11 @@ export async function open(
     unpin: async (library, attachment) => {
       await request("unpin", { library, attachment });
     },
+    search: (library, words) =>
+      request("search", { library, words }).catch((failure) => ({
+        attachments: null,
+        why: whyOver(failure).why,
+      })),
     login: (tokens) => login(tokens, false),
     dismiss: async (kept) => {
       await request("dismiss", { kept });

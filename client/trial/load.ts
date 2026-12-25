@@ -147,7 +147,8 @@ function feedOf(items: number) {
     cells += Object.values(values).filter((value) => value !== undefined).length;
   };
   for (const made of records(items)) {
-    add(made, { ...made.cells, purged: false }, "2026-01-01T00:00:00Z");
+    const time = new Date(Date.UTC(2020, 0, 1) + entries.length * 60_000).toISOString();
+    add(made, { ...made.cells, purged: false }, time);
     for (const member of made.members) {
       add(made, { [member]: true });
     }
@@ -178,6 +179,7 @@ function feedOf(items: number) {
 
 type Task =
   | { readonly load: Tokens; readonly list?: ListQuestion }
+  | { readonly screens: string }
   | { readonly open: string; readonly ask: typeof questions };
 
 const page = `
@@ -225,6 +227,143 @@ if (load) {
 await fetch("/done", { method: "POST", body: JSON.stringify(took) });
 `;
 
+const screens = `
+import "/src/frame/frame.css";
+import "/src/library/library.css";
+import { createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { Library } from "/src/frame/library.tsx";
+import { open } from "/src/host/tab.ts";
+for (const failure of ["error", "unhandledrejection"]) {
+  window.addEventListener(failure, ({ message, reason }) => {
+    const said = String(reason?.stack ?? message);
+    void fetch("/done", { method: "POST", body: JSON.stringify({ said }) });
+  });
+}
+const { screens: account } = await (await fetch("/task")).json();
+const from = performance.now();
+const took = {};
+const live = (value) => ({ get: () => value, subscribe: () => () => {} });
+const frames = (many) => new Promise((done) => {
+  const next = () => (many-- > 0 ? requestAnimationFrame(next) : done());
+  next();
+});
+const all = (selector) => [...document.querySelectorAll(selector)];
+const until = async (holds) => {
+  while (!holds()) {
+    await frames(1);
+  }
+};
+const client = await open({ account }, location.origin);
+const state = client.watch({ ask: "state" });
+const libraries = client.watch({ ask: "libraries" });
+state.subscribe(() => {});
+libraries.subscribe(() => {});
+await until(() => state.get() && libraries.get());
+const updates = { stage: live("none"), look: () => {}, take: () => {} };
+const place = { at: "open", client, state, libraries };
+createRoot(document.getElementById("root")).render(createElement(Library, { place, frame: {}, updates }));
+await until(() => all("tr[data-record]").length > 0);
+await frames(1);
+took["first rows"] = performance.now() - from;
+const grid = document.querySelector("[role=grid]");
+took.total = Number(grid.getAttribute("aria-rowcount")) - 1;
+await until(() => all(".tag-button").length > 0);
+took["first rows and tags"] = performance.now() - from;
+const quiet = 600;
+const settled = async (work) => {
+  await new Promise((done) => setTimeout(done, quiet));
+  let last = null;
+  const watching = new MutationObserver(() => {
+    last = performance.now();
+  });
+  watching.observe(grid, { subtree: true, childList: true, attributes: true, characterData: true });
+  const began = performance.now();
+  work();
+  while (last === null || performance.now() - last < quiet) {
+    if (performance.now() - began > 20_000) {
+      throw new Error("the list did not change");
+    }
+    await new Promise((done) => setTimeout(done, 20));
+  }
+  watching.disconnect();
+  return last - began;
+};
+const search = document.querySelector(".search input");
+const typed = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+const type = (text) => {
+  typed.call(search, text);
+  search.dispatchEvent(new InputEvent("input", { bubbles: true }));
+};
+const keys = [];
+for (const word of ["protein", "river"]) {
+  for (let at = 1; at <= word.length; at += 1) {
+    keys.push(await settled(() => type(word.slice(0, at))));
+  }
+  keys.push(await settled(() => type("")));
+}
+took["a key in the search, median"] = keys.toSorted((a, b) => a - b)[keys.length >> 1];
+took["a key in the search, slowest"] = Math.max(...keys);
+took["a word typed at 100 ms for each key"] = await (async () => {
+  let ended = 0;
+  let began = 0;
+  const whole = await settled(() => {
+    began = performance.now();
+    [..."coastal"].forEach((_, at) => setTimeout(() => {
+      type("coastal".slice(0, at + 1));
+      ended = performance.now();
+    }, at * 100));
+  });
+  return whole - (ended - began);
+})();
+await settled(() => type(""));
+const head = (name) => all("th button").find(({ textContent }) => textContent.startsWith(name));
+for (const name of ["Year", "Creator", "Added", "Title"]) {
+  took["order by " + name] = await settled(() => head(name).click());
+}
+took["turned round"] = await settled(() => head("Title").click());
+await new Promise((done) => setTimeout(done, quiet));
+const row = all("tr[data-record]")[3];
+const title = row.querySelector("bdi").textContent;
+const clicked = performance.now();
+row.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+await until(() => document.querySelector(".pane textarea")?.value === title);
+await frames(1);
+took["the entry of a row"] = performance.now() - clicked;
+const shelf = document.querySelector("[role=treeitem]");
+took["a collection"] = await settled(() => shelf.click());
+took["back to all items"] = await settled(() => document.querySelector(".side button").click());
+took["a tag"] = await settled(() => all(".tag-button")[0].click());
+await settled(() => all(".tag-button")[0].click());
+const scroll = async (step, many) => {
+  let longest = 0;
+  let empty = 0;
+  let last = await new Promise(requestAnimationFrame);
+  for (let frame = 0; frame < many; frame += 1) {
+    grid.scrollTop += step;
+    const now = await new Promise(requestAnimationFrame);
+    longest = Math.max(longest, now - last);
+    last = now;
+    const { left, top, height } = grid.getBoundingClientRect();
+    const hit = document.elementFromPoint(left + 40, top + height / 2);
+    empty += hit?.closest("tr[data-record]") ? 0 : 1;
+  }
+  return { longest, empty };
+};
+grid.scrollTop = 0;
+await frames(30);
+const slow = await scroll(60, 300);
+took["scrolling 2 rows for each frame, longest frame"] = slow.longest;
+took["scrolling 2 rows for each frame, frames without rows"] = slow.empty;
+const fast = await scroll(280, 300);
+took["scrolling 10 rows for each frame, longest frame"] = fast.longest;
+took["scrolling 10 rows for each frame, frames without rows"] = fast.empty;
+took["a jump to the middle"] = await settled(() => {
+  grid.scrollTop = grid.scrollHeight / 2;
+});
+await fetch("/done", { method: "POST", body: JSON.stringify(took) });
+`;
+
 async function buildPage(folder: string): Promise<void> {
   const entry = "virtual:load";
   await build({
@@ -235,7 +374,7 @@ async function buildPage(folder: string): Promise<void> {
       {
         name: "load",
         resolveId: (id) => (id === entry ? id : null),
-        load: (id) => (id === entry ? page : null),
+        load: (id) => (id === entry ? (given.screens ? screens : page) : null),
       },
     ],
     build: {
@@ -243,19 +382,27 @@ async function buildPage(folder: string): Promise<void> {
       emptyOutDir: true,
       target: "esnext",
       modulePreload: false,
-      rollupOptions: { input: entry, output: { entryFileNames: "page.js" } },
+      rollupOptions: {
+        input: entry,
+        output: { entryFileNames: "page.js", assetFileNames: "assets/[name][extname]" },
+      },
+      assetsInlineLimit: 0,
     },
     worker: { format: "es" },
   });
+  const styles = readdirSync(join(folder, "assets")).find((name) => name.endsWith(".css")) ?? "";
   writeFileSync(
     join(folder, "index.html"),
-    '<!doctype html><title>load</title><script type="module" src="/page.js"></script>',
+    `<!doctype html><title>load</title><link rel="stylesheet" href="/assets/${styles}">
+     <div id="root"></div><script type="module" src="/page.js"></script>`,
   );
 }
 
 const contentTypes: Record<string, string> = {
   ".html": "text/html",
   ".js": "text/javascript",
+  ".css": "text/css",
+  ".svg": "image/svg+xml",
   ".wasm": "application/wasm",
 };
 
@@ -378,11 +525,19 @@ const limits: Record<string, number> = {
 
 const settled = 5000;
 const flags = {
-  firefox: (profile: string) => ["-no-remote", "-headless", "-profile", profile],
+  firefox: (profile: string) => [
+    "-no-remote",
+    "-headless",
+    "-width=1440",
+    "-height=900",
+    "-profile",
+    profile,
+  ],
   chromium: (profile: string) => [
     "--headless",
     "--no-sandbox",
     "--no-first-run",
+    "--window-size=1440,900",
     `--user-data-dir=${profile}`,
   ],
 };
@@ -436,7 +591,7 @@ const tokens = (remember: boolean) =>
     remember,
   }) as Tokens;
 
-async function measured(binary: string, browser: Browser, origin: string, items: number) {
+function profileFor(): string {
   const profile = mkdtempSync(join(tmpdir(), "load-profile-"));
   writeFileSync(
     join(profile, "user.js"),
@@ -444,6 +599,38 @@ async function measured(binary: string, browser: Browser, origin: string, items:
       .map(([name, value]) => `user_pref("${name}", ${value});\n`)
       .join(""),
   );
+  return profile;
+}
+
+async function* screensMeasured(
+  binary: string,
+  browser: Browser,
+  origin: string,
+  items: number,
+  runs: number,
+): AsyncGenerator<Took> {
+  const profile = profileFor();
+  const options = flags[browser](profile);
+  try {
+    given.screens = false;
+    await buildPage(folder);
+    await visit(binary, options, origin, { load: tokens(true) });
+    given.screens = true;
+    await buildPage(folder);
+    for (let left = runs; left > 0; left -= 1) {
+      const { total, ...took } = (await visit(binary, options, origin, { screens: home })).took;
+      if (total !== items) {
+        throw new Error(`the list has ${total} of ${items} items: ${JSON.stringify(took)}`);
+      }
+      yield took;
+    }
+  } finally {
+    await rm(profile, { recursive: true, force: true, maxRetries: 5 });
+  }
+}
+
+async function measured(binary: string, browser: Browser, origin: string, items: number) {
+  const profile = profileFor();
   const options = flags[browser](profile);
   try {
     if (given["without-box"]) {
@@ -483,6 +670,7 @@ const { values: given } = parseArgs({
     runs: { type: "string", default: "10" },
     items: { type: "string", default: "100000" },
     "without-box": { type: "boolean", default: false },
+    screens: { type: "boolean", default: false },
   },
 });
 const driver = process.env["PLAYWRIGHT_DRIVER"];
@@ -503,7 +691,15 @@ const desk: Desk = { task: () => {}, done: () => {} };
 const { server, origin } = await serve(folder, feed, desk);
 const runs: Took[] = [];
 try {
-  for (let left = Number(given.runs); left > 0; left -= 1) {
+  if (given.screens) {
+    const binary = playwright[browser].executablePath();
+    const all = screensMeasured(binary, browser, origin, items, Number(given.runs));
+    for await (const took of all) {
+      console.log(JSON.stringify(took));
+      runs.push(took);
+    }
+  }
+  for (let left = given.screens ? 0 : Number(given.runs); left > 0; left -= 1) {
     const took = await measured(playwright[browser].executablePath(), browser, origin, items);
     console.log(JSON.stringify(took));
     runs.push(took);

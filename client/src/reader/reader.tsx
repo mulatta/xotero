@@ -7,11 +7,11 @@ import type { AnnotationRow, KeptEdit } from "../core/read.ts";
 import type { Book, Goal, Turn } from "../host/book.ts";
 import type { Client, Saved } from "../host/tab.ts";
 import { Button } from "../ui/button.tsx";
+import { useAnswer } from "../ui/live.ts";
 import { Icon, type IconName } from "./icons.tsx";
 import { LEAST, MOST, type Zoom } from "./layout.ts";
 import { useLetters } from "./letters.ts";
 import { type Changes, List } from "./list.tsx";
-import { useWatch } from "./live.ts";
 import {
   changeOf,
   colours,
@@ -41,7 +41,7 @@ export interface ReaderProps {
 
 export function Reader({ client, library, attachment, onClose }: ReaderProps) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const record = useWatch(client, { ask: "record", library, record: attachment });
+  const record = useAnswer(client, { ask: "record", library, record: attachment });
   const { opening, again, wanted } = useOpening({ client, library, attachment, record });
   useEffect(() => {
     dialog.current?.showModal();
@@ -213,9 +213,9 @@ function Open({
   const pages = useRef<PagesHandle>(null);
   const letters = useLetters(book);
   const search = useSearch(book, view.current);
-  const reading = useWatch(client, { ask: "annotations", library, attachment });
-  const kept = useWatch(client, { ask: "kept" })?.edits ?? nothingKept;
-  const row = useWatch(client, { ask: "libraries" })?.find((one) => one.library === library);
+  const reading = useAnswer(client, { ask: "annotations", library, attachment });
+  const kept = useAnswer(client, { ask: "kept" })?.edits ?? nothingKept;
+  const row = useAnswer(client, { ask: "libraries" })?.find((one) => one.library === library);
   const canMark = row?.write === true;
 
   const before = useRef<readonly Mark[]>([]);

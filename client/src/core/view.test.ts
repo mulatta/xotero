@@ -289,6 +289,24 @@ describe("the lists hold", () => {
     ]);
   });
 
+  test("the time of the creation with three digits, however many the server writes", () => {
+    const { db, home, on } = opened();
+    db.change((tx) => {
+      ["2026-01-01T08:00:00Z", "2026-01-01T08:00:00.12Z", "2026-01-01T08:00:00.123Z"].forEach(
+        (time, n) => {
+          put(tx, on, record(tx, home, n + 1), { purged: false });
+          tx.run("update cell set time = ? where record = ?", time, record(tx, home, n + 1));
+          tx.touch(record(tx, home, n + 1));
+        },
+      );
+    });
+    expect(entries(db, on).map(({ added }) => added)).toEqual([
+      "2026-01-01T08:00:00.000Z",
+      "2026-01-01T08:00:00.120Z",
+      "2026-01-01T08:00:00.123Z",
+    ]);
+  });
+
   test("three authors by the name of the first, and a book by its editor", () => {
     const { db, home, on } = opened();
     const people = (role: string, ...names: string[]) => names.map((family) => ({ role, family }));

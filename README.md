@@ -7,9 +7,9 @@ attachment bytes live in S3-compatible storage.
 The first generation served the Zotero Web API and is deleted. Its last
 revision has the tag `pre-0.0.1`. What is left is the part that the second
 generation is built on: accounts, sessions, API keys, groups and the collector
-of the bucket. No library content can be stored or read until the new API
-exists. The client in `client/` signs in, starts offline and shows the libraries
-and the state of the sync. It has no screen for the items yet.
+of the bucket. The server keeps records and files behind a [new API](docs/API.md).
+The client in `client/` finds, adds, changes and deletes the items of a library,
+with and without a connection.
 
 > **Status: in active development (pre-1.0).** Interfaces, the schema, and the
 > deployment surface may still change without notice. This pre-alpha server has

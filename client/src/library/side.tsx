@@ -1,0 +1,530 @@
+import { type DragEvent, type KeyboardEvent, type RefObject, useRef, useState } from "react";
+import type { Commands, RecordId } from "../api/generated.ts";
+import type { CollectionRow, RecordAnswer, Scope, TagRow } from "../core/read.ts";
+import { texts } from "../frame/texts.ts";
+import { unset } from "../host/tab.ts";
+import { useAnswer } from "../ui/live.ts";
+import { belowOf as underOf, type Choice, isMenuKey } from "../ui/menu.tsx";
+import { ask, useLast } from "./ask.ts";
+import { useDesk } from "./desk.ts";
+import { NameDialog, PickCollection } from "./dialogs.tsx";
+import { belowOf, createCollection, store, trash, whyOf } from "./edits.ts";
+import { useKeptFocus } from "./focus.ts";
+import { DRAGGED } from "./list.tsx";
+import { plain } from "./plain.ts";
+import { stepOf } from "./selection.ts";
+
+const SHELF = "application/x-xotero-collection";
+const TAGS = 200;
+
+type Shelf = Extract<RecordAnswer, { kind: "collection" }>;
+
+const isShelf = (scope: Scope | null, record: RecordId) =>
+  typeof scope === "object" &&
+  scope !== null &&
+  "collection" in scope &&
+  scope.collection === record;
+
+function moveIn(group: RefObject<HTMLElement | null>, event: KeyboardEvent): void {
+  const all = [...(group.current?.querySelectorAll<HTMLElement>("[data-stop]") ?? [])];
+  const now = all.indexOf(document.activeElement as HTMLElement);
+  const next = stepOf(event.key, now, all.length, 10);
+  if (next !== null && now !== -1) {
+    event.preventDefault();
+    all[next]?.focus();
+  }
+}
+
+interface Node {
+  readonly row: CollectionRow;
+  readonly level: number;
+  readonly hasMore: boolean;
+}
+
+function nodesOf(rows: readonly CollectionRow[], open: ReadonlySet<RecordId>): Node[] {
+  const below = Map.groupBy(rows, ({ parent }) => parent);
+  const nodes: Node[] = [];
+  const add = (parent: RecordId | null, level: number) => {
+    for (const row of below.get(parent) ?? []) {
+      const hasMore = below.has(row.record);
+      nodes.push({ row, level, hasMore });
+      if (hasMore && open.has(row.record)) {
+        add(row.record, level + 1);
+      }
+    }
+  };
+  add(null, 1);
+  return nodes;
+}
+
+export function Side({
+  collections,
+  scope,
+  tags,
+  onScope,
+  onTags,
+  onCollect,
+}: {
+  collections: readonly CollectionRow[];
+  scope: Scope | null;
+  tags: readonly string[];
+  onScope: (scope: Scope) => void;
+  onTags: (tags: readonly string[]) => void;
+  onCollect: (records: readonly RecordId[], collection: RecordId, name: string) => unknown;
+}) {
+  const { side } = texts;
+  return (
+    <div className="side">
+      <ul>
+        {(["all", "unfiled", "trash"] as const).map((each) => (
+          <li key={each}>
+            <button
+              type="button"
+              className="entry-button side-row"
+              aria-current={scope === each ? "true" : undefined}
+              onClick={() => onScope(each)}
+            >
+              <span className={`kind kind-${each}`} aria-hidden="true" />
+              <span className="side-name">{side[each]}</span>
+            </button>
+          </li>
+        ))}
+      </ul>
+      <Collections rows={collections} scope={scope} onScope={onScope} onCollect={onCollect} />
+      <Tags scope={scope ?? "all"} chosen={tags} onTags={onTags} />
+    </div>
+  );
+}
+
+function Collections({
+  rows,
+  scope,
+  onScope,
+  onCollect,
+}: {
+  rows: readonly CollectionRow[];
+  scope: Scope | null;
+  onScope: (scope: Scope) => void;
+  onCollect: (records: readonly RecordId[], collection: RecordId, name: string) => unknown;
+}) {
+  const desk = useDesk();
+  const { client, row: library } = desk;
+  const at = { client, library: library.library };
+  const { side } = texts;
+  const tree = useRef<HTMLDivElement>(null);
+  const [open, setOpen] = useState<ReadonlySet<RecordId>>(new Set());
+  const [stop, setStop] = useState<RecordId | null>(null);
+  const [over, setOver] = useState<RecordId | "top" | null>(null);
+  const nodes = nodesOf(rows, open);
+  const tabbed = nodes.some(({ row }) => row.record === stop) ? stop : nodes[0]?.row.record;
+
+  const setIsOpen = (record: RecordId, isOpen: boolean) => {
+    const next = new Set(open);
+    if (isOpen) {
+      next.add(record);
+    } else {
+      next.delete(record);
+    }
+    setOpen(next);
+  };
+  const focus = (record: RecordId | undefined) =>
+    setTimeout(() => tree.current?.querySelector<HTMLElement>(`[data-stop="${record}"]`)?.focus());
+  const shelfOf = async (record: RecordId): Promise<Shelf | null> => {
+    const answer = await ask(client, { ask: "record", library: at.library, record });
+    return answer?.kind === "collection" ? answer : null;
+  };
+  const create = (parent: RecordId | null) =>
+    desk.dialog(
+      <NameDialog
+        title={parent === null ? side.newCollection : side.newBelow}
+        confirm={texts.ask.create}
+        onName={async (name) => {
+          const { collection, why } = await createCollection(at, parent, name);
+          if (why === null) {
+            if (parent !== null) {
+              setIsOpen(parent, true);
+            }
+            onScope({ collection });
+          }
+          return why;
+        }}
+      />,
+    );
+  const rename = async ({ record }: CollectionRow) => {
+    const cell = (await shelfOf(record))?.cells.name;
+    if (cell?.text !== "here") {
+      return;
+    }
+    desk.dialog(
+      <NameDialog
+        title={side.rename}
+        confirm={texts.ask.save}
+        name={cell.value ?? ""}
+        onName={async (value) =>
+          value === cell.value
+            ? null
+            : whyOf(
+                await store(at, {
+                  ...{ type: "collection.set", collection: record, field: "name" },
+                  ...{ value, base: cell.base },
+                }),
+              )
+        }
+      />,
+    );
+  };
+  const put = async (record: RecordId, parent: RecordId | null): Promise<string | null> => {
+    const cell = (await shelfOf(record))?.parent;
+    if (
+      cell?.text !== "here" ||
+      cell.value === parent ||
+      belowOf(rows, record).has(parent as RecordId)
+    ) {
+      return null;
+    }
+    const why = whyOf(await store(at, { type: "record.move", record, parent, base: cell.base }));
+    if (why === null && parent !== null) {
+      setIsOpen(parent, true);
+    }
+    return why;
+  };
+  const move = ({ record, name }: CollectionRow) => {
+    const inside = belowOf(rows, record);
+    desk.dialog(
+      <PickCollection
+        title={`${side.move}: ${plain(name, 60)}`}
+        confirm={texts.ask.move}
+        rows={rows.filter((row) => !inside.has(row.record))}
+        hasTop
+        onPick={(parent) => put(record, parent)}
+      />,
+    );
+  };
+  const remove = async ({ record }: CollectionRow) => {
+    const index = nodes.findIndex(({ row }) => row.record === record);
+    const gone = belowOf(rows, record);
+    const next = nodes.slice(index).find(({ row }) => !gone.has(row.record)) ?? nodes[index - 1];
+    const { count, why } = await trash(at, [record], true);
+    desk.say(why ?? texts.act.done.trash(count));
+    if (why === null) {
+      if (
+        typeof scope === "object" &&
+        scope !== null &&
+        "collection" in scope &&
+        gone.has(scope.collection)
+      ) {
+        onScope("all");
+      }
+      if (next === undefined) {
+        desk.toList();
+      } else {
+        focus(next.row.record);
+      }
+    }
+  };
+  const choicesOf = (row: CollectionRow): Choice[] => [
+    { label: side.newBelow, run: () => create(row.record) },
+    { label: side.rename, run: () => void rename(row) },
+    { label: side.move, run: () => move(row) },
+    { label: side.remove, run: () => void remove(row) },
+  ];
+  const showMenu = (row: CollectionRow, at: Element) => {
+    const name = plain(row.name) || texts.list.untitled;
+    desk.menu(underOf(at), side.actions(name), choicesOf(row));
+  };
+  const press = (event: KeyboardEvent, { row, hasMore }: Node) => {
+    const isOpen = open.has(row.record);
+    if (event.key === "Enter" || event.key === " ") {
+      onScope({ collection: row.record });
+    } else if (event.key === "ArrowRight" && hasMore && !isOpen) {
+      setIsOpen(row.record, true);
+    } else if (event.key === "ArrowLeft" && hasMore && isOpen) {
+      setIsOpen(row.record, false);
+    } else if (event.key === "ArrowLeft" && row.parent !== null) {
+      focus(row.parent);
+    } else if (event.key === "F2" && library.write) {
+      void rename(row);
+    } else if (event.key === "Delete" && library.write) {
+      void remove(row);
+    } else if (isMenuKey(event) && library.write) {
+      showMenu(row, event.currentTarget);
+    } else {
+      moveIn(tree, event);
+      return;
+    }
+    event.preventDefault();
+  };
+  const canDrop = (event: DragEvent) =>
+    library.write && event.dataTransfer.types.some((type) => type === DRAGGED || type === SHELF);
+  const drop = async (event: DragEvent, target: CollectionRow | null) => {
+    setOver(null);
+    if (!canDrop(event)) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    const records = event.dataTransfer.getData(DRAGGED);
+    const shelf = event.dataTransfer.getData(SHELF);
+    if (records !== "" && target !== null) {
+      onCollect(JSON.parse(records), target.record, plain(target.name));
+    } else if (shelf !== "") {
+      desk.say(await put(shelf as RecordId, target?.record ?? null));
+    }
+  };
+  return (
+    <section
+      aria-label={side.collections}
+      onDragOver={(event) => {
+        if (library.write && event.dataTransfer.types.includes(SHELF)) {
+          event.preventDefault();
+          setOver("top");
+        }
+      }}
+      onDragLeave={() => setOver(null)}
+      onDrop={(event) => void drop(event, null)}
+      className={over === "top" ? "drop-now" : undefined}
+    >
+      <div className="side-head">
+        <h2>{side.collections}</h2>
+        {library.write && (
+          <button
+            type="button"
+            className="icon-button"
+            aria-label={side.newCollection}
+            title={side.newCollection}
+            onClick={() => create(null)}
+          >
+            +
+          </button>
+        )}
+      </div>
+      {rows.length === 0 && <p className="quiet">{side.noCollections}</p>}
+      <div ref={tree} role="tree" aria-label={side.collections} className="tree">
+        {nodes.map((node) => {
+          const { row, level, hasMore } = node;
+          const { record } = row;
+          const name = plain(row.name) || texts.list.untitled;
+          const isOpen = open.has(record);
+          return (
+            <div
+              key={record}
+              role="treeitem"
+              data-stop={record}
+              tabIndex={record === tabbed ? 0 : -1}
+              aria-level={level}
+              aria-expanded={hasMore ? isOpen : undefined}
+              aria-selected={isShelf(scope, record)}
+              aria-label={name}
+              className={over === record ? "side-row drop-now" : "side-row"}
+              style={{ paddingLeft: `${0.25 + Math.min(level, 8) * 0.75}rem` }}
+              onFocus={() => setStop(record)}
+              onKeyDown={(event) => press(event, node)}
+              onClick={() => onScope({ collection: record })}
+              onContextMenu={(event) => {
+                if (library.write) {
+                  event.preventDefault();
+                  event.currentTarget.focus();
+                  showMenu(row, event.currentTarget);
+                }
+              }}
+              draggable={library.write}
+              onDragStart={(event) => {
+                event.dataTransfer.effectAllowed = "copyMove";
+                event.dataTransfer.setData(SHELF, record);
+              }}
+              onDragOver={(event) => {
+                if (canDrop(event)) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setOver(record);
+                }
+              }}
+              onDrop={(event) => void drop(event, row)}
+            >
+              <span
+                aria-hidden="true"
+                className={hasMore ? "twist" : "twist twist-none"}
+                data-open={isOpen}
+                onClick={(event) => {
+                  if (hasMore) {
+                    event.stopPropagation();
+                    setIsOpen(record, !isOpen);
+                  }
+                }}
+              />
+              <span className="kind kind-collection" aria-hidden="true" />
+              <bdi className="side-name">{name}</bdi>
+              {library.write && (
+                <button
+                  type="button"
+                  className="icon-button side-more"
+                  tabIndex={-1}
+                  aria-label={side.actions(name)}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    showMenu(row, event.currentTarget);
+                  }}
+                >
+                  ⋯
+                </button>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+function shownTags(rows: readonly TagRow[], chosen: readonly string[], words: string): TagRow[] {
+  const none = { text: "here", value: null, base: unset, from: "server", kept: [] } as const;
+  const lost = chosen
+    .filter((tag) => !rows.some((row) => row.tag === tag))
+    .map((tag): TagRow => ({ tag, items: 0, color: none }));
+  const wanted = words.trim().toLocaleLowerCase();
+  const rank = ({ tag, color }: TagRow) =>
+    chosen.includes(tag) ? 0 : color.text === "here" && color.value !== null ? 1 : 2;
+  const { compare } = new Intl.Collator(undefined, { numeric: true });
+  return [...lost, ...rows]
+    .filter(({ tag }) => chosen.includes(tag) || tag.toLocaleLowerCase().includes(wanted))
+    .sort((a, b) => rank(a) - rank(b) || compare(a.tag, b.tag));
+}
+
+const colourOf = ({ color }: TagRow): string | null =>
+  color.text === "here" && /^#[0-9a-f]{6}$/.test(color.value ?? "") ? color.value : null;
+
+export function Swatch({ colour }: { colour: string | null }) {
+  return (
+    <span
+      className="tag-colour"
+      aria-hidden="true"
+      style={colour === null ? undefined : { backgroundColor: colour, borderColor: colour }}
+    />
+  );
+}
+
+function Tags({
+  scope,
+  chosen,
+  onTags,
+}: {
+  scope: Scope;
+  chosen: readonly string[];
+  onTags: (tags: readonly string[]) => void;
+}) {
+  const desk = useDesk();
+  const { client, row: library } = desk;
+  const { side } = texts;
+  const place = useRef<HTMLElement>(null);
+  useKeptFocus(place);
+  const group = useRef<HTMLDivElement>(null);
+  const [words, setWords] = useState("");
+  const [stop, setStop] = useState<string | null>(null);
+  const answer = useAnswer(client, { ask: "tags", library: library.library, scope });
+  const rows = useLast(answer) ?? [];
+  const all = shownTags(rows, chosen, words);
+  const shown = all.slice(0, TAGS);
+  const tabbed = shown.some(({ tag }) => tag === stop) ? stop : shown[0]?.tag;
+
+  const paint = async ({ tag, color }: TagRow, value: Commands["tag.color"]["color"]) => {
+    if (color.text === "here") {
+      const at = { client, library: library.library };
+      const why = whyOf(
+        await store(at, { type: "tag.color", tag, color: value, base: color.base }),
+      );
+      desk.say(why ?? texts.act.done.colour(plain(tag, 60)));
+    }
+  };
+  const showColours = (row: TagRow, at: Element) =>
+    desk.menu(underOf(at), side.colour(plain(row.tag, 60)), [
+      ...Object.entries(side.colours).map(([colour, label]) => ({
+        label,
+        mark: <Swatch colour={colour} />,
+        run: () => void paint(row, colour as `#${string}`),
+      })),
+      { label: side.noColour, mark: <Swatch colour={null} />, run: () => void paint(row, null) },
+    ]);
+  return (
+    <section ref={place} tabIndex={-1} aria-label={side.tags} className="side-tags">
+      <div className="side-head">
+        <h2>{side.tags}</h2>
+        {chosen.length > 0 && (
+          <button type="button" className="text-button" onClick={() => onTags([])}>
+            {side.clear}
+          </button>
+        )}
+      </div>
+      {rows.length === 0 && chosen.length === 0 && <p className="quiet">{side.noTags}</p>}
+      {(rows.length > 12 || words !== "") && (
+        <input
+          type="search"
+          className="side-filter"
+          aria-label={side.filter}
+          placeholder={side.filter}
+          value={words}
+          onChange={({ target }) => setWords(target.value)}
+        />
+      )}
+      <div
+        ref={group}
+        role="toolbar"
+        aria-orientation="vertical"
+        aria-label={side.tags}
+        className="tree"
+        onKeyDown={(event) => moveIn(group, event)}
+      >
+        {shown.map((row) => {
+          const { tag, items } = row;
+          const isChosen = chosen.includes(tag);
+          const name = plain(tag, 200);
+          return (
+            <div key={tag} className="side-row tag-row">
+              <button
+                type="button"
+                data-stop={tag}
+                tabIndex={tag === tabbed ? 0 : -1}
+                aria-pressed={isChosen}
+                aria-label={side.tag(name, items)}
+                className="tag-button"
+                onFocus={() => setStop(tag)}
+                onClick={() =>
+                  onTags(isChosen ? chosen.filter((one) => one !== tag) : [...chosen, tag])
+                }
+                onKeyDown={(event) => {
+                  if (library.write && isMenuKey(event)) {
+                    event.preventDefault();
+                    showColours(row, event.currentTarget);
+                  }
+                }}
+                onContextMenu={(event) => {
+                  if (library.write) {
+                    event.preventDefault();
+                    event.currentTarget.focus();
+                    showColours(row, event.currentTarget);
+                  }
+                }}
+              >
+                <Swatch colour={colourOf(row)} />
+                <bdi className="side-name">{name}</bdi>
+                <span className="about">{items.toLocaleString("en")}</span>
+              </button>
+              {library.write && (
+                <button
+                  type="button"
+                  className="icon-button side-more"
+                  tabIndex={-1}
+                  aria-label={side.colour(name)}
+                  title={side.colour(name)}
+                  onClick={({ currentTarget }) => showColours(row, currentTarget)}
+                >
+                  ⋯
+                </button>
+              )}
+            </div>
+          );
+        })}
+      </div>
+      {all.length > shown.length && <p className="quiet">{side.more(all.length - shown.length)}</p>}
+    </section>
+  );
+}

@@ -350,25 +350,25 @@ insert into cell values(7, 7, 'parent', '"01a28dbe-7900-7c1a-9e44-000000000001"'
 insert into cell values(7, 7, 'purged', 'false', X'01A28DBF63A874D98F1B000000000903', 3, 1, '2027-01-15T08:00:00Z');
 insert into cell values(7, 7, 'text', NULL, X'01A28DBF63A874D98F1B000000000903', 3, 1, NULL);
 insert into cell values(7, 8, 'purged', 'true', X'01A28DBF63A874D98F1B000000000904', 4, 1, '2027-01-15T08:00:00Z');
-insert into entry values(1, 1, 'item', NULL, 0, 'article', 'Applied', '', 2020, 'applied', '', '2027-01-15T08:00:00Z', 1, 1);
-insert into entry values(1, 2, 'item', NULL, 0, NULL, 'A book', '', NULL, 'a book', '', '2027-01-15T08:00:00Z', 1, 1);
-insert into entry values(1, 3, 'note', 1, 0, NULL, '', '', NULL, '', '', '2027-01-15T08:00:00Z', 1, 1);
-insert into entry values(2, 5, 'item', NULL, 0, 'article', 'Again', '', 2021, 'again', '', '2027-01-15T08:00:00Z', 1, 1);
-insert into entry values(2, 7, 'note', 5, 0, NULL, '', '', NULL, '', '', '2027-01-15T08:00:00Z', 1, 1);
-insert into entry values(3, 9, 'item', NULL, 0, 'article', 'In a hidden library', '', NULL, 'in a hidden library', '', '2027-01-15T08:00:00Z', 1, 1);
-insert into entry values(3, 10, 'item', NULL, 0, NULL, 'A book', '', NULL, 'a book', '', '2027-01-15T08:00:00Z', 1, 1);
-insert into entry values(3, 11, 'note', 9, 0, NULL, '', '', NULL, '', '', '2027-01-15T08:00:00Z', 1, 1);
-insert into entry values(4, 13, 'item', NULL, 0, 'article', 'In a halted library', '', NULL, 'in a halted library', '', '2027-01-15T08:00:00Z', 1, 1);
-insert into entry values(4, 14, 'item', NULL, 0, NULL, 'A book', '', NULL, 'a book', '', '2027-01-15T08:00:00Z', 1, 1);
-insert into entry values(4, 15, 'note', 13, 0, NULL, '', '', NULL, '', '', '2027-01-15T08:00:00Z', 1, 1);
-insert into entry values(5, 17, 'item', NULL, 0, 'article', 'In a lost library', '', NULL, 'in a lost library', '', '2027-01-15T08:00:00Z', 1, 1);
-insert into entry values(5, 18, 'item', NULL, 0, NULL, 'A book', '', NULL, 'a book', '', '2027-01-15T08:00:00Z', 1, 1);
-insert into entry values(5, 19, 'note', 17, 0, NULL, '', '', NULL, '', '', '2027-01-15T08:00:00Z', 1, 1);
-insert into entry values(6, 1, 'item', NULL, 0, 'article', 'A paper', '', 2020, 'a paper', '', '2027-01-15T08:00:00Z', 1, 1);
-insert into entry values(6, 2, 'item', NULL, 0, NULL, 'A book', '', NULL, 'a book', '', '2027-01-15T08:00:00Z', 1, 1);
-insert into entry values(6, 3, 'note', 1, 0, NULL, '', '', NULL, '', '', '2027-01-15T08:00:00Z', 1, 1);
-insert into entry values(7, 5, 'item', NULL, 0, 'article', 'A paper', '', 2021, 'a paper', '', '2027-01-15T08:00:00Z', 1, 1);
-insert into entry values(7, 7, 'note', 5, 0, NULL, '', '', NULL, '', '', '2027-01-15T08:00:00Z', 1, 1);
+insert into entry values(1, 1, 'item', NULL, 0, 'article', 'Applied', '', 2020, 'applied', '', '2027-01-15T08:00:00.000Z', 1, 1);
+insert into entry values(1, 2, 'item', NULL, 0, NULL, 'A book', '', NULL, 'a book', '', '2027-01-15T08:00:00.000Z', 1, 1);
+insert into entry values(1, 3, 'note', 1, 0, NULL, '', '', NULL, '', '', '2027-01-15T08:00:00.000Z', 1, 1);
+insert into entry values(2, 5, 'item', NULL, 0, 'article', 'Again', '', 2021, 'again', '', '2027-01-15T08:00:00.000Z', 1, 1);
+insert into entry values(2, 7, 'note', 5, 0, NULL, '', '', NULL, '', '', '2027-01-15T08:00:00.000Z', 1, 1);
+insert into entry values(3, 9, 'item', NULL, 0, 'article', 'In a hidden library', '', NULL, 'in a hidden library', '', '2027-01-15T08:00:00.000Z', 1, 1);
+insert into entry values(3, 10, 'item', NULL, 0, NULL, 'A book', '', NULL, 'a book', '', '2027-01-15T08:00:00.000Z', 1, 1);
+insert into entry values(3, 11, 'note', 9, 0, NULL, '', '', NULL, '', '', '2027-01-15T08:00:00.000Z', 1, 1);
+insert into entry values(4, 13, 'item', NULL, 0, 'article', 'In a halted library', '', NULL, 'in a halted library', '', '2027-01-15T08:00:00.000Z', 1, 1);
+insert into entry values(4, 14, 'item', NULL, 0, NULL, 'A book', '', NULL, 'a book', '', '2027-01-15T08:00:00.000Z', 1, 1);
+insert into entry values(4, 15, 'note', 13, 0, NULL, '', '', NULL, '', '', '2027-01-15T08:00:00.000Z', 1, 1);
+insert into entry values(5, 17, 'item', NULL, 0, 'article', 'In a lost library', '', NULL, 'in a lost library', '', '2027-01-15T08:00:00.000Z', 1, 1);
+insert into entry values(5, 18, 'item', NULL, 0, NULL, 'A book', '', NULL, 'a book', '', '2027-01-15T08:00:00.000Z', 1, 1);
+insert into entry values(5, 19, 'note', 17, 0, NULL, '', '', NULL, '', '', '2027-01-15T08:00:00.000Z', 1, 1);
+insert into entry values(6, 1, 'item', NULL, 0, 'article', 'A paper', '', 2020, 'a paper', '', '2027-01-15T08:00:00.000Z', 1, 1);
+insert into entry values(6, 2, 'item', NULL, 0, NULL, 'A book', '', NULL, 'a book', '', '2027-01-15T08:00:00.000Z', 1, 1);
+insert into entry values(6, 3, 'note', 1, 0, NULL, '', '', NULL, '', '', '2027-01-15T08:00:00.000Z', 1, 1);
+insert into entry values(7, 5, 'item', NULL, 0, 'article', 'A paper', '', 2021, 'a paper', '', '2027-01-15T08:00:00.000Z', 1, 1);
+insert into entry values(7, 7, 'note', 5, 0, NULL, '', '', NULL, '', '', '2027-01-15T08:00:00.000Z', 1, 1);
 insert into member values(1, 'link:01a28dbe-7900-7c1a-9e44-000000000003', 2);
 insert into member values(1, 'tag:early', 1);
 insert into member values(1, 'tag:equal', 1);
@@ -500,4 +500,12 @@ CREATE TRIGGER copy_cursor before update of cursor on copy
 CREATE INDEX cell_missing on cell(copy, record) where value is null;
 CREATE INDEX entry_title on entry(copy, kind, trashed, title_key, record) where listed = 1;
 CREATE INDEX entry_parent on entry(copy, parent) where parent is not null;
+CREATE INDEX entry_alone on entry(copy, trashed, title_key, record)
+  where listed = 1 and parent is null and kind in ('note', 'attachment');
+CREATE INDEX entry_creators on entry(copy, trashed, creators_key, title_key, record)
+  where listed = 1 and kind = 'item';
+CREATE INDEX entry_year on entry(copy, trashed, year, title_key, record)
+  where listed = 1 and kind = 'item';
+CREATE INDEX entry_added on entry(copy, trashed, added, title_key, record)
+  where listed = 1 and kind = 'item';
 pragma user_version = 1;

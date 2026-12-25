@@ -154,6 +154,12 @@ const titles: { readonly [K in Kind]: (cells: Values) => string } = {
   collection: ({ name }) => name ?? "",
 };
 
+// The server leaves out the last zeros of a fraction, and the list orders the times as texts.
+function inMillis(time: string): string {
+  const [seconds, fraction = ""] = time.replace("Z", "").split(".");
+  return `${seconds}.${fraction.slice(0, 3).padEnd(3, "0")}Z`;
+}
+
 function named(people: readonly Creator[]): string {
   const authors = people.filter(({ role }) => role === "author");
   const names = (authors.length > 0 ? authors : people).map(({ name, family }) => name ?? family);
@@ -190,7 +196,7 @@ function rowOf([record, kind, cells, tags, added, account]: ShownRecord) {
     year === null ? null : Number(year[0]),
     fold(title),
     fold(creators),
-    added,
+    added && inMillis(added),
     account,
     kind === "item" ? fold(words.filter((word) => word).join("\n")) : null,
   ];

@@ -1,13 +1,21 @@
 import type { LibraryRow } from "../core/read.ts";
 import type { Client } from "../host/tab.ts";
+import { LibraryView } from "../library/view.tsx";
 import { texts } from "./texts.ts";
 
 export interface ContentProps {
   readonly client: Client;
   readonly row: LibraryRow;
+  readonly side: Element | null;
+  readonly onDecide: () => void;
 }
 
-export function Content({ row }: ContentProps) {
-  const { empty, loading, halted } = texts.content;
-  return <p className="empty">{row.state === "halted" ? halted : row.shown ? empty : loading}</p>;
+export function Content({ client, row, side, onDecide }: ContentProps) {
+  const { loading, halted } = texts.content;
+  if (row.state === "halted" || !row.shown) {
+    return <p className="empty">{row.state === "halted" ? halted : loading}</p>;
+  }
+  return (
+    <LibraryView key={row.library} client={client} row={row} side={side} onDecide={onDecide} />
+  );
 }

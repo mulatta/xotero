@@ -267,6 +267,14 @@ create table entry(
 ) strict, without rowid;
 create index entry_title on entry(copy, kind, trashed, title_key, record) where listed = 1;
 create index entry_parent on entry(copy, parent) where parent is not null;
+create index entry_alone on entry(copy, trashed, title_key, record)
+  where listed = 1 and parent is null and kind in ('note', 'attachment');
+create index entry_creators on entry(copy, trashed, creators_key, title_key, record)
+  where listed = 1 and kind = 'item';
+create index entry_year on entry(copy, trashed, year, title_key, record)
+  where listed = 1 and kind = 'item';
+create index entry_added on entry(copy, trashed, added, title_key, record)
+  where listed = 1 and kind = 'item';
 
 create table member(
   copy int not null,

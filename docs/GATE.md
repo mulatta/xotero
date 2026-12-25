@@ -1294,6 +1294,66 @@ SQLite. Other work ran on the machine, with a load average between 23 and 47 on 
 the slow starts came in groups. One start in Firefox took 9.1 seconds and is not explained. The
 other 99 stayed under 3.4 seconds. The runs on the laptop are open.
 
+## 1303: the screens with 100,000 items
+
+The page ran with a stored library of 100,000 items on the workstation. Each browser opened it
+seven times, each time after a new start. The window was 1,440 by 900 pixels. The times are in
+milliseconds, as median and range. They end with the last change of the list. For a key, a run gives
+the median of its keys.
+
+| | Chromium 156 | Firefox 157 |
+| --- | --- | --- |
+| From opening the account to the first rows | 282, 251 to 360 | 457, 381 to 1,133 |
+| From opening the account to the rows and the tags | 389, 374 to 487 | 714, 574 to 1,379 |
+| A key in the search | 134, 126 to 140 | 166, 144 to 189 |
+| The slowest key of a run | 185, 172 to 312 | 336, 289 to 350 |
+| The last key of a word that is typed at 100 ms for each key | 133, 115 to 160 | 186, 143 to 238 |
+| A click on Title | 38, 33 to 45 | 55, 38 to 129 |
+| A click on Year | 62, 57 to 70 | 115, 105 to 334 |
+| A click on Creator | 61, 54 to 66 | 110, 94 to 152 |
+| A click on Added | 100, 97 to 110 | 175, 154 to 277 |
+| A click on a collection | 136, 129 to 166 | 216, 194 to 271 |
+| Back to all items | 166, 150 to 179 | 241, 197 to 374 |
+| A click on a tag | 56, 48 to 63 | 73, 64 to 120 |
+| A click on a row, until its entry is shown | 62, 55 to 67 | 61, 55 to 97 |
+| The longest frame of 300 while two rows scroll by in each | 33, 17 to 50 | 17, 17 to 50 |
+| The same with ten rows in each | 33, 33 to 34 | 17, 17 to 50 |
+
+The aim was 100 ms, and at most 1 second. The search, a collection and the way back to all items
+miss 100 ms in both browsers, and the orders by year, creator and time in Firefox. Only the start
+goes over 1 second, in one run of seven in Firefox. No frame was without rows while the list
+scrolled.
+
+The start depends on the load of the machine. With a load average between 48 and 76 the first rows
+took 0.4 to 0.9 seconds in Chromium and 1.6 to 2.9 seconds in Firefox. Most of the other times grew
+by less than a half, and Chromium then had up to 9 frames of 300 without rows at ten rows for each
+frame.
+
+The program ran again after a later change of the way in which the list takes keys, seven times in
+each browser. The load average was between 20 and 40. No median is more than 6% above the table,
+except the start in Firefox, with 548 ms to the first rows and 777 ms to the rows and the tags.
+
+The search is limited by SQLite, which reads the text of all items for each key. That takes 50 to
+110 ms of the time, measured with the same questions in Node. The rest is the way to the worker and
+back, twice, and the drawing.
+
+The three new indexes make the orders by year, creator and time faster and the stored copy larger.
+The program without `--screens` ran before and after them:
+
+| | Runs | First load, seconds | The first list, ms | Order by year, ms | Stored, MB |
+| --- | --- | --- | --- | --- | --- |
+| Chromium, before | 2 | 34 to 35 | 158 to 204 | 194 to 215 | 807 |
+| Chromium, after | 3 | 36 to 47 | 161 to 234 | 35 to 39 | 942 |
+| Firefox, before | 3 | 57 to 140 | 288 to 337 | 389 to 630 | 663 |
+| Firefox, after | 6 | 59 to 114 | 288 to 1,018 | 57 to 122 | 700 |
+
+One run of the six took 1,018 ms to the first list, which is over the 1 second of the gate. The
+other five took 288 to 475 ms.
+
+Other work ran on the machine, with a load average between 10 and 24 on 48 cores for the first table
+and up to 52 for the second. The runs on the laptop are open.
+[TESTING.md](TESTING.md#the-first-load-of-a-large-library) has the command.
+
 ## 1305: the reader of the client
 
 The [trial](TESTING.md#the-pdf-reader-in-a-browser) of task 1305 ran the row of the annotations again
