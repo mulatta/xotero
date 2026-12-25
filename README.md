@@ -368,6 +368,14 @@ collector from `xotero-gc.timer`, hourly by default.
 a running collector. A blob that collector claimed is deleted by the next run.
 Each run also lists the whole bucket and queues the uploads of this database
 that arrived too late to be used.
+
+The collector deletes nothing from a bucket that has the mark of another database, or
+a mark that cannot be read. A new database beside a bucket that is in use therefore
+gets no space back. Each run then warns in the journal and says how many keys wait. Check
+the name of the bucket. If no other installation uses it, stop the server and the
+collector and run [`xotero restored`](#restore-a-backup) with `--take-over-bucket`. The
+command also ends every session and API key.
+
 Start the timer again after the backup. Set
 `services.xotero.blobCollection.schedule` to change the schedule, or set
 `services.xotero.blobCollection.enable` to false and run
@@ -410,8 +418,9 @@ gives the reasons.
 
    If the command stops because the mark in the bucket names another database or
    cannot be read, check the name of the bucket first. Another installation may
-   have its files there. Add `--take-over-bucket` only if no other installation
-   uses the bucket any more, because its files are deleted.
+   have its files there. The collector deletes nothing until that mark is replaced.
+   Add `--take-over-bucket` only if no other installation uses the bucket any more,
+   because its files are deleted.
 
    If the bucket has no mark, the command says so and goes on. It cannot tell
    whether another installation uses the bucket. If the name of the bucket is

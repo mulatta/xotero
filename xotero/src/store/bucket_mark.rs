@@ -74,28 +74,36 @@ impl std::fmt::Display for ForeignMark {
     }
 }
 
+fn deletes_nothing(waiting: i64) -> String {
+    format!(
+        "Until that mark is replaced, the collector of this database deletes nothing from the \
+         bucket. Keys that wait for their delete: {waiting}."
+    )
+}
+
 impl ForeignMark {
-    pub fn at_the_server(&self) -> String {
+    pub fn at_the_server(&self, waiting: i64) -> String {
         format!(
-            "{self} If another installation uses this bucket, each of the two can delete files of \
-             the other. The server goes on and leaves that mark alone. Until that \
-             mark is replaced, a restore of this database is not noticed. {CHECK}"
+            "{self} The server goes on and leaves that mark alone. {} A restore of this database \
+             is not noticed until then. If another installation uses this bucket, it can still \
+             delete a file that both have. {CHECK}",
+            deletes_nothing(waiting)
         )
     }
 
-    pub fn at_the_collector(&self) -> String {
+    pub fn at_the_collector(&self, waiting: i64) -> String {
         format!(
-            "{self} The collector did not look for late uploads. It still deletes each file that \
-             this database no longer uses, also when another installation uses the same file. \
-             {CHECK}"
+            "{self} {} The collector did not look for late uploads. {CHECK}",
+            deletes_nothing(waiting)
         )
     }
 
-    pub fn stops_the_command(&self) -> String {
+    pub fn stops_the_command(&self, waiting: i64) -> String {
         format!(
-            "{self} Stopped. Nothing was changed. After this command the collector would delete \
-             every file in the bucket that this database does not name, also the files of another \
-             installation. {CHECK}"
+            "{self} Stopped. Nothing was changed. {} With --take-over-bucket this command has the \
+             collector delete every file in the bucket that this database does not name, also the \
+             files of another installation. {CHECK}",
+            deletes_nothing(waiting)
         )
     }
 
@@ -175,7 +183,8 @@ impl MarkKeeper {
         match Whose::of(&left, &own.database) {
             Whose::Foreign(foreign) => {
                 if !matches!(&self.state, State::Foreign(known) if *known == foreign) {
-                    tracing::warn!("{}", foreign.at_the_server());
+                    let waiting = db.run(waiting_deletes).await?;
+                    tracing::warn!("{}", foreign.at_the_server(waiting));
                 }
                 self.state = State::Foreign(foreign);
                 return Ok(None);
@@ -253,6 +262,21 @@ pub async fn position(conn: &mut PgConnection) -> sqlx::Result<Position> {
         number: row.try_get("bucket_mark")?,
         now_ms: row.try_get("now_ms")?,
     })
+}
+
+pub async fn foreign_mark(db: Db<'_>, storage: &Storage) -> Result<Option<ForeignMark>, Fault> {
+    let left = storage.read_mark().await?;
+    let own = db.run(position).await?;
+    Ok(match Whose::of(&left, &own.database) {
+        Whose::Foreign(foreign) => Some(foreign),
+        Whose::Own(_) | Whose::Nobody => None,
+    })
+}
+
+pub async fn waiting_deletes(conn: &mut PgConnection) -> sqlx::Result<i64> {
+    sqlx::query_scalar("select count(*) from blob_retirements")
+        .fetch_one(conn)
+        .await
 }
 
 pub async fn begin_epoch(conn: &mut PgConnection, mark: i64) -> sqlx::Result<()> {

@@ -10,6 +10,7 @@ mod commands;
 mod delete_copy;
 mod devices;
 mod files;
+mod foreign_mark;
 mod generation;
 mod groups;
 mod harness;

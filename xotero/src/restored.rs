@@ -121,7 +121,8 @@ pub async fn run(
 ) -> Result<(), Stop> {
     let left = storage.read_mark().await?;
     let position = store::position(conn).await?;
-    own_bucket(answers, &left, &position.database)?;
+    let waiting = store::waiting_deletes(conn).await?;
+    own_bucket(answers, &left, &position.database, waiting)?;
     let left = left.readable();
     let served_ms = left.as_ref().and_then(|mark| mark.served_ms);
     late_uploads(answers, served_ms, position.now_ms)?;
@@ -163,13 +164,18 @@ pub async fn run(
     Ok(())
 }
 
-fn own_bucket(answers: &Answers, left: &LeftMark, database: &str) -> Result<(), Stop> {
+fn own_bucket(
+    answers: &Answers,
+    left: &LeftMark,
+    database: &str,
+    waiting: i64,
+) -> Result<(), Stop> {
     match Whose::of(left, database) {
         Whose::Own(_) => {}
         Whose::Foreign(foreign) if answers.take_over_bucket => {
             println!("{}", foreign.taken_over());
         }
-        Whose::Foreign(foreign) => return Err(Stop::Declined(foreign.stops_the_command())),
+        Whose::Foreign(foreign) => return Err(Stop::Declined(foreign.stops_the_command(waiting))),
         Whose::Nobody => println!("{}", store::unmarked_for_the_command()),
     }
     Ok(())

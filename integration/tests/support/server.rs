@@ -241,14 +241,17 @@ impl<'s> Server<'s> {
     }
 
     pub fn collect(&self, relay: &super::relay::Relay) -> Process {
-        static RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let run = RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let config = ServerConfig {
+        self.collect_with(&ServerConfig {
             s3_endpoint: Some(relay.endpoint()),
             ..ServerConfig::new()
-        };
+        })
+    }
+
+    pub fn collect_with(&self, config: &ServerConfig) -> Process {
+        static RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let run = RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Process::spawn(
-            xotero(self.services, &self.tenant, &config, free_port()).args([
+            xotero(self.services, &self.tenant, config, free_port()).args([
                 "maintenance",
                 "gc",
                 "--once",

@@ -398,6 +398,11 @@ The test files under `integration/tests/` cover these API areas:
   fails, a missing mark, a foreign mark that the server leaves alone, a take-over
   under a running server, and a bucket that does not exist, cannot be reached or
   never answers. Four tests wait 60 seconds for the next look of a server
+- `foreign_mark.rs`: the collector at a foreign mark. Two installations have one file
+  in one bucket, and it stays until the take-over. A foreign mark comes under a
+  running server and goes again, the bucket does not give the mark, and a take-over
+  comes between two deletes and while a delete waits for the lock of its row. The
+  queue is compared before and after
 - `translation.rs`: lookup, conversion and export against a
   [fake translation server](#the-fake-translation-server). Lookups and
   conversions use a session, because a key may do neither
@@ -1855,7 +1860,8 @@ The server VMs check:
     starts the server. The old key is refused, the epoch is new, the lost file
     is marked and the object of a later upload is queued. With the mark of another
     database in the bucket, the journals of the server and of the collector name
-    that database, and `xotero-restored` stops until it gets `--take-over-bucket`
+    that database, a due key stays in the queue and in the bucket, and
+    `xotero-restored` stops until it gets `--take-over-bucket`
 
 ### Upload and write checks
 
