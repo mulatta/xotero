@@ -107,6 +107,7 @@ export interface Context {
   setOffline(isOffline: boolean): Promise<void>;
   setDefaultTimeout(ms: number): void;
   on(event: "request", heard: (request: { url(): string }) => void): void;
+  on(event: "console", heard: (said: { text(): string }) => void): void;
   close(): Promise<void>;
 }
 export interface Size {
@@ -120,7 +121,6 @@ interface Launcher {
 declare global {
   interface Window {
     isOffline?: boolean;
-    isClickLost?: boolean;
   }
 }
 
@@ -131,50 +131,43 @@ export interface Browser {
   launch(profile: string, options?: object): Promise<Context>;
 }
 
-export const lostClicks: string[] = [];
-const repeating = new WeakSet<object>();
-
-// Playwright calls a click done when the button moved away between the press and the release, and then no button got it.
-function repeatLostClicks(tab: Tab): void {
-  const every: Locator = Object.getPrototypeOf(tab.locator("html"));
-  if (repeating.has(every)) {
-    return;
-  }
-  repeating.add(every);
-  const { click } = every;
-  every.click = async function (this: Locator & { page(): Tab }, options) {
-    await click.call(this, options);
-    const isLost = () => this.page().evaluate(() => window.isClickLost === true);
-    for (let tries = 0; tries < 10 && (await isLost().catch(() => false)); tries += 1) {
-      if ((await this.count()) === 0) {
-        return;
-      }
-      lostClicks.push(String(this));
-      await click.call(this, options);
-    }
-  };
-}
-
+// Playwright calls a click done even when the control moved away before the release and got no click.
 function watchClicks(): void {
-  let pressed: Element | null = null;
+  const controls =
+    "a, button, label, summary, tr, input[type=checkbox], input[type=radio], [role=menuitem], [role=option], [role=treeitem]";
+  let last: { control: Element; name: string; x: number; y: number; isHit: boolean } | null = null;
   window.addEventListener(
     "mousedown",
-    ({ button, target }) => {
-      const on = target as Element;
-      pressed = button === 0 ? (on.closest("button, a, label, summary, [role]") ?? on) : null;
-      window.isClickLost = pressed !== null;
+    ({ button, target, clientX: x, clientY: y }) => {
+      const control = button === 0 ? (target as Element).closest(controls) : null;
+      const name = control?.getAttribute("aria-label") ?? control?.textContent?.trim();
+      last = control && { control, name: name || control.tagName, x, y, isHit: false };
     },
     true,
   );
   window.addEventListener(
     "click",
     ({ target }) => {
-      window.isClickLost = pressed !== null && !pressed.contains(target as Node);
-      pressed = null;
+      if (last?.control.contains(target as Node)) {
+        last.isHit = true;
+      }
+    },
+    true,
+  );
+  window.addEventListener(
+    "mouseup",
+    ({ clientX, clientY }) => {
+      const press = last;
+      if (press?.x === clientX && press.y === clientY) {
+        setTimeout(() => press.isHit || console.warn(`a click was lost: ${press.name}`));
+      }
     },
     true,
   );
 }
+
+export const lostClickIn = (said: string): string | undefined =>
+  /^a click was lost: (.*)/s.exec(said)?.[1]?.slice(0, 200);
 
 export async function openBrowser(named: string): Promise<Browser> {
   const name = named === "firefox" ? "firefox" : "chromium";
@@ -200,10 +193,6 @@ export async function openBrowser(named: string): Promise<Browser> {
         Object.defineProperty(navigator, "onLine", { get: () => window.isOffline !== true });
       });
       await context.addInitScript(watchClicks);
-      const [first] = context.pages();
-      if (first !== undefined) {
-        repeatLostClicks(first);
-      }
       return context;
     },
   };

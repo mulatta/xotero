@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { call } from "../src/api/call.ts";
-import { limits, type RecordId } from "../src/api/generated.ts";
+import { limits as counts, type RecordId } from "../src/api/generated.ts";
 import { line, pdf } from "../test/pdf.ts";
 import type { Locator, Tab, Upload } from "./browser.ts";
 import {
@@ -1821,7 +1821,7 @@ async function inParts(at: Trial): Promise<void> {
     parent,
     values: { title: "A file" },
   });
-  const marks = Math.ceil(limits.purgedCells / 9);
+  const marks = Math.ceil(counts.purgedCells / 9);
   const values = {
     type: "highlight",
     color: "#ffd400",
@@ -1859,18 +1859,22 @@ async function inParts(at: Trial): Promise<void> {
   await lineOf(tab, "Many marks").click();
   await press(tab, "Delete permanently");
   await dialog.getByText(`${marks.toLocaleString("en")} annotations`).waitFor();
-  at.equal(await line.count(), 1, "a deletion in parts says that a part can remain");
+  await at.becomesEqual(() => line.count(), 1, "a deletion in parts says that a part can remain");
   await at.picture(tab, "deletion-in-parts");
   await dialog.getByRole("button", { name: "Delete permanently" }).click();
-  await lineOf(tab, "Many marks").waitFor({ state: "hidden", timeout: 4 * patience });
+  await lineOf(tab, "Many marks").waitFor({ state: "hidden", timeout: limits.sync });
   await shows(tab, "One file");
   await synced(tab);
-  await until("the deletion of every part at the server", async () => {
-    const lives = `field = 'purged' and value = 'false' and record_id in ('${large}', '${paper}')`;
-    const below = `field = 'parent' and value in ('"${large}"', '"${paper}"')`;
-    const left = `select count(*) from cells where (${lives}) or (${below})`;
-    return (await server.sql(left)) === "0";
-  });
+  await until(
+    "the deletion of every part at the server",
+    async () => {
+      const lives = `field = 'purged' and value = 'false' and record_id in ('${large}', '${paper}')`;
+      const below = `field = 'parent' and value in ('"${large}"', '"${paper}"')`;
+      const left = `select count(*) from cells where (${lives}) or (${below})`;
+      return (await server.sql(left)) === "0";
+    },
+    "sync",
+  );
   at.equal(await undecided(tab), 0, "the server refuses no part");
 }
 

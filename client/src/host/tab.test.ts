@@ -109,6 +109,27 @@ describe("a save", () => {
     await until(() => shown.get()?.["diskFull"] === false);
   });
 
+  test("that the disk had no room for is not stored by a repeat of its request", async () => {
+    const one = await tab();
+    quiet();
+    disk.full = true;
+    expect(await one.client.edit(home, title("A title"))).toEqual({
+      saved: false,
+      why: "disk full",
+    });
+    disk.full = false;
+    const request = air.heard.findLast(
+      (message) => message.is === "asked" && message.ask.do === "edit",
+    );
+    const channel = new BroadcastChannel(`xotero:${account}`);
+    channel.postMessage(request);
+    await pass(1_000);
+    channel.close();
+    expect(values()).toEqual([]);
+    expect(await one.client.edit(home, title("A title"))).toMatchObject({ saved: true });
+    expect(values()).toEqual(["A title"]);
+  });
+
   test("names the rule that it breaks", async () => {
     const one = await tab();
     expect(await one.client.edit(home, title(""))).toMatchObject({

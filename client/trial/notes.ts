@@ -863,7 +863,11 @@ async function images(at: Trial): Promise<void> {
   await again.locator("#pane-back").click();
   const children = paneOf(again).locator(".children li");
   await children.first().waitFor();
-  at.equal(await children.count(), 1, "the item lists its note and none of the images");
+  await at.becomesEqual(
+    () => children.count(),
+    1,
+    "the item lists its note and none of the images",
+  );
   const note = await children.locator(".child").getAttribute("data-child");
   const below = await server.sql(
     `select string_agg(quote_literal(record_id), ',') from cells
@@ -889,6 +893,7 @@ async function images(at: Trial): Promise<void> {
   await until(
     "the images gone with their note at the server",
     async () => (await filesOfNote()) === "0",
+    "sync",
   );
   at.equal(await decideOf(again).count(), 0, "the server refuses no deletion of a note");
 }
@@ -1131,11 +1136,7 @@ async function newer(at: Trial): Promise<void> {
     "the place shows the text of the server",
   );
   await tab.getByRole("button", { name: "Use my version" }).click();
-  await at.becomesEqual(
-    () => waitingOf(tab),
-    0,
-    "one decision ends the change with all its texts",
-  );
+  await at.becomesEqual(() => waitingOf(tab), 0, "one decision ends the change with all its texts");
   await synced(tab);
   const chosen = (await textOf(await programOf(at.user), to.library, note)) ?? "";
   at.holds(chosen.includes("Written anew"), "the server has the latest text of the user", chosen);

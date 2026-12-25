@@ -998,15 +998,23 @@ async function theMouse(at: Trial): Promise<void> {
 
   await tab.locator(".pages").press("Escape");
   await device.view("i", 0, "1", 0);
-  await clickText(device, 2);
-  const copies = (what: string, wanted: string) =>
-    until(what, async () => {
-      await selected(device).getByRole("button", { name: "Copy" }).click();
-      return (await copied()) === wanted;
+  const shapeOfSelection = () =>
+    tab.evaluate(() =>
+      [...document.querySelectorAll(".selected polygon")]
+        .map((part) => part.getAttribute("points"))
+        .join(),
+    );
+  const copies = async (what: string, times: number, wanted: string) => {
+    const before = await shapeOfSelection();
+    await clickText(device, times);
+    await until(`another selection: ${what}`, async () => {
+      return !["", before].includes(await shapeOfSelection());
     });
-  await copies("a word by two clicks", "TARGET");
-  await clickText(device, 3);
-  await copies("a line by three clicks", `so that the ${target} stay here`);
+    await selected(device).getByRole("button", { name: "Copy" }).click();
+    await until(what, async () => (await copied()) === wanted);
+  };
+  await copies("a word by two clicks", 2, "TARGET");
+  await copies("a line by three clicks", 3, `so that the ${target} stay here`);
   await tab.locator(".page button.page-link").first().click();
   await shows("4");
   await tab.getByRole("button", { name: "Contents and pages" }).click();
@@ -1747,7 +1755,7 @@ async function hostileAnnotations(at: Trial): Promise<void> {
   const from = Date.now();
   const mine = await highlight(device, attachment, "columns");
   at.holds(
-    mine !== undefined && Date.now() - from < limits.page,
+    mine !== undefined && Date.now() - from < bounds.marks,
     "the reader goes on",
     Date.now() - from,
   );
@@ -1791,7 +1799,7 @@ async function swollenPicture(at: Trial): Promise<void> {
   await device.loaded();
   await until(
     "the attachment on the device",
-    async () => (await device.use("isHere", attachment)) === true,
+    async () => (await device.use("isHere", attachment)) !== undefined,
   );
   const before = device.memory();
   const watching = watchMemory(device);

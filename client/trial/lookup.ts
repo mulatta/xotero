@@ -32,6 +32,7 @@ declare global {
   interface Window {
     lost?: string[];
     ran?: string[];
+    sendAgain: () => void;
     waits?: (string | null)[];
   }
 }
@@ -667,9 +668,20 @@ async function fullDisk(at: Trial): Promise<void> {
   const { origin } = device.site;
   const quota = "Storage.overrideQuotaForOrigin";
   await session.send(quota, { origin, quotaSize: usage + 1_500_000 });
+  await tab.evaluate(() => {
+    const { postMessage } = BroadcastChannel.prototype;
+    const sent: (() => void)[] = [];
+    BroadcastChannel.prototype.postMessage = function (message) {
+      const send = () => postMessage.call(this, message);
+      sent.push(send);
+      send();
+    };
+    window.sendAgain = () => sent.forEach((send) => send());
+  });
   await buttonOf(tab, "Add 3,000 items").click();
   await says(tab, /^[\d,]+ items added, and the others not\. The disk is full/);
   await session.send(quota, { origin });
+  await tab.evaluate(() => window.sendAgain());
   await dialogOf(tab).getByRole("button", { name: /^Add / }).click();
   await dialogOf(tab).waitFor({ state: "hidden", timeout: limits.file });
   await synced(tab);

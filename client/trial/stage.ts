@@ -10,7 +10,7 @@ import {
   browsersOf,
   type Context,
   killBrowser,
-  lostClicks,
+  lostClickIn,
   openBrowser,
   type Size,
   type Tab,
@@ -232,10 +232,6 @@ async function certificate(folder: string, addresses: readonly string[]) {
 export function report(given: Given, stages: readonly Stage[], more: string[]): never {
   const { out, browser, only } = given;
   const said = [browser, ...stages.flatMap(({ passed }) => passed), ...more];
-  if (lostClicks.length > 0) {
-    const each = [...new Set(lostClicks)].map((one) => `  ${one}`);
-    said.push(`${lostClicks.length} clicks were lost and repeated:`, ...each);
-  }
   console.log(said.join("\n"));
   if (out !== undefined) {
     writeFileSync(join(out, "result.txt"), said.join("\n"));
@@ -431,6 +427,10 @@ export class Device {
 
   async launch(more: object = {}): Promise<void> {
     this.#context = await this.trial.stage.launch(this.profile, { ...this.#options, ...more });
+    this.#context.on("console", (said) => {
+      const control = lostClickIn(said.text());
+      this.trial.holds(control === undefined, "no click is lost", control);
+    });
   }
 
   async newTab(path = "/"): Promise<Tab> {

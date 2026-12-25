@@ -17,6 +17,7 @@ export const bounds = {
   keyShows: 2_000,
   typingLost: 7_500,
   pause: 1_000,
+  marks: 20_000,
 } as const;
 
 const pause = 50;
