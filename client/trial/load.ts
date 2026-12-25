@@ -9,7 +9,8 @@ import { parseArgs } from "node:util";
 import { gzipSync } from "node:zlib";
 import { build } from "vite";
 import type { Epoch, Libraries, LibraryId, Tokens, UserId } from "../src/api/generated.ts";
-import type { ListQuestion, Question } from "../src/core/read.ts";
+import type { ListQuestion } from "../src/core/read/list.ts";
+import type { Question } from "../src/core/read.ts";
 
 const home = "8d4b6f0a-2c1e-4a39-b7f5-1e3c5a7d9b02" as LibraryId;
 const epoch = "3c9e1f52-7a48-4d06-9b21-5e8f0a6c4d17" as unknown as Epoch;

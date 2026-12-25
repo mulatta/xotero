@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, test } from "vitest";
+import { type TestDriver, testDriver } from "../../test/driver.ts";
 import {
   epochs,
   group,
@@ -11,7 +12,6 @@ import {
   type State,
   step,
 } from "../../test/rows.ts";
-import { type TestDriver, testDriver } from "../../test/driver.ts";
 import { alice, bob } from "../../test/server.ts";
 import type {
   ChangeNumber,
@@ -22,6 +22,7 @@ import type {
   RecordId,
   UserId,
 } from "../api/generated.ts";
+import type { Cell } from "./cells.ts";
 import type { Json } from "./command.ts";
 import { learnLibraries } from "./copy.ts";
 import { type Db, type Notice, openDb, type Tx } from "./db.ts";
@@ -34,17 +35,11 @@ import {
   type Seq,
   uuid,
 } from "./ids.ts";
-import {
-  type Around,
-  answer,
-  type Cell,
-  concerns,
-  type ListQuestion,
-  type Orders,
-  type Question,
-  type RecordAnswer,
-  type Scope,
-} from "./read.ts";
+import type { Around, Orders } from "./question.ts";
+import type { ListQuestion } from "./read/list.ts";
+import type { RecordAnswer } from "./read/record.ts";
+import { answer, concerns, type Question } from "./read.ts";
+import type { Scope } from "./scope.ts";
 import type { DeviceMs } from "./time.ts";
 
 const day = 86_400_000;
@@ -1448,7 +1443,7 @@ describe("the annotations of a file", () => {
 });
 
 describe("a question is asked again", () => {
-  const questions: Record<Question["ask"], Question> = {
+  const questions: Partial<Record<Question["ask"], Question>> = {
     state: { ask: "state" },
     libraries: { ask: "libraries" },
     list: list(),

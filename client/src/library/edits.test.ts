@@ -2,8 +2,12 @@ import { describe, expect, test, vi } from "vitest";
 import { homeId, recordId } from "../../test/rows.ts";
 import { live } from "../../test/situations.ts";
 import type { CommandId, Kind, RecordId } from "../api/generated.ts";
+import type { Cell } from "../core/cells.ts";
 import type { Base, Draft, Seen } from "../core/command.ts";
-import type { Cell, CellOfRecord, CollectionRow, FamilyRow, Question } from "../core/read.ts";
+import type { CellOfRecord } from "../core/read/cell.ts";
+import type { FamilyRow } from "../core/read/family.ts";
+import type { Question } from "../core/read.ts";
+import type { CollectionRow } from "../core/scope.ts";
 import type { Attached, Client, Saved } from "../host/tab.ts";
 import {
   addFiles,
@@ -327,7 +331,7 @@ test("files are added one by one, and one that cannot be read leaves no entry", 
   const files = [file("a.pdf"), folder, file("empty.pdf", ""), large, file("b.pdf")];
   const { count, last, why } = await addFiles(at, recordId(1), files);
   expect([count, last]).toEqual([2, recordId(902)]);
-  expect(why).toMatch(/folder is empty or a folder.*empty\.pdf.*large\.pdf is larger than 4 GB/);
+  expect(why).toMatch(/folder is empty or a folder.*empty\.pdf.*large\.pdf is larger than 4\.3 GB/);
   expect(attached).toEqual(["901 a.pdf", "902 b.pdf"]);
   expect(batches.flat()).toMatchObject([
     { type: "attachment.create", parent: recordId(1), values: { title: "a.pdf" } },

@@ -7,6 +7,15 @@ const sources = import.meta.glob<string>(["./**/*.{ts,tsx}", "!./**/*.test.{ts,t
   eager: true,
 });
 
+const screens = [
+  "api/generated",
+  "host/accounts",
+  "host/book",
+  "host/tab",
+  "host/trusted",
+  "react",
+  "react-dom",
+];
 const allowed: Record<string, readonly string[]> = {
   "api/brand": [],
   "api/generated": [],
@@ -20,17 +29,26 @@ const allowed: Record<string, readonly string[]> = {
   "core/view": ["core/command", "core/ids", "core/time"],
   "core/copy": ["core/command", "core/ids", "core/log", "core/view"],
   "core/rights": [],
-  "core/read": [
+  "core/cells": ["core/ids", "core/log", "core/view"],
+  "core/question": ["core/ids"],
+  "core/scope": ["core/ids", "core/view"],
+  "core/undecided": [],
+  "core/questions": ["core/read/"],
+  "core/read": ["core/questions"],
+  "core/read/": [
     "api/generated",
+    "core/cells",
     "core/copy",
     "core/file",
     "core/ids",
     "core/log",
+    "core/question",
     "core/rights",
+    "core/scope",
     "core/session",
     "core/time",
+    "core/undecided",
     "core/upload",
-    "core/view",
   ],
   "core/session": ["core/ids", "core/log", "core/upload"],
   "core/file": ["core/ids"],
@@ -87,13 +105,17 @@ const allowed: Record<string, readonly string[]> = {
   "host/accounts": ["api/call", "host/copies", "host/tab"],
   "sw/sw": [],
   "sw/words": [],
+  "ui/": [...screens, "ui/"],
+  "note/": [...screens, "note/", "ui/"],
   "note/tree": [],
-  "note/diff": [],
-  "note/doc": ["prosemirror-model"],
+  "note/diff": ["note/"],
+  "note/doc": ["note/", "prosemirror-model"],
   "note/saving": [],
   "note/images": [],
-  "note/show": ["react"],
+  "note/show": ["note/", "react"],
   "note/editor": [
+    "note/",
+    "ui/",
     "react",
     "prosemirror-commands",
     "prosemirror-history",
@@ -102,17 +124,11 @@ const allowed: Record<string, readonly string[]> = {
     "prosemirror-state",
     "prosemirror-view",
   ],
+  "reader/": [...screens, "reader/", "ui/"],
+  "library/": [...screens, "library/", "note/", "reader/", "ui/"],
+  "frame/": [...screens, "frame/", "library/", "note/", "reader/", "ui/"],
+  main: [...screens, "frame/", "ui/"],
 };
-const screens = [
-  "api/generated",
-  "host/accounts",
-  "host/book",
-  "host/tab",
-  "host/trusted",
-  "react",
-  "react-dom",
-];
-const isScreen = (module: string) => /^(frame|library|note|reader|ui)\//.test(module);
 
 interface Import {
   readonly from: string;
@@ -149,24 +165,32 @@ function importsOf(module: string, source: string): Import[] {
   ];
 }
 
-const layer = (module: string) =>
-  module.includes("/") && !isScreen(module) ? module.split("/")[0] : "screen";
 const below: Record<string, readonly string[]> = {
   sw: ["sw"],
   api: ["api"],
   core: ["api", "core"],
   host: ["api", "core", "host"],
 };
+const folderOf = (module: string) => module.slice(0, module.lastIndexOf("/") + 1);
+const layer = (module: string) => {
+  const [first = ""] = module.split("/");
+  return first in below ? first : "screen";
+};
+const rowOf = (module: string) => allowed[module] ?? allowed[folderOf(module)];
+const isScreen = (module: string) => layer(module) === "screen" && rowOf(module) !== undefined;
+const isOfOneFolder = (module: string) => module.endsWith("/texts") && module !== "ui/texts";
 
 function wrong(module: string, source: string): string[] {
+  const row = rowOf(module) ?? [];
+  const types = below[layer(module)] ?? ["api", "core", "host", "screen", "sw"];
   return importsOf(module, source)
     .filter(({ from, code }) => {
-      if (code) {
-        const rows = allowed[module] ?? screens;
-        return !(rows.includes(from) || (layer(module) === "screen" && isScreen(from)));
+      if (isOfOneFolder(from) && folderOf(from) !== folderOf(module)) {
+        return true;
       }
-      const types = below[layer(module) ?? ""] ?? ["api", "core", "host", "screen", "sw"];
-      return !from.startsWith("@") && !types.includes(layer(from) ?? "");
+      return code || (isScreen(module) && isScreen(from))
+        ? !row.includes(from) && !row.includes(folderOf(from))
+        : !from.startsWith("@") && !types.includes(layer(from));
     })
     .map(({ from, code }) => `${module} imports ${code ? "code" : "a type"} of ${from}`);
 }
@@ -211,7 +235,7 @@ function cyclesOf(graph: ReadonlyMap<string, readonly string[]>): string[] {
 }
 
 test.each(modules)("%s imports what its row allows", (module, source) => {
-  expect(layer(module) === "screen" || module in allowed).toBe(true);
+  expect(rowOf(module)).toBeDefined();
   expect(wrong(module, source)).toEqual([]);
 });
 
@@ -237,6 +261,39 @@ test("a wrong import is found", () => {
   expect(wrong("host/tab", 'import { texts } from "../frame/texts.ts";')).toHaveLength(1);
   expect(wrong("sw/sw", 'import type { Client } from "../host/tab.ts";')).toHaveLength(1);
   expect(wrong("api/call", 'import type { Db } from "../core/db.ts";')).toHaveLength(1);
+});
+
+test("a folder of screens imports only the folders below it", () => {
+  const folders = ["ui", "note", "reader", "library", "frame"];
+  const seen = (kind: string, file: string) =>
+    folders.map((module) =>
+      folders.filter((from) => {
+        const source = `import ${kind} { it } from "../${from}/${file}.ts";`;
+        return wrong(`${module}/new`, source).length === 0;
+      }),
+    );
+  const order = [
+    ["ui"],
+    ["ui", "note"],
+    ["ui", "reader"],
+    ["ui", "note", "reader", "library"],
+    ["ui", "note", "reader", "library", "frame"],
+  ];
+  expect(seen("", "one")).toEqual(order);
+  expect(seen("type", "one")).toEqual(order);
+  expect(seen("", "texts")).toEqual(folders.map((own) => (own === "ui" ? ["ui"] : ["ui", own])));
+});
+
+test("every question is in the list of the questions", () => {
+  const files = modules.flatMap(([module]) => (folderOf(module) === "core/read/" ? [module] : []));
+  const [, list = ""] = modules.find(([module]) => module === "core/questions") ?? [];
+  expect(files.length).toBeGreaterThan(0);
+  const listed = importsOf("core/questions", list).map(({ from }) => from);
+  expect(listed.sort()).toEqual(files.sort());
+  expect(
+    wrong("core/read/list", 'import { query } from "./tags.ts";'),
+    "a question uses no other one",
+  ).toHaveLength(1);
 });
 
 test("no module is in a cycle of imports", () => {

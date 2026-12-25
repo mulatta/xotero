@@ -1,6 +1,6 @@
 import { createContext, type ReactNode, useContext } from "react";
 import type { RecordId } from "../api/generated.ts";
-import type { LibraryRow } from "../core/read.ts";
+import type { LibraryRow } from "../core/read/libraries.ts";
 import type { Client } from "../host/tab.ts";
 import type { Choice, Point } from "../ui/menu.tsx";
 import type { Texts } from "./typing.ts";

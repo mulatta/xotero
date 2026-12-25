@@ -7,17 +7,19 @@ import {
   useState,
 } from "react";
 import type { ItemType, RecordId } from "../api/generated.ts";
-import type { CollectionRow, FamilyRow } from "../core/read.ts";
-import { texts } from "../frame/texts.ts";
+import type { FamilyRow } from "../core/read/family.ts";
+import type { CollectionRow } from "../core/scope.ts";
 import { Button } from "../ui/button.tsx";
 import { Dialog } from "../ui/dialog.tsx";
 import { useAnswer } from "../ui/live.ts";
+import { shared } from "../ui/texts.ts";
 import { useLast } from "./ask.ts";
 import { useDesk } from "./desk.ts";
 import { type Changed, countOf, familyOf, goesInParts, inTrash, purge } from "./edits.ts";
 import { orderOf } from "./list.tsx";
 import { addressOf, plain } from "./plain.ts";
 import { stepOf } from "./selection.ts";
+import { texts } from "./texts.ts";
 import type { TextField } from "./types.ts";
 
 type Done = string | null | undefined;
@@ -152,12 +154,12 @@ export function TypeDialog({
 }) {
   const { title, text, confirm } = texts.ask.type;
   return (
-    <FormDialog title={title(texts.types[type])} confirm={confirm} onConfirm={onConfirm}>
+    <FormDialog title={title(shared.types[type])} confirm={confirm} onConfirm={onConfirm}>
       <p>{text}</p>
       <ul>
         {hidden.map(([field, value]) => (
           <li key={field}>
-            {texts.fields[field]}: <bdi>{plain(value, 80)}</bdi>
+            {shared.fields[field]}: <bdi>{plain(value, 80)}</bdi>
           </li>
         ))}
       </ul>

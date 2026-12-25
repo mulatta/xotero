@@ -386,7 +386,7 @@ memory hold them after the earlier commands of the request. The decision
 computes the [digest](API.md#digest-of-a-purge) of all their cells. When it
 is the digest that the command names, every one of these records gets its
 tombstone under one number. When it differs, the purge is `conflict` and
-deletes none of them. So a permanent deletion on one device cannot delete
+deletes none of them. So a deletion for good on one device cannot delete
 the notes and files of an item that another device changed in the meantime:
 the change gives the item another digest, and the item keeps everything
 below it. The decision also refuses a purge when it has not read every cell
@@ -1188,7 +1188,8 @@ these functions in a browser.
 | `core/upload.ts` | The files that the user chose, from the choice to the text on the server |
 | `core/file.ts` | Which bytes the device keeps, and for whom |
 | `core/rights.ts` | What the account may do in a library |
-| `core/read.ts` | The questions of the screens |
+| `core/read.ts`, `core/questions.ts`, `core/read/` | The [questions of the screens](#what-a-screen-reads), one file for each |
+| `core/question.ts`, `core/scope.ts`, `core/cells.ts`, `core/undecided.ts` | What several questions share: their form and the copy that is shown, the places and the order of a list, the cells of a record with the edits of the device, and the edits that need a decision |
 | `core/sync.ts`, `core/session.ts` | The next request, what an answer changes, and the tokens |
 | `host/owner.ts`, `host/tab.ts` | The worker that owns the database, and the tab that asks it |
 | `host/session.ts` | The refresh of the tokens, a login, the question whether an ended session got an order to delete the copy, and whether the client is too old |
@@ -1204,15 +1205,19 @@ these functions in a browser.
 | `host/paper.ts`, `host/glyphs.ts`, `host/shipped.ts` | Each use of PDF.js by the reader, the place of each letter, and the fonts and maps of the client |
 | `host/builds.ts` | The order in which the device met the builds of the client |
 | `host/trusted.ts` | The addresses from which a worker may start |
-| `frame/` | The page: where it is, its notices, its texts, its updates and the changes to decide |
+| `frame/` | The page: where it is, its notices, its updates, the groups and the changes to decide |
 | `library/` | The screens of a library: its sidebar, its list, the entry beside the list, and the edits that they make |
 | `note/` | The text of a note: its parser, its editor, its images and the comparison of two texts |
 | `reader/` | The [PDF reader](#the-pdf-reader) and its annotations |
-| `ui/` | The button, the menu, the dialog and the notice, in the style of shadcn/ui. `ui/live.ts` has the hooks that read a value of the tab, and `ui/press.ts` knows when the mouse is down |
+| `ui/` | The button, the menu, the dialog and the notice, in the style of shadcn/ui. `ui/live.ts` has the hooks that read a value of the tab, and `ui/press.ts` knows when the mouse is down. `ui/texts.ts` and `ui/format.ts` have the [words](#words) that several screens use, and `ui/unsaved.ts` says why a text was not saved |
 | `sw/` | The service worker |
 
 `client/src/imports.test.ts` holds the table of the imports that each module may have. It also
 fails when the imports of code form a cycle. An import of a type alone does not count.
+
+The folders of the screens have an order: `ui`, then `note` and `reader`, then `library`, then
+`frame`. A module imports from its own folder and from those before it, types included. `note` and
+`reader` do not import each other. A new folder of screens gets one row in the table.
 
 ### A change of the local schema
 
@@ -1338,6 +1343,13 @@ the line, so that a device that already holds the cell loads the library again.
 A screen asks a question of `core/read.ts` and gets a typed answer. `watch` in `host/tab.ts`
 asks again when something that the answer depends on has changed.
 
+Each question has a file of its name in `core/read/`. It holds the type of the question, the type of
+its answer, its SQL, and `concerns`, which says after which changes the question is asked again. A new
+question is such a file and one line in `core/questions.ts`. The line is needed because a question
+goes to the worker as data, and the types of all questions come from that list. A question
+without `concerns` does not compile, and one that is missing from the list fails a test. A question
+uses no other question.
+
 | Question | Answer |
 | --- | --- |
 | `state` | The session, the connection, what waits and what needs a decision |
@@ -1361,7 +1373,7 @@ asks again when something that the answer depends on has changed.
   records of every kind.
 - Each order of the list has an index on `entry`. SQLite then sorts no rows, except to put the
   notes and files without a parent among the items.
-- Each row of `family` has `seen`, which a permanent deletion has to name, and `above`, the
+- Each row of `family` has `seen`, which a deletion for good has to name, and `above`, the
   row of the same answer that the record is below. A record that was asked for and has no
   such row has `null`.
 
@@ -1761,9 +1773,8 @@ A window without a file system, such as a private window of Firefox, cannot stor
 sign-in says so, and the client opens such a login as one without "Remember this device".
 
 `frame/notices.ts` turns `state` and the state of the update into a list of notices, the worst
-first. It is a function without side effects. `frame/texts.ts` holds the texts of the page. A
-second language would be a second object of the same type. One text is in `index.html`, because
-the page shows it before a script runs.
+first. It is a function without side effects. One text is in `index.html`, because the page shows it
+before a script runs.
 
 Under the state of the sync one line says that the device cannot start offline yet. It goes away once
 the device is ready, and does not come back while the page is open. The device is ready when two
@@ -1796,6 +1807,31 @@ button, a link, a row or a collection, the page therefore keeps showing the answ
 `ui/press.ts` hears the press, and `useLive` shows the new answers after the click. The press itself
 takes the focus from a field and so begins a save. The promises that the client gives the page, such as
 that save, therefore settle after the click too (`calmed`).
+
+### Words
+
+Each folder of screens has its texts in its own `texts.ts`, and no other folder reads them. What two
+folders say is in `ui/texts.ts`, such as the names of the fields and the reasons why a file did not
+open. `ui/format.ts` writes each count, size, day and time. A second language would be a second
+object for each table.
+
+One thing has one name on every screen:
+
+| Word | Meaning |
+| --- | --- |
+| Entry | A row of a list: an item, a note, a file, a link, an annotation or a collection |
+| Item | A reference, which has a type and creators |
+| Link | An attachment without a file. The address in it is a web address |
+| Relation | What connects two items |
+| Member | Somebody in a group. An account is what signs in |
+| Move to the trash, restore | What can be undone, also for an annotation in the reader |
+| Delete, for good | What cannot be undone |
+| Remove | To take something out of a set: a tag, a relation, a member of a group, an item of a collection |
+| Waits for the server | A change or a file that the server does not have yet |
+| Needs your decision | A change that the server or the device refused |
+
+`words.test.ts` in `client/src/ui` fails when a table has one of the names that were given up, and when
+another module than `ui/format.ts` writes a size, a day or a time.
 
 ### What happens to a failure
 
@@ -1864,8 +1900,8 @@ of its own, so a change of the type deletes no value. A field that the new type 
 longer shown, and a dialog names the filled ones first. They are back when the type is changed
 back.
 
-**Many records at once.** `library/edits.ts` sends them in edits of 200 commands. A permanent
-deletion counts the records that its commands take, so an edit of it takes about 200 records and
+**Many records at once.** `library/edits.ts` sends them in edits of 200 commands. A deletion
+for good counts the records that its commands take, so an edit of it takes about 200 records and
 can hold fewer commands. Another edit can
 come between two of them, and a full disk stops the rest. The message says how many were changed.
 One such change begins when the one before is stored, so a second click finds nothing left to do.
@@ -1877,10 +1913,10 @@ note or file alone shows it with its item and not in the library.
 
 A restore also writes the cell `trashed` of everything below the record, with the value that it has.
 Each of them gets a new version. A refused restore that the user takes again in [Changes to
-decide](#changes-to-decide) does the same. A permanent deletion that another device made before it
+decide](#changes-to-decide) does the same. A deletion for good that another device made before it
 knew of the restore then names old versions, and the server refuses it.
 
-**A permanent deletion.** The dialog names only records that are in the trash at that moment, and
+**A deletion for good.** The dialog names only records that are in the trash at that moment, and
 counts what goes with them. `purge` in `library/edits.ts` sends one `record.purge` for each chosen
 record that has no chosen record above it. The draft names the cells of that record and, in
 `below`, the cells of every record below it, as `family` gave them. The [server takes all of them
@@ -1905,7 +1941,7 @@ away meanwhile, the focus goes to the list.
 "Download" saves a file of any type to the disk of the user, and the page opens no other type
 itself. Its bytes get the type `application/octet-stream`, so a file with a script does not
 run at the origin of the client. Beside the name stands whether the bytes are on the device, kept
-for offline use, on their way, or only at the server.
+for offline use, waiting for the server, or only at the server.
 
 The style sheets of the library and of the reader are both loaded when the page starts. A class
 that both use would get two meanings, so a test compares their names.
@@ -1949,7 +1985,7 @@ The dialog asks for the [members](API.md#members-of-a-group) when it opens and w
 group changes. The device does not store them, so without a connection a new dialog has no list. Other
 people chose the names. The dialog shows a name as text, cut at 100 characters and without line breaks
 and marks that turn the direction of the text. Two people can have one name, so the account id is
-beside each. The owner picks a person in the list to change their role, to remove them or to
+beside each. The owner picks a member in the list to change their role, to remove them or to
 make them the owner. To add a person, the owner types their account id. A person finds their own id in
 this dialog and under "New group".
 
@@ -2142,8 +2178,8 @@ until it fits. A highlight that is too long is refused, and the user marks a sho
 
 The reader offers a change of an annotation only to the one who made it. The server does not check this.
 It lets every member who may change records change the annotations of others, as
-[ADR 1005](adr/1005-accounts-and-devices.md) decides. "Delete" moves an annotation to the trash, so a change that somebody made at the same time
-stays readable. The list has the deleted ones at its end, with "Restore" and "Delete for good".
+[ADR 1005](adr/1005-accounts-and-devices.md) decides. "Move to the trash" does the same as in the library, so a change that somebody made at the same time
+stays readable. The list has the annotations in the trash at its end, with "Restore" and "Delete for good".
 
 The changes of one reader go out one after the other. Each builds on the one before, also when the
 screen still shows the older value. The list shows a change that the server refused beside the value of
@@ -2171,7 +2207,7 @@ The reader asks before it closes with such a text, and the browser asks before i
 #### Large files
 
 A file of up to 8 MiB is downloaded as a whole and stored, as [above](#files). A larger one opens
-from the bucket by range, in parts of 32 KiB, unless the device has it. "Keep it on this device"
+from the bucket by range, in parts of 32 KiB, unless the device has it. "Keep offline"
 downloads the whole file and pins it. The open reader then goes on with the stored bytes.
 
 The signed address lives 300 seconds. It stays in the memory of the tab and the worker. After a `4xx`
@@ -2306,8 +2342,8 @@ it. An edit of a library that the user no longer reaches can be copied and given
 
 `kept` gives each edit the entry above its entry. The line of an annotation therefore names the
 words under the annotation and its file, such as "Comment of the annotation “…” in “Rivers.pdf”".
-A colour is shown by its name. A place is stored as JSON, so the line says only that the two
-places differ. The line of an annotation that was deleted for good says that the annotation is no
+A colour of an annotation or of a tag is shown by its name. A place is stored as JSON, so the line
+says only that the two places differ. The line of an annotation that was deleted for good says that the annotation is no
 longer on the device.
 
 When the user takes a refused restore again, the client also writes `trashed` of every record
@@ -2439,7 +2475,7 @@ session this way.
 - **The reader.** It opens no second file beside the first, shows no preview of a reference,
   writes no annotation into the PDF and does not read those of other programs.
 - **The text of a change that a sign-out would lose.** The question gives the number of changes and
-  files, because `losses` gives ids and `core/read.ts` has no question for a waiting edit.
+  files, because `losses` gives ids and `core/read/` has no question for a waiting edit.
 - **A login beside unsaved work.** Without "Remember this device" the login page takes the
   place of the client in the tab. The browser warns first, and what waited in the tab is lost.
 

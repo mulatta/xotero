@@ -1,7 +1,8 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, test } from "vitest";
 import type { Command, CommandId, Fields, LibraryId, RecordId, Sha256 } from "../api/generated.ts";
-import type { AnnotationRow, KeptEdit } from "../core/read.ts";
+import type { AnnotationRow } from "../core/read/annotations.ts";
+import type { KeptEdit } from "../core/read/kept.ts";
 import { type Changes, List } from "./list.tsx";
 import { marksOf, moveOf } from "./marks.ts";
 import { Writing } from "./writing.ts";
@@ -180,10 +181,10 @@ describe("the way to the place where the user decides", () => {
 
   test("is a button beside the number of changes that the list names", () => {
     const text = shown({ rows, edits, ...way });
-    expect(text).toContain("4 changes wait for your decision.");
+    expect(text).toContain("4 changes need your decision.");
     expect(text).toContain("Decide these changes");
     expect(shown({ rows, edits: edits.slice(2, 3), ...way })).toContain(
-      "1 change waits for your decision.",
+      "1 change needs your decision.",
     );
   });
 

@@ -219,11 +219,11 @@ async function pictures(at: Trial): Promise<void> {
   await press(tab, "Trash");
   await lineOf(tab, first).click();
   await at.picture(tab, "6-trash");
-  await press(tab, "Delete permanently");
+  await press(tab, "Delete for good");
   await tab.getByRole("dialog").getByText("2 files or links").waitFor();
-  await at.picture(tab, "7-permanent-deletion");
+  await at.picture(tab, "7-deletion-for-good");
   await press(tab, "Cancel");
-  await press(tab, "All items");
+  await press(tab, "All entries");
   await press(tab, "New item or file");
   if (given.pictures !== undefined) {
     await tab.screenshot({ path: join(given.pictures, `8-menu-${stage.browser.name}.png`) });
@@ -233,7 +233,7 @@ async function pictures(at: Trial): Promise<void> {
 async function wholeOf(tab: Tab): Promise<unknown> {
   const found: Record<string, unknown> = {};
   const { compare } = new Intl.Collator("en");
-  await press(tab, "All items");
+  await press(tab, "All entries");
   for (const twist of await tab.locator('[role=treeitem][aria-expanded="false"]').allInnerTexts()) {
     await shelfOf(tab, twist.split("\n")[0] ?? "").press("ArrowRight");
   }
@@ -246,7 +246,7 @@ async function wholeOf(tab: Tab): Promise<unknown> {
       tag.querySelector<HTMLElement>(".tag-colour")?.style.backgroundColor,
     ]),
   );
-  for (const place of ["All items", "Unfiled", "Trash", ...names]) {
+  for (const place of ["All entries", "Unfiled", "Trash", ...names]) {
     await (names.includes(place) ? shelfOf(tab, place).click() : press(tab, place));
     await calm(tab);
     const total = async () =>
@@ -393,7 +393,7 @@ async function works(at: Trial, tab: Tab): Promise<void> {
   await until("a deleted collection", async () => (await shelfOf(tab, "Air").count()) === 0);
   await focusIs("treeitem");
 
-  await press(tab, "All items");
+  await press(tab, "All entries");
   await shows(tab, "Alpha deltas", "Beta rivers");
   await lineOf(tab, "Alpha deltas").click();
   await press(tab, "Add to collection");
@@ -420,7 +420,7 @@ async function works(at: Trial, tab: Tab): Promise<void> {
   await choose(tab, "Remove from this collection");
   await shows(tab, "Alpha deltas");
   await focusIs("grid");
-  await press(tab, "All items");
+  await press(tab, "All entries");
 
   await select(tab, "Beta rivers");
   for (const tag of ["to read", "하천"]) {
@@ -480,11 +480,11 @@ async function works(at: Trial, tab: Tab): Promise<void> {
   await press(tab, "Add");
   await closed("after a second relation");
 
-  await press(tab, "Add a web address");
-  await dialog.getByLabel("Address").fill("javascript:alert(1)");
+  await press(tab, "Add a link");
+  await dialog.getByLabel("Web address").fill("javascript:alert(1)");
   await press(tab, "Add");
   await dialog.getByText("Type an address that begins with http").waitFor();
-  await dialog.getByLabel("Address").fill("https://example.org/rivers");
+  await dialog.getByLabel("Web address").fill("https://example.org/rivers");
   await dialog.getByLabel("Title").fill("The page of the rivers");
   await press(tab, "Add");
   await closed("after a web address");
@@ -541,7 +541,7 @@ async function works(at: Trial, tab: Tab): Promise<void> {
   await press(tab, "Restore");
   await shows(tab, "Air");
   await focusIs("grid");
-  await press(tab, "All items");
+  await press(tab, "All entries");
   await lineOf(tab, "Gamma to delete").click();
   await tab.evaluate(() => {
     const one = (selector: string, text: string) =>
@@ -594,17 +594,17 @@ async function works(at: Trial, tab: Tab): Promise<void> {
   await shows(tab, "Air", "Gamma to delete");
   await lineOf(tab, "Gamma to delete").click();
   await tab.keyboard.press("Delete");
-  await tab.getByRole("dialog", { name: "Delete “Gamma to delete” permanently?" }).waitFor();
+  await tab.getByRole("dialog", { name: "Delete “Gamma to delete” for good?" }).waitFor();
   await dialog.getByText("1 file or link").waitFor();
-  await at.named(tab, "a permanent deletion");
+  await at.named(tab, "a deletion for good");
   await press(tab, "Cancel");
   await closed("after a deletion that did not happen");
   await shows(tab, "Air", "Gamma to delete");
-  await press(tab, "Delete permanently");
-  await dialog.getByRole("button", { name: "Delete permanently" }).click();
+  await press(tab, "Delete for good");
+  await dialog.getByRole("button", { name: "Delete for good" }).click();
   await shows(tab, "Air");
   await focusIs("grid");
-  await press(tab, "All items");
+  await press(tab, "All entries");
 
   const search = searchOf(tab);
   await search.fill("okafor DELTA");
@@ -624,8 +624,8 @@ async function works(at: Trial, tab: Tab): Promise<void> {
   await search.fill("okafor");
   await shows(tab, "Alpha deltas");
   await press(tab, "New item or file");
-  await choose(tab, "Web address");
-  await dialog.getByLabel("Address").fill("https://example.org/loose");
+  await choose(tab, "Link");
+  await dialog.getByLabel("Web address").fill("https://example.org/loose");
   await dialog.getByLabel("Title").fill("A loose page");
   await press(tab, "Add");
   await closed("after a web address without an item");
@@ -650,7 +650,7 @@ const scope = (isOnline: boolean) => async (at: Trial) => {
   await works(at, tab);
   if (!isOnline) {
     await select(tab, "Beta rivers");
-    await paneOf(tab).getByText("On its way to the server").first().waitFor();
+    await paneOf(tab).getByText("Waits for the server").first().waitFor();
     await tab.locator(".waits").first().waitFor();
     await tab.getByLabel("Add a tag").focus();
     await at.picture(tab, "waiting");
@@ -691,7 +691,7 @@ const scope = (isOnline: boolean) => async (at: Trial) => {
   );
   at.holds(JSON.stringify(mine).includes("Tanaka"), "the comparison reads the entries", mine);
 
-  await press(second, "All items");
+  await press(second, "All entries");
   await select(second, "Beta rivers");
   const files = paneOf(second);
   await files.getByText("Only at the server").waitFor();
@@ -707,11 +707,13 @@ const scope = (isOnline: boolean) => async (at: Trial) => {
   at.holds(offline.text === text, "a kept file opens offline");
   await press(second, "Do not keep: Rivers.pdf");
   await files.getByText("On this device", { exact: true }).waitFor();
-  await press(second, "All items");
+  await press(second, "All entries");
   await lineOf(second, "Alone.txt").click();
   await files.getByText("Only at the server").waitFor();
   await press(second, "Download Alone.txt");
-  await files.getByText("The file is not on this device, and the server did not send it").waitFor();
+  await files
+    .getByText("This file is not on this device, and the server did not send it")
+    .waitFor();
 };
 
 const watchFocus = (tab: Tab) =>
@@ -770,7 +772,7 @@ async function byKeyboard(at: Trial): Promise<void> {
     await keyboard.type(text);
     await keyboard.press(key);
   };
-  const isAtList = () => until("the focus on the list", () => isAt("Items in All items"));
+  const isAtList = () => until("the focus on the list", () => isAt("Entries in All entries"));
   tab.on("filechooser", (chooser) => {
     void chooser.setFiles([paper("Paper.pdf", "The word is estuary")]);
   });
@@ -791,10 +793,10 @@ async function byKeyboard(at: Trial): Promise<void> {
   await keyboard.press("Enter");
   await typeInto("Name", "Shelf", "Enter");
   await shelfOf(tab, "Shelf").waitFor();
-  await tabTo("All items", "Shift+Tab");
+  await tabTo("All entries", "Shift+Tab");
   await keyboard.press("Enter");
   await shows(tab, "One", "Three", "Two");
-  await tabTo("Items in All items");
+  await tabTo("Entries in All entries");
   await keyboard.press("Home");
   await keyboard.press("Shift+ArrowDown");
   await tab.getByText("2 selected").waitFor();
@@ -812,21 +814,21 @@ async function byKeyboard(at: Trial): Promise<void> {
   await keyboard.type("Rack");
   await keyboard.press("Enter");
   await shelfOf(tab, "Rack").waitFor();
-  await tabTo("Items in Rack");
+  await tabTo("Entries in Rack");
   await keyboard.press("End");
   await keyboard.press("Shift+F10");
   await pick("Remove from this collection");
   await shows(tab, "One");
-  await tabTo("All items", "Shift+Tab");
+  await tabTo("All entries", "Shift+Tab");
   await keyboard.press("Enter");
-  await tabTo("Items in All items");
+  await tabTo("Entries in All entries");
   await keyboard.press("Home");
   await tab.locator('tr[aria-selected="true"]').filter({ hasText: "One" }).waitFor();
   await until("the entry of the row", async () => {
     return (await paneOf(tab).getByLabel("Title").first().inputValue()) === "One";
   });
   await keyboard.press("Enter");
-  await until("the focus beside the list", async () => !(await isAt("Items in All items")));
+  await until("the focus beside the list", async () => !(await isAt("Entries in All entries")));
   await typeInto("Add a tag", "ice", "Enter");
   await tab.getByRole("button", { name: "ice, 1 item" }).waitFor();
   await tabTo("Remove the tag ice", "Shift+Tab");
@@ -862,19 +864,19 @@ async function byKeyboard(at: Trial): Promise<void> {
   await tabTo("Trash", "Shift+Tab");
   await keyboard.press("Enter");
   await shows(tab, "Two", "Three");
-  await tabTo("Items in Trash");
+  await tabTo("Entries in Trash");
   await keyboard.press("Control+a");
   await keyboard.press("Delete");
-  await tab.getByRole("dialog", { name: "Delete 2 entries permanently?" }).waitFor();
+  await tab.getByRole("dialog", { name: "Delete 2 entries for good?" }).waitFor();
   await keyboard.press("Escape");
-  await until("the list again", () => isAt("Items in Trash"));
+  await until("the list again", () => isAt("Entries in Trash"));
   await keyboard.press("Delete");
-  await tab.getByRole("dialog", { name: "Delete 2 entries permanently?" }).waitFor();
-  await tabTo("Delete permanently");
+  await tab.getByRole("dialog", { name: "Delete 2 entries for good?" }).waitFor();
+  await tabTo("Delete for good");
   await keyboard.press("Enter");
   await tab.getByText("Nothing matches the words and tags.").waitFor();
-  await until("the list after the deletion", () => isAt("Items in Trash"));
-  await tabTo("All items", "Shift+Tab");
+  await until("the list after the deletion", () => isAt("Entries in Trash"));
+  await tabTo("All entries", "Shift+Tab");
   await keyboard.press("Enter");
   await tabTo("New item or file");
   await keyboard.press("Enter");
@@ -900,19 +902,19 @@ async function byKeyboard(at: Trial): Promise<void> {
   await keyboard.press("Enter");
   await until("the focus after a relation", () => isAt("Relate an item"));
   await tab.getByRole("button", { name: "Remove the relation to One" }).waitFor();
-  await tabTo("Add a web address", "Shift+Tab");
+  await tabTo("Add a link", "Shift+Tab");
   await keyboard.press("Enter");
-  await typeInto("Address", "no address");
+  await typeInto("Web address", "no address");
   await tabTo("Add");
   await keyboard.press("Enter");
   await tab.getByText("Type an address that begins with http").waitFor();
   await until("the focus after a refusal", () => isAt("Add"));
-  await tabTo("Address", "Shift+Tab");
+  await tabTo("Web address", "Shift+Tab");
   await keyboard.press("Control+a");
   await keyboard.type("https://example.org/");
   await keyboard.press("Enter");
   await tab.getByRole("button", { name: "Show example.org" }).waitFor();
-  await until("the focus after a web address", () => isAt("Add a web address"));
+  await until("the focus after a web address", () => isAt("Add a link"));
   await tabTo("Add files", "Shift+Tab");
   await keyboard.press("Enter");
   await tab.getByRole("button", { name: "Keep offline: Paper.pdf" }).waitFor();
@@ -977,7 +979,7 @@ async function byKeyboard(at: Trial): Promise<void> {
     return (await shelfOf(tab, "Attic").getAttribute("aria-level")) === "2";
   });
   await tab.getByRole("dialog").waitFor({ state: "hidden" });
-  await tabTo("All items", "Shift+Tab");
+  await tabTo("All entries", "Shift+Tab");
   await keyboard.press("Enter");
   await tabTo("New item or file");
   await keyboard.press("Enter");
@@ -989,7 +991,7 @@ async function byKeyboard(at: Trial): Promise<void> {
   await tabTo("Title");
   await keyboard.press("Enter");
   await shows(tab, "Five", "Four", "One");
-  await tabTo("Items in All items", "Shift+Tab");
+  await tabTo("Entries in All entries", "Shift+Tab");
   await keyboard.press("Home");
   await keyboard.press("Control+ArrowDown");
   await keyboard.press("Control+ArrowDown");
@@ -1009,13 +1011,13 @@ async function byKeyboard(at: Trial): Promise<void> {
   await tabTo("Trash", "Shift+Tab");
   await keyboard.press("Enter");
   await tab.locator("tr[data-record]").filter({ hasText: "Four" }).waitFor();
-  await tabTo("Items in Trash");
+  await tabTo("Entries in Trash");
   await keyboard.press("End");
   await until("a row of the trash", async () => (await selectedOf(tab)).length === 1);
   await tabTo("Restore", "Shift+Tab");
   await keyboard.press("Enter");
   await tab.getByText("1 entry restored").waitFor();
-  await tabTo("All items", "Shift+Tab");
+  await tabTo("All entries", "Shift+Tab");
   await keyboard.press("Enter");
   await tabTo("Search the title, creators, tags and numbers");
   await keyboard.type("estuary");
@@ -1136,14 +1138,14 @@ async function hostileValues(at: Trial): Promise<void> {
   await choose(tab, "Move to");
   await check("a dialog");
   await tab.keyboard.press("Escape");
-  await press(tab, "All items");
+  await press(tab, "All entries");
   await until("all items again", async () => (await linesOf(tab).count()) === 4);
   await linesOf(tab).nth(3).click();
   await press(tab, "Move to the trash");
   await press(tab, "Trash");
   await until("the trash", async () => (await linesOf(tab).count()) === 1);
   await linesOf(tab).first().click();
-  await press(tab, "Delete permanently");
+  await press(tab, "Delete for good");
   await tab.getByRole("dialog", { name: /W{20}/ }).waitFor();
   await check("a question");
 }
@@ -1199,7 +1201,7 @@ async function textOfFiles(at: Trial): Promise<void> {
   await create(tab, "Book", "Begun beside a search");
   await tab.getByRole("heading", { name: "Shelf" }).waitFor();
   await shows(tab, "Begun beside a search");
-  await press(tab, "All items");
+  await press(tab, "All entries");
   device.way.refuses = { what: /\/search\?/, status: 503 };
   await inFiles("estuary");
   await tab.getByText(/^The search took too long/).waitFor();
@@ -1274,7 +1276,13 @@ async function toRead(at: Trial): Promise<void> {
         .sort(),
     );
   const around = [
-    ...["Added", "All items", "Creator", "Export", "Search the title, creators, tags and numbers"],
+    ...[
+      "Added",
+      "All entries",
+      "Creator",
+      "Export",
+      "Search the title, creators, tags and numbers",
+    ],
     ...["Title▴", "Trash", "Unfiled", "Year", "shared, 1 item"],
   ];
   await at.becomesEqual(
@@ -1341,7 +1349,7 @@ async function withoutFiles(at: Trial): Promise<void> {
   at.equal(await addFile.count(), 0, "no file from the menu");
   await tab.keyboard.press("Escape");
   await create(tab, "Book", "A book");
-  await press(tab, "Add a web address");
+  await press(tab, "Add a link");
   await press(tab, "Cancel");
   at.equal(await tab.getByRole("button", { name: "Add files" }).count(), 0, "no file by a button");
   await drop(tab, ".drop", "Dropped.txt");
@@ -1524,7 +1532,7 @@ async function longList(at: Trial): Promise<void> {
     window.seen = seen;
     const grid = document.querySelector("[role=grid]");
     const look = () => {
-      if (grid?.ariaLabel?.endsWith("All items")) {
+      if (grid?.ariaLabel?.endsWith("All entries")) {
         seen.add(document.querySelector(".drop .empty")?.textContent ?? "no word");
         seen.add(grid.ariaRowCount === "1" ? "no rows" : "rows");
       }
@@ -1540,14 +1548,14 @@ async function longList(at: Trial): Promise<void> {
     for (let turn = 0; turn < 20; turn += 1) {
       await Promise.resolve();
     }
-    one(".side button", "All items")?.click();
+    one(".side button", "All entries")?.click();
   });
   await calm(tab);
   const words = () => tab.evaluate(() => [...(window.seen ?? [])].sort());
   await at.becomesEqual(words, ["no word", "rows"], "a place that was left does not come back");
   await shelfOf(tab, "Shelf").click();
   await tab.getByText(/^This collection is empty/).waitFor();
-  await tab.getByRole("button", { name: "All items", exact: true }).evaluate((place) => {
+  await tab.getByRole("button", { name: "All entries", exact: true }).evaluate((place) => {
     place.click();
     const grid = document.querySelector<HTMLElement>("[role=grid]");
     for (const [key, shiftKey] of [
@@ -1603,7 +1611,7 @@ async function giveUp(tab: Tab): Promise<void> {
     await entries.first().getByRole("button", { name: "Delete my version" }).click();
     await until("a change is given up", async () => (await entries.count()) === left - 1);
   }
-  await tab.getByText("No change waits for a decision.").waitFor();
+  await tab.getByText("No change needs your decision.").waitFor();
   await press(tab, "My library");
   await gridOf(tab).waitFor();
 }
@@ -1646,24 +1654,24 @@ async function lateDeletion(at: Trial): Promise<void> {
   await lineOf(tab, "Lakes").click();
   await restore("Lakes");
   await shows(tab, "Rivers");
-  await press(tab, "Delete permanently");
+  await press(tab, "Delete for good");
   await tab.getByRole("dialog").getByText("This is no longer in the trash.").waitFor();
   await press(tab, "Cancel");
 
   await one.connect(tab, false);
   await tab.getByText("You are offline").waitFor();
   await lineOf(tab, "Rivers").click();
-  await press(tab, "Delete permanently");
+  await press(tab, "Delete for good");
   const dialog = tab.getByRole("dialog");
   await dialog.getByText("1 file or link").waitFor();
-  await dialog.getByRole("button", { name: "Delete permanently" }).click();
+  await dialog.getByRole("button", { name: "Delete for good" }).click();
   await shows(tab);
   await restore("Rivers");
   await one.connect(tab, true);
   await until("a deletion that is refused", async () => (await undecided(tab)) > 0, "sync");
-  await press(tab, "All items");
+  await press(tab, "All entries");
   await create(tab, "Book", "Added later");
-  await press(second, "All items");
+  await press(second, "All entries");
   await lineOf(second, "Added later").waitFor();
   for (const [device, name] of [
     [tab, "the device that deleted"],
@@ -1682,7 +1690,7 @@ async function lateDeletion(at: Trial): Promise<void> {
   const unknown = "This device does not have the present version.";
   const buttons = ["Give up my change", "Copy my text"];
   const refused = (title: string) => ({
-    what: `Permanent deletion of “${title}”`,
+    what: `Deletion for good of “${title}”`,
     why: "Another device changed it first.",
     values: ["deleted for good", unknown],
     buttons,
@@ -1727,17 +1735,17 @@ async function lateDeletion(at: Trial): Promise<void> {
     await gridOf(tab).focus();
     await tab.keyboard.press("Control+a");
     await tab.getByText("2 selected").waitFor();
-    await press(tab, "Delete permanently");
+    await press(tab, "Delete for good");
     await dialog.getByText("2 files or links").waitFor();
-    await dialog.getByRole("button", { name: "Delete permanently" }).click();
-    await tab.getByText("2 entries deleted permanently").waitFor();
+    await dialog.getByRole("button", { name: "Delete for good" }).click();
+    await tab.getByText("2 entries deleted for good").waitFor();
     await shows(tab);
   };
   const ends = async (about: string, trash: string[], ...library: string[]) => {
     for (const [device, name] of both) {
       await press(device, "Trash");
       await shows(device, ...trash);
-      await press(device, "All items");
+      await press(device, "All entries");
       await shows(device, ...library);
       await at.becomesEqual(
         () => undecided(device),
@@ -1852,16 +1860,16 @@ async function inParts(at: Trial): Promise<void> {
   const dialog = tab.getByRole("dialog");
   const line = dialog.getByText("a part can remain if another device changes something meanwhile");
   await lineOf(tab, "One file").click();
-  await press(tab, "Delete permanently");
+  await press(tab, "Delete for good");
   await dialog.getByText("1 file or link").waitFor();
   at.equal(await line.count(), 0, "a deletion in one command says nothing about parts");
   await press(tab, "Cancel");
   await lineOf(tab, "Many marks").click();
-  await press(tab, "Delete permanently");
+  await press(tab, "Delete for good");
   await dialog.getByText(`${marks.toLocaleString("en")} annotations`).waitFor();
   await at.becomesEqual(() => line.count(), 1, "a deletion in parts says that a part can remain");
   await at.picture(tab, "deletion-in-parts");
-  await dialog.getByRole("button", { name: "Delete permanently" }).click();
+  await dialog.getByRole("button", { name: "Delete for good" }).click();
   await lineOf(tab, "Many marks").waitFor({ state: "hidden", timeout: limits.sync });
   await shows(tab, "One file");
   await synced(tab);
@@ -2035,7 +2043,7 @@ async function inReader(at: Trial): Promise<void> {
   await keyboard.press("u");
   await read(tab, 2);
   await keyboard.press("Delete");
-  await tab.getByText("Deleted, 1").waitFor();
+  await tab.getByText("In the trash, 1").waitFor();
   await tabUntil(tab, "Close the file", "Shift+Tab");
   await keyboard.press("Enter");
   await isBack(tab, "after a key");
@@ -2057,7 +2065,7 @@ async function inReader(at: Trial): Promise<void> {
   await second.locator('[aria-label="Open Rivers.pdf"]').waitFor(gone);
   await second.getByRole("button", { name: "Close the file" }).click();
   await until("the focus on the list when the file went away", () =>
-    focusIsAt(second, "Items in All items"),
+    focusIsAt(second, "Entries in All entries"),
   );
   await press(second, "Trash");
   await shows(second, "Rivers.pdf", "The");
@@ -2067,16 +2075,16 @@ async function inReader(at: Trial): Promise<void> {
   await press(tab, "Trash");
   await shows(tab, "Rivers", "Rivers.pdf", "The");
   await lineOf(tab, "Rivers").click();
-  await press(tab, "Delete permanently");
+  await press(tab, "Delete for good");
   const dialog = tab.getByRole("dialog");
   await dialog.getByText("2 files or links").waitFor();
   await dialog.getByText("2 annotations").waitFor();
-  await dialog.getByRole("button", { name: "Delete permanently" }).click();
+  await dialog.getByRole("button", { name: "Delete for good" }).click();
   await shows(tab);
   await synced(tab);
   await lineOf(second, "Rivers").waitFor(gone);
   await shows(second);
-  await press(second, "All items");
+  await press(second, "All entries");
   await shows(second);
   await synced(second);
   for (const device of [tab, second]) {

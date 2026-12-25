@@ -1,15 +1,16 @@
 import { type FormEvent, useId, useRef, useState } from "react";
 import type { ExportFormat, RecordId } from "../api/generated.ts";
-import { texts } from "../frame/texts.ts";
 import { Button } from "../ui/button.tsx";
 import { Dialog } from "../ui/dialog.tsx";
 import { useAnswer } from "../ui/live.ts";
+import { shared } from "../ui/texts.ts";
 import { ask } from "./ask.ts";
 import { useDesk } from "./desk.ts";
 import { familyOf } from "./edits.ts";
 import { Collected, collectExport, fileNameOf } from "./exporting.ts";
 import { orderOf } from "./list.tsx";
 import { download, plain } from "./plain.ts";
+import { texts } from "./texts.ts";
 import { wordsOf } from "./trouble.ts";
 import { useIsOpen, useTrouble } from "./waiting.ts";
 
@@ -58,7 +59,7 @@ export function ExportDialog({
 }) {
   const { client, row, close, say } = useDesk();
   const { library } = row;
-  const { outgoing, trouble: again } = texts;
+  const { outgoing } = texts;
   const form = useId();
   const isOpen = useIsOpen();
   const { trouble, canAsk, setTrouble } = useTrouble();
@@ -152,7 +153,7 @@ export function ExportDialog({
             {texts.ask.cancel}
           </Button>
           <Button type="submit" form={form} aria-disabled={!canAsk || isBusy}>
-            {trouble !== null ? again.again : outgoing.begin}
+            {trouble !== null ? shared.tryAgain : outgoing.begin}
           </Button>
         </>
       }

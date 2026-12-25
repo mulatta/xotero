@@ -1,5 +1,5 @@
-import type { LibraryRow } from "../core/read.ts";
-import { texts } from "../frame/texts.ts";
+import type { LibraryRow } from "../core/read/libraries.ts";
+import { texts } from "./texts.ts";
 
 export function whyNot({ rights, team }: Pick<LibraryRow, "rights" | "team">): string | null {
   const said = texts.rights;

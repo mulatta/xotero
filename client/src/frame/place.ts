@@ -1,10 +1,11 @@
-import type { LibraryRow, StateAnswer } from "../core/read.ts";
+import type { LibraryRow } from "../core/read/libraries.ts";
+import type { StateAnswer } from "../core/read/state.ts";
 import { type Accounts, accounts, fromLogin, hasCopy, leaving, toLogin } from "../host/accounts.ts";
 import type { AccountDir } from "../host/disk.ts";
 import { type Client, type Live, open } from "../host/tab.ts";
 import { calmed } from "../ui/press.ts";
+import type { Work } from "../ui/format.ts";
 import { type Settings, settings } from "./settings.ts";
-import type { Work } from "./texts.ts";
 
 export type News =
   | {

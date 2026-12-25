@@ -1,6 +1,7 @@
 import type { LibraryId, RecordId } from "../src/api/generated.ts";
 import type { Draft } from "../src/core/command.ts";
-import type { Answer, ListQuestion } from "../src/core/read.ts";
+import type { ListQuestion } from "../src/core/read/list.ts";
+import type { Answer } from "../src/core/read.ts";
 import type { ContentProps } from "../src/frame/content.tsx";
 import type { Client, Live } from "../src/host/tab.ts";
 import { koreanPdf } from "../test/pdf.ts";

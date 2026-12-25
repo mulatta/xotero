@@ -1,7 +1,8 @@
 import type { CommandId, LibraryId, RecordId, Tokens, Sha256 } from "../src/api/generated.ts";
+import type { Cell } from "../src/core/cells.ts";
 import type { Base, Draft, Many, Seen } from "../src/core/command.ts";
 import type { LocalUpload } from "../src/core/ids.ts";
-import type { Answer, Cell, Question } from "../src/core/read.ts";
+import type { Answer, Question } from "../src/core/read.ts";
 import type { AccountDir } from "../src/host/disk.ts";
 import { type Attached, type Client, open } from "../src/host/tab.ts";
 import { line, pdf } from "../test/pdf.ts";

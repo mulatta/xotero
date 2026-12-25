@@ -1,9 +1,9 @@
 import type { Creator, ItemType, RecordId } from "../api/generated.ts";
 import type { Draft, Many } from "../core/command.ts";
-import type { KeptEdit } from "../core/read.ts";
+import type { KeptEdit } from "../core/read/kept.ts";
 import { plain } from "../library/plain.ts";
 import { clean, plainOf } from "../note/tree.ts";
-import { texts as ofReader } from "../reader/texts.ts";
+import { shared } from "../ui/texts.ts";
 import { texts } from "./texts.ts";
 
 export type Names = (record: RecordId) => string | undefined;
@@ -43,7 +43,8 @@ const creatorOf = ({ name, family, given }: Creator) =>
   name ?? [family, given].filter(Boolean).join(", ");
 
 function shownOf(field: string, value: unknown): string {
-  const { decide, types } = texts;
+  const { decide } = texts;
+  const { types } = shared;
   if (value === null || value === undefined || value === "") {
     return decide.empty;
   }
@@ -59,7 +60,8 @@ function shownOf(field: string, value: unknown): string {
 const firstLine = (html: string) => plain(plainOf(clean(html).nodes).split("\n")[0] ?? "", TITLE);
 
 export function lineOf({ command, server, entry }: KeptEdit, names: Names): Line {
-  const { decide, fields } = texts;
+  const { decide } = texts;
+  const { fields } = shared;
   const { what, values } = decide;
   const titled = (title: string | undefined) =>
     title === undefined
@@ -97,8 +99,10 @@ export function lineOf({ command, server, entry }: KeptEdit, names: Names): Line
       shownOf(name, value),
       present === undefined ? null : shownOf(name, present),
     );
-  const colour = (value: unknown) =>
-    typeof value === "string" ? (ofReader.colours[value.toLowerCase()] ?? value) : decide.empty;
+  const colour = (value: unknown, known: Readonly<Record<string, string>>, none: string) =>
+    typeof value === "string" ? (known[value.toLowerCase()] ?? value) : none;
+  const ofMark = (value: unknown) => colour(value, shared.colours, decide.empty);
+  const ofTag = (value: unknown) => colour(value, shared.tagColours, values.noColor);
   switch (command.type) {
     case "item.set":
     case "attachment.set":
@@ -110,7 +114,7 @@ export function lineOf({ command, server, entry }: KeptEdit, names: Names): Line
         return plainLine(about, values.place, present === undefined ? null : values.placeNow);
       }
       return command.field === "color"
-        ? plainLine(about, colour(command.value), present === undefined ? null : colour(present))
+        ? plainLine(about, ofMark(command.value), present === undefined ? null : ofMark(present))
         : field(command.field, command.value);
     }
     case "note.set_text": {
@@ -160,8 +164,8 @@ export function lineOf({ command, server, entry }: KeptEdit, names: Names): Line
     case "tag.color":
       return plainLine(
         what.color(plain(command.tag, TITLE)),
-        command.color ?? values.noColor,
-        present === undefined ? null : typeof present === "string" ? present : values.noColor,
+        ofTag(command.color),
+        present === undefined ? null : ofTag(present),
       );
     case "attachment.set_file":
       return plainLine(what.file(named), command.filename, null);
@@ -229,12 +233,4 @@ export async function retaken(
   const isRestore = draft.type === "record.trash" && !draft.trashed;
   const [first, ...rest] = [...(isRestore ? await below(draft.record) : []), draft];
   return [first ?? draft, ...rest];
-}
-
-export function whenOf(ms: number): string {
-  const day = new Date(ms);
-  const two = (part: number) => String(part).padStart(2, "0");
-  return Number.isNaN(day.getTime())
-    ? ""
-    : `${day.getFullYear()}-${two(day.getMonth() + 1)}-${two(day.getDate())} ${two(day.getHours())}:${two(day.getMinutes())}`;
 }

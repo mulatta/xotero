@@ -1,10 +1,12 @@
 import { type DragEvent, type KeyboardEvent, type RefObject, useRef, useState } from "react";
 import type { Commands, RecordId } from "../api/generated.ts";
-import type { CollectionRow, RecordAnswer, Scope, TagRow } from "../core/read.ts";
-import { texts } from "../frame/texts.ts";
+import type { RecordAnswer } from "../core/read/record.ts";
+import type { TagRow } from "../core/read/tags.ts";
+import type { CollectionRow, Scope } from "../core/scope.ts";
 import { unset } from "../host/tab.ts";
 import { useAnswer } from "../ui/live.ts";
-import { belowOf as underOf, type Choice, isMenuKey } from "../ui/menu.tsx";
+import { type Choice, isMenuKey, belowOf as underOf } from "../ui/menu.tsx";
+import { shared } from "../ui/texts.ts";
 import { ask, useLast } from "./ask.ts";
 import { useDesk } from "./desk.ts";
 import { NameDialog, PickCollection } from "./dialogs.tsx";
@@ -13,6 +15,7 @@ import { useKeptFocus } from "./focus.ts";
 import { DRAGGED } from "./list.tsx";
 import { plain } from "./plain.ts";
 import { stepOf } from "./selection.ts";
+import { texts } from "./texts.ts";
 
 const SHELF = "application/x-xotero-collection";
 const TAGS = 200;
@@ -438,7 +441,7 @@ function Tags({
   };
   const showColours = (row: TagRow, at: Element) =>
     desk.menu(underOf(at), side.colour(plain(row.tag, 60)), [
-      ...Object.entries(side.colours).map(([colour, label]) => ({
+      ...Object.entries(shared.tagColours).map(([colour, label]) => ({
         label,
         mark: <Swatch colour={colour} />,
         run: () => void paint(row, colour as `#${string}`),

@@ -9,17 +9,18 @@ import {
   useState,
 } from "react";
 import { type Creator, type Dropped, type RecordId, routes } from "../api/generated.ts";
-import { texts } from "../frame/texts.ts";
 import type { Trouble } from "../host/tab.ts";
 import { clean, plainOf } from "../note/tree.ts";
 import { Button } from "../ui/button.tsx";
 import { Dialog } from "../ui/dialog.tsx";
+import { sizeOf } from "../ui/format.ts";
+import { shared } from "../ui/texts.ts";
 import {
   type Arrived,
   addFound,
   arrivedOf,
-  identifiersOf,
   type Incoming,
+  identifiersOf,
   linesWithout,
   readReferences,
   type Unread,
@@ -27,8 +28,9 @@ import {
 import { useDesk } from "./desk.ts";
 import type { Changed } from "./edits.ts";
 import { partsOf } from "./note.tsx";
-import { plain, sizeOf } from "./plain.ts";
+import { plain } from "./plain.ts";
 import { AddFiles } from "./shown.tsx";
+import { texts } from "./texts.ts";
 import { stopsAll, translate, wordsOf } from "./trouble.ts";
 import { useIsOpen, useStay, useTrouble } from "./waiting.ts";
 
@@ -46,7 +48,8 @@ const nameOf = ({ name, family, given }: Creator) =>
   name ?? [family, given].filter(Boolean).join(", ");
 
 function Item({ item: { values, tags, notes } }: { item: Incoming }) {
-  const { incoming, types, list } = texts;
+  const { incoming, list } = texts;
+  const { types } = shared;
   const { type = "document", title = "", creators = [], date = "", publication = "" } = values;
   const [first] = creators;
   const about = [
@@ -259,7 +262,7 @@ function answerWords(answer: Answered | undefined): string | null {
 
 export function AddByIdentifier({ typed, ...adding }: Adding & { typed: RefObject<string> }) {
   const { client, row } = useDesk();
-  const { incoming, trouble: again } = texts;
+  const { incoming } = texts;
   const hint = useId();
   const isOpen = useIsOpen();
   const { trouble, canAsk, setTrouble } = useTrouble();
@@ -373,7 +376,7 @@ export function AddByIdentifier({ typed, ...adding }: Adding & { typed: RefObjec
           variant={items.length > 0 ? "outline" : "default"}
           aria-disabled={!canLookUp}
         >
-          {isAgain ? again.again : incoming.lookUp}
+          {isAgain ? shared.tryAgain : incoming.lookUp}
         </Button>
       </div>
     </IncomingDialog>
@@ -390,7 +393,7 @@ function unreadWords(why: Unread, { name, size }: File): string {
 
 export function AddFromFile(adding: Adding) {
   const { client, row } = useDesk();
-  const { incoming, trouble: again } = texts;
+  const { incoming } = texts;
   const isOpen = useIsOpen();
   const { trouble, canAsk, setTrouble } = useTrouble();
   const [file, setFile] = useState<File | null>(null);
@@ -478,7 +481,7 @@ export function AddFromFile(adding: Adding) {
         <bdi className="incoming-file">{name || incoming.drop}</bdi>
         {file !== null && read === null && problem === null && !isReading && (
           <Button aria-disabled={!canAsk} onClick={() => canAsk && void convert(file)}>
-            {again.again}
+            {shared.tryAgain}
           </Button>
         )}
       </div>

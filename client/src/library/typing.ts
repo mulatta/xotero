@@ -1,5 +1,5 @@
+import type { Cell } from "../core/cells.ts";
 import type { Base } from "../core/command.ts";
-import type { Cell } from "../core/read.ts";
 
 export type Here<V> = Extract<Cell<V>, { text: "here" }>;
 export type Stored = { readonly base: Base } | { readonly why: string };

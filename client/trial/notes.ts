@@ -668,7 +668,7 @@ async function pastedText(at: Trial): Promise<void> {
   await newNote(tab);
   await at.becomesEqual(
     () => gridOf(tab).getAttribute("aria-label"),
-    "Items in All items",
+    "Entries in All entries",
     "a new note is shown where it is, and no collection holds a note",
   );
   const clear = async () => {
@@ -880,7 +880,7 @@ async function images(at: Trial): Promise<void> {
   await until("the item without its note", async () => (await children.count()) === 0);
   await again.getByRole("button", { name: "Trash", exact: true }).click();
   await lineOf(again, "Offline picture").click();
-  await again.getByRole("button", { name: "Delete permanently" }).click();
+  await again.getByRole("button", { name: "Delete for good" }).click();
   const dialog = again.getByRole("dialog");
   await dialog.getByText(`${count} files or links`).waitFor();
   at.equal(
@@ -888,7 +888,7 @@ async function images(at: Trial): Promise<void> {
     0,
     "a small deletion says nothing about parts",
   );
-  await dialog.getByRole("button", { name: "Delete permanently" }).click();
+  await dialog.getByRole("button", { name: "Delete for good" }).click();
   await synced(again);
   await until(
     "the images gone with their note at the server",
@@ -1282,7 +1282,7 @@ async function conflicts(at: Trial): Promise<void> {
   await lineOf(tab, "Binned paper").click();
   await press(tab, "Restore");
   await tab.getByText("1 entry restored").waitFor();
-  await press(tab, "All items");
+  await press(tab, "All entries");
   await select(tab, "Shared paper");
   await write(tab, "Title", "Mine title");
   await paneOf(tab)
@@ -1312,17 +1312,17 @@ async function conflicts(at: Trial): Promise<void> {
   );
   await lineOf(other, "Doomed paper").click();
   await other.locator('tr[aria-selected="true"]').filter({ hasText: "Doomed paper" }).waitFor();
-  await press(other, "Delete permanently");
-  await other.getByRole("dialog").getByRole("button", { name: "Delete permanently" }).click();
+  await press(other, "Delete for good");
+  await other.getByRole("dialog").getByRole("button", { name: "Delete for good" }).click();
   await lineOf(other, "Binned paper").click();
   await other.locator('tr[aria-selected="true"]').filter({ hasText: "Binned paper" }).waitFor();
   await press(other, "Restore");
   await other.getByText("1 entry restored").waitFor();
-  await press(other, "All items");
+  await press(other, "All entries");
   await lineOf(other, "Binned paper").click();
   await other.keyboard.press("Delete");
   await other.getByText("1 entry moved to the trash").waitFor();
-  await press(other, "All items");
+  await press(other, "All entries");
   await until(
     "the text of the second device at the server",
     async () =>
@@ -1355,7 +1355,7 @@ async function conflicts(at: Trial): Promise<void> {
     titles,
     [
       "File refused.txt for “refused.txt”",
-      "Link between an entry that is no longer on this device and “Other paper”",
+      "Relation between an entry that is no longer on this device and “Other paper”",
       "Tag “soil” on an entry that is no longer on this device",
       "Text of the note “Reading”",
       "Title of an entry that is no longer on this device",
@@ -1475,8 +1475,8 @@ async function conflicts(at: Trial): Promise<void> {
     "a file that was not attached is saved to the disk",
   );
   await file.getByRole("button", { name: "Give up this file" }).click();
-  await file.getByRole("button", { name: "Remove the file" }).click();
-  await tab.getByText("No change waits for a decision.").waitFor();
+  await file.getByRole("button", { name: "Delete the file" }).click();
+  await tab.getByText("No change needs your decision.").waitFor();
   await synced(tab);
   await select(other, "Mine title");
   at.holds(
@@ -1574,12 +1574,12 @@ async function annotations(at: Trial): Promise<void> {
   await comment(tab, goes, "Mine under a mark that goes");
   await until(
     "both comments on the device without a connection",
-    async () => (await tab.getByText("Not on the server yet").count()) === 2,
+    async () => (await tab.getByText("Waits for the server").count()) === 2,
   );
   await comment(other, stays, "Theirs");
   await markOf(other, goes).getByRole("button").first().click();
-  await markOf(other, goes).getByRole("button", { name: "Delete", exact: true }).click();
-  await other.getByText("Deleted, 1").click();
+  await markOf(other, goes).getByRole("button", { name: "Move to the trash", exact: true }).click();
+  await other.getByText("In the trash, 1").click();
   await markOf(other, goes).getByRole("button", { name: "Delete for good" }).click();
   await until(
     "one mark on the second device",
@@ -1614,7 +1614,7 @@ async function annotations(at: Trial): Promise<void> {
       const { activeElement } = document;
       return activeElement?.getAttribute("aria-label") ?? activeElement?.textContent ?? "";
     });
-  await tab.getByText("2 changes wait for your decision.").waitFor();
+  await tab.getByText("2 changes need your decision.").waitFor();
   await toDecide.click();
   const entries = tab.locator(".decide-entry");
   await until("both changes in the place to decide", async () => (await entries.count()) === 2);
@@ -1649,7 +1649,7 @@ async function annotations(at: Trial): Promise<void> {
   await tab.locator(".sidebar .entry-button").first().click();
   await select(tab, "Rivers");
   await read(tab, 1);
-  await tab.getByText("1 change waits for your decision.").waitFor();
+  await tab.getByText("1 change needs your decision.").waitFor();
   const asked: string[] = [];
   tab.on("dialog", (dialog) => {
     asked.push(dialog.message());
@@ -1658,7 +1658,7 @@ async function annotations(at: Trial): Promise<void> {
   const long = `A long comment. ${"word ".repeat(14_000)}`;
   await comment(tab, stays, long);
   await markOf(tab, stays)
-    .getByText(/^This text is too long, so it was not saved\./)
+    .getByText(/^This is too long\. The server does not take it\./)
     .waitFor();
   await keysTo(tab, "Decide these changes", "Shift+Tab");
   await tab.keyboard.press("Enter");
@@ -1673,7 +1673,7 @@ async function annotations(at: Trial): Promise<void> {
   await comment(tab, stays, "Mine, shorter");
   await until(
     "the shorter comment is saved",
-    async () => (await tab.getByText(/^This text is too long/).count()) === 0,
+    async () => (await tab.getByText(/^This is too long\. The server/).count()) === 0,
   );
   await keysTo(tab, "Decide these changes", "Shift+Tab");
   await tab.keyboard.press("Enter");
@@ -1693,7 +1693,7 @@ async function annotations(at: Trial): Promise<void> {
   await at.becomesEqual(focusOf, "Cancel", "the question before a deletion has the focus");
   await tab.keyboard.press("Shift+Tab");
   await tab.keyboard.press("Enter");
-  await tab.getByText("No change waits for a decision.").waitFor();
+  await tab.getByText("No change needs your decision.").waitFor();
   await at.focused(tab, "after the last change was given up");
 
   await tab.locator(".sidebar .entry-button").first().click();

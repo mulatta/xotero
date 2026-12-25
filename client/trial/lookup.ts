@@ -403,7 +403,7 @@ const titlesIn = (text: string) =>
   [...text.matchAll(/^(?:TI {2}- |\ttitle = \{)(.*?)\}?,?$/gm)].map(([, title]) => title);
 const askToExport = async (tab: Tab) => {
   await press(tab, "Export");
-  await tab.getByRole("dialog", { name: "Export references" }).waitFor();
+  await tab.getByRole("dialog", { name: "Export items" }).waitFor();
 };
 const radio = (tab: Tab, name: string) => dialogOf(tab).getByLabel(name, { exact: true });
 
@@ -459,7 +459,7 @@ async function anExport(at: Trial): Promise<void> {
     "a collection as BibTeX",
   );
 
-  await press(tab, "All items");
+  await press(tab, "All entries");
   await lineOf(tab, "Alpha").click();
   await askToExport(tab);
   await radio(tab, "The selection (1 entry)").waitFor();
@@ -1039,7 +1039,7 @@ async function byKeyboard(at: Trial): Promise<void> {
   await shows(tab, "Book 10.5555/one", "Book 10.5555/two", "Deltas");
   await synced(tab);
 
-  await tabTo(tab, "Items in All items");
+  await tabTo(tab, "Entries in All entries");
   await keyboard.press("Home");
   await keyboard.press("Shift+ArrowDown");
   await tab.getByText("2 selected").waitFor();

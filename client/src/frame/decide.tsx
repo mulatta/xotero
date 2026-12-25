@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { LibraryId, RecordId } from "../api/generated.ts";
-import type { KeptEdit, KeptFile, LibraryRow } from "../core/read.ts";
+import type { KeptEdit, KeptFile } from "../core/read/kept.ts";
+import type { LibraryRow } from "../core/read/libraries.ts";
 import type { Client } from "../host/tab.ts";
-import { useAnswer } from "../ui/live.ts";
-import { belowRestored, notDone, whyNot } from "../library/edits.ts";
+import { belowRestored, notDone } from "../library/edits.ts";
 import { useKeptFocus } from "../library/focus.ts";
 import { NoteText, usePictures } from "../library/note.tsx";
 import { download, plain } from "../library/plain.ts";
@@ -12,7 +12,11 @@ import type { Pictures } from "../note/images.ts";
 import { Shown } from "../note/show.tsx";
 import { clean, htmlOf, plainOf } from "../note/tree.ts";
 import { Button } from "../ui/button.tsx";
-import { again, fileOf, lineOf, type Names, namedIn, retaken, whenOf, whyOf } from "./kept.ts";
+import { whenOf } from "../ui/format.ts";
+import { useAnswer } from "../ui/live.ts";
+import { shared } from "../ui/texts.ts";
+import { whyNot } from "../ui/unsaved.ts";
+import { again, fileOf, lineOf, type Names, namedIn, retaken, whyOf } from "./kept.ts";
 import { texts } from "./texts.ts";
 
 function useNames(client: Client, library: LibraryId, edits: readonly KeptEdit[]): Names {
@@ -183,7 +187,7 @@ function Edit({
       setSaid(why === null ? null : decide.failed(why));
     } catch (failure) {
       console.error(failure);
-      setSaid(decide.failed(texts.unsaved.failed));
+      setSaid(decide.failed(shared.unsaved.failed));
     }
     setIsBusy(false);
   };

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import type { LibraryId, RecordId, StoredFile } from "../api/generated.ts";
-import type { RecordAnswer } from "../core/read.ts";
+import type { RecordAnswer } from "../core/read/record.ts";
 import { type Book, type BookSource, NoAnswer, openBook, type Why } from "../host/book.ts";
 import type { Client, Opened } from "../host/tab.ts";
 

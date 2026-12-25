@@ -1,4 +1,4 @@
-import type { StateAnswer } from "../src/core/read.ts";
+import type { StateAnswer } from "../src/core/read/state.ts";
 
 export const stateWith = (more: Partial<StateAnswer>): StateAnswer => ({
   stored: true,

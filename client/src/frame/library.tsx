@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { LibraryId, RecordId } from "../api/generated.ts";
-import type { LibraryRow } from "../core/read.ts";
+import type { LibraryRow } from "../core/read/libraries.ts";
 import { useKeptFocus } from "../library/focus.ts";
 import { Alert } from "../ui/alert.tsx";
 import { Button } from "../ui/button.tsx";

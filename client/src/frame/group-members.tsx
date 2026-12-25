@@ -3,6 +3,7 @@ import type { Member, UserId } from "../api/generated.ts";
 import type { Team } from "../core/rights.ts";
 import type { Client } from "../host/tab.ts";
 import { Button } from "../ui/button.tsx";
+import { shared } from "../ui/texts.ts";
 import { personOf } from "./groups.ts";
 import { texts } from "./texts.ts";
 
@@ -87,7 +88,7 @@ export function MemberList({
       {isMissing && (
         <div className="group-actions">
           <Button variant="outline" onClick={askAgain}>
-            {texts.tryAgain}
+            {shared.tryAgain}
           </Button>
         </div>
       )}

@@ -1,5 +1,4 @@
 import { useId, useRef, useState } from "react";
-import { texts } from "../frame/texts.ts";
 import { useAnswer } from "../ui/live.ts";
 import { useLast } from "./ask.ts";
 import { useChain } from "./chain.ts";
@@ -8,6 +7,7 @@ import { cleaned, store } from "./edits.ts";
 import { AboutAll } from "./field.tsx";
 import { plain } from "./plain.ts";
 import type { Shown } from "./shown.tsx";
+import { texts } from "./texts.ts";
 
 const OFFERED = 20;
 

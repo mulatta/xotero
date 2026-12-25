@@ -8,10 +8,10 @@ import {
   useRef,
   useSyncExternalStore,
 } from "react";
-import type { Cell } from "../core/read.ts";
-import { texts } from "../frame/texts.ts";
+import type { Cell } from "../core/cells.ts";
 import { useDesk } from "./desk.ts";
 import { cleaned } from "./edits.ts";
+import { texts } from "./texts.ts";
 import { type Here, type Store, type Typed, Typing } from "./typing.ts";
 
 export interface Editing<V> extends Typed<V> {

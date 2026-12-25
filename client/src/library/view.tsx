@@ -1,12 +1,13 @@
 import { type DragEvent, type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { itemTypes, limits, type RecordId } from "../api/generated.ts";
-import type { LibraryRow, Scope } from "../core/read.ts";
-import { texts } from "../frame/texts.ts";
+import type { LibraryRow } from "../core/read/libraries.ts";
+import type { Scope } from "../core/scope.ts";
 import type { Client, Found } from "../host/tab.ts";
 import { Button } from "../ui/button.tsx";
 import { useAnswer } from "../ui/live.ts";
 import { type Choice, Menu, MenuButton, type Point } from "../ui/menu.tsx";
+import { shared } from "../ui/texts.ts";
 import { ask } from "./ask.ts";
 import { type Desk, DeskProvider } from "./desk.ts";
 import { LinkDialog, PickCollection, PurgeDialog } from "./dialogs.tsx";
@@ -20,13 +21,14 @@ import {
   trash,
 } from "./edits.ts";
 import { AddByIdentifier, AddFromFile, type Adding } from "./incoming.tsx";
-import { ExportDialog } from "./outgoing.tsx";
-import { Pane } from "./pane.tsx";
 import { List, type Order, orderOf, type Sort, useOrder } from "./list.tsx";
 import { whyNot } from "./may.ts";
+import { ExportDialog } from "./outgoing.tsx";
+import { Pane } from "./pane.tsx";
 import { plain } from "./plain.ts";
 import { found as foundAt, nothing, only, type Selection } from "./selection.ts";
 import { Side } from "./side.tsx";
+import { texts } from "./texts.ts";
 import { Texts } from "./typing.ts";
 
 const MESSAGE = 8_000;
@@ -302,7 +304,7 @@ export function LibraryView({
       run: () => setDialog(<AddFromFile {...adding} />),
     },
     ...itemTypes.map((type) => ({
-      label: texts.types[type],
+      label: shared.types[type],
       run: async () => {
         const { item, why } = await createItem(at, type, place);
         if (why !== null) {

@@ -8,12 +8,15 @@ import {
   type RecordId,
 } from "../api/generated.ts";
 import type { Base, Draft, Many } from "../core/command.ts";
-import type { CollectionRow, FamilyRow } from "../core/read.ts";
-import { texts } from "../frame/texts.ts";
+import type { FamilyRow } from "../core/read/family.ts";
+import type { CollectionRow } from "../core/scope.ts";
 import { type Client, type NotDone, type Saved, unset } from "../host/tab.ts";
 import type { Stored as StoredText } from "../note/saving.ts";
+import { shared } from "../ui/texts.ts";
+import { whyNot } from "../ui/unsaved.ts";
 import { ask } from "./ask.ts";
 import { addressOf } from "./plain.ts";
+import { texts } from "./texts.ts";
 import type { Stored } from "./typing.ts";
 
 export const SLICE = 200;
@@ -28,30 +31,13 @@ export interface Changed {
   readonly why: string | null;
 }
 
-export function whyNot(answer: Saved): string | null {
-  const { unsaved } = texts;
-  if (answer.saved) {
-    return null;
-  }
-  switch (answer.why) {
-    case "broken":
-      return answer.rule === "limit" || answer.rule === "field"
-        ? unsaved[answer.rule]
-        : unsaved.value;
-    case "disk full":
-      return unsaved["disk full"];
-    default:
-      return unsaved.over;
-  }
-}
-
 export async function store({ client, library }: At, ...drafts: Many<Draft>): Promise<Stored> {
   let answer: Saved;
   try {
     answer = await client.edit(library, drafts);
   } catch (failure) {
     console.error(failure);
-    return { why: texts.unsaved.failed };
+    return { why: shared.unsaved.failed };
   }
   const why = whyNot(answer);
   if (why !== null) {
@@ -62,7 +48,7 @@ export async function store({ client, library }: At, ...drafts: Many<Draft>): Pr
 }
 
 export const notDone = (why: NotDone | null): string | null =>
-  why && texts.unsaved[why === "failed" ? why : "over"];
+  why && shared.unsaved[why === "failed" ? why : "over"];
 
 export const whyOf = (stored: Stored): string | null => ("why" in stored ? stored.why : null);
 
@@ -282,7 +268,7 @@ export async function attachFile(
   base: Base,
   file: File,
 ): Promise<string | null> {
-  const { refused } = texts.file;
+  const { notAdded: refused } = shared;
   try {
     const answer = await client.attach(library, attachment, base, file);
     if (answer.saved) {
@@ -329,7 +315,7 @@ export async function saveText(
   base: Base,
   settles: readonly CommandId[],
 ): Promise<StoredText> {
-  const { unsaved, note: said } = texts;
+  const { unsaved } = shared;
   let answer: Saved;
   try {
     answer = await client.edit(library, [{ type: "note.set_text", note, text, base }], settles);
@@ -341,7 +327,7 @@ export async function saveText(
   const fate = answer.saved ? answer.fates[0] : undefined;
   if (why !== null || fate === undefined) {
     const isTooLong = !answer.saved && answer.why === "broken" && answer.rule === "limit";
-    return { why: isTooLong ? said.tooLong : (why ?? unsaved.failed) };
+    return { why: isTooLong ? texts.note.tooLong : (why ?? unsaved.failed) };
   }
   return { id: fate.id, base: fate.fate === "saved" ? fate.base : null };
 }
@@ -360,7 +346,7 @@ export async function addFiles(
   parent: RecordId | null,
   files: readonly File[],
 ): Promise<Changed & { readonly last: RecordId | null }> {
-  const { refused } = texts.file;
+  const { notAdded: refused } = shared;
   let count = 0;
   let last: RecordId | null = null;
   const why: string[] = [];

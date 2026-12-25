@@ -10,7 +10,9 @@ import type {
 } from "../api/generated.ts";
 import type { Base, Draft, Drafted, Many } from "../core/command.ts";
 import type { Life } from "../core/db.ts";
-import type { Answer, LibraryRow, Question, StateAnswer } from "../core/read.ts";
+import type { LibraryRow } from "../core/read/libraries.ts";
+import type { StateAnswer } from "../core/read/state.ts";
+import type { Answer, Question } from "../core/read.ts";
 import type { Going } from "../core/session.ts";
 import { type DeviceMs, mint, type Skew, serverTime } from "../core/time.ts";
 import { firstMet } from "./builds.ts";
@@ -22,11 +24,11 @@ import type {
   At,
   Attached,
   Build,
-  Linked,
   Found,
   GroupAsk,
   GroupDone,
   Kept,
+  Linked,
   Message,
   Opened,
   Order,

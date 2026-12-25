@@ -1,8 +1,9 @@
 import { useId } from "react";
-import type { Cell, RecordAnswer } from "../core/read.ts";
-import { texts } from "../frame/texts.ts";
+import type { Cell } from "../core/cells.ts";
+import type { RecordAnswer } from "../core/read/record.ts";
 import { Button } from "../ui/button.tsx";
 import { addressOf, plain } from "./plain.ts";
+import { texts } from "./texts.ts";
 
 export type Shown<K extends RecordAnswer["kind"]> = Extract<RecordAnswer, { kind: K }>;
 

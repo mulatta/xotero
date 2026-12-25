@@ -1,34 +1,20 @@
-const size = (bytes: number) =>
-  bytes < 1_000_000
-    ? `${Math.ceil(bytes / 1000).toLocaleString("en")} KB`
-    : `${Math.round(bytes / 1_000_000).toLocaleString("en")} MB`;
+import { count, sizeOf } from "../ui/format.ts";
 
 export const texts = {
   close: "Close the file",
   opening: "Opening the file",
   openingStuck:
     "The server does not send this file. The reader tries again, and opens the file when it comes.",
-  tryAgain: "Try again",
   page: (label: string) => `Page ${label}`,
-  person: (id: string | null) => (id === null ? "Another member" : `Account ${id.slice(-6)}`),
+  by: (member: string) => `By ${member}`,
 
   failed: {
     title: "The file did not open",
-    "no file": "This attachment has no file.",
-    missing:
-      "The server has lost the bytes of this file. Somebody who has the file can add it again.",
-    denied: "You may not read the files of this library.",
-    "too old":
-      "This file is not on this device, and this version is too old for the server to send it. Update it first.",
     "not reached": "This file is not on this device. It opens when you are connected.",
     replaced: "This file was replaced a moment ago. Open it again.",
-    damaged: "The bytes of this file are not the ones that were stored. Nothing of it is shown.",
-    "disk full": "The disk is full. Free some space on this device.",
     slow: "This file takes too long to read. It may be damaged.",
     heavy: "This file needs too much memory.",
     broken: "This file is no PDF that can be read.",
-    failed: "Something went wrong on this device. Try again.",
-    ended: "This tab can no longer read files. Reload the page.",
   },
 
   locked: {
@@ -67,14 +53,6 @@ export const texts = {
     ink: "Draw",
   },
   unknownType: "Annotation of another kind",
-  colours: {
-    "#f5c400": "Yellow",
-    "#e5484d": "Red",
-    "#30a46c": "Green",
-    "#0b84d8": "Blue",
-    "#8e4ec6": "Purple",
-    "#7c7f88": "Grey",
-  } as Readonly<Record<string, string>>,
 
   selection: {
     label: "The selected text",
@@ -94,8 +72,7 @@ export const texts = {
       `${at.toLocaleString("en")} of ${all.toLocaleString("en")}${isDone ? "" : " so far"}`,
     none: "Nothing found",
     asking: "Searching",
-    unread: (n: number) =>
-      `${n === 1 ? "1 page" : `${n.toLocaleString("en")} pages`} could not be read.`,
+    unread: (n: number) => `${count(n, "page")} could not be read.`,
   },
 
   panel: {
@@ -114,9 +91,9 @@ export const texts = {
 
   said: {
     remote: (bytes: number) =>
-      `This file has ${size(bytes)} and is read from the server in parts. Its bytes are not checked, and it does not open offline.`,
-    keep: "Keep it on this device",
-    keeping: "Loading the whole file",
+      `This file has ${sizeOf(bytes)} and is read from the server in parts. Its bytes are not checked, and it does not open offline.`,
+    keep: "Keep offline",
+    keeping: "Loading the file",
     notKept: "The file could not be kept.",
     stuck: "The server does not answer. The pages that are missing appear when it does.",
     lost: "The rest of this file cannot be read any more. Open it again.",
@@ -131,11 +108,11 @@ export const texts = {
     hint: "Select text, or choose a tool.",
     comment: "Comment",
     onPage: "Text on the page",
-    delete: "Delete",
+    delete: "Move to the trash",
     restore: "Restore",
     purge: "Delete for good",
-    deleted: (n: number) => `Deleted, ${n.toLocaleString("en")}`,
-    waits: "Not on the server yet",
+    deleted: (n: number) => `In the trash, ${n.toLocaleString("en")}`,
+    waits: "Waits for the server",
     noPlace: "Its place cannot be read, so it is in this list only.",
     noPage: "This file has no such page.",
     other: "Made on another version of this file. It may be in the wrong place.",
@@ -144,25 +121,19 @@ export const texts = {
     gone: (what: string) =>
       `An annotation of this library was deleted for good before the server had your change of ${what}:`,
     unsaved: "The text is still in the field of this annotation.",
-    waiting: (n: number) =>
-      n === 1
-        ? "1 change waits for your decision."
-        : `${n.toLocaleString("en")} changes wait for your decision.`,
+    waiting: (n: number) => `${count(n, "change")} ${n === 1 ? "needs" : "need"} your decision.`,
     decide: "Decide these changes",
     empties: "empty",
     fields: {
       comment: "the comment",
       color: "the colour",
       position: "the place",
-      trashed: "the deletion",
+      trashed: "the trash state",
     } as Readonly<Record<string, string>>,
   },
 
   notSaved: {
-    "disk full": "The disk is full, so this was not saved. Free some space on this device.",
     tooLong: "This is too long for one annotation. Mark a shorter part.",
-    limit: "This text is too long, so it was not saved.",
-    other: "This was not saved. Reload the page and try again.",
     leave: "The text of an annotation is not saved. Leave it and lose the text?",
   },
 };

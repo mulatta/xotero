@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { AccountDir } from "../host/disk.ts";
 import { Button } from "../ui/button.tsx";
+import { shared } from "../ui/texts.ts";
 import type { Frame, News, Place } from "./place.ts";
 import { texts } from "./texts.ts";
 
@@ -33,7 +34,7 @@ export function NotSetUp({ place, frame }: { place: At<"not set up">; frame: Fra
     <main className="entry">
       <h1>{texts.notSetUp.title}</h1>
       <p>{texts.notSetUp[place.why]}</p>
-      <Button onClick={() => void frame.begin()}>{texts.tryAgain}</Button>
+      <Button onClick={() => void frame.begin()}>{shared.tryAgain}</Button>
     </main>
   );
 }
@@ -50,7 +51,7 @@ export function Shut({ place }: { place: At<"shut"> }) {
         </p>
       )}
       <Button onClick={() => location.reload()}>
-        {place.isReplaced ? texts.actions.reload : texts.tryAgain}
+        {place.isReplaced ? texts.actions.reload : shared.tryAgain}
       </Button>
     </main>
   );

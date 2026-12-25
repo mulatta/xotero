@@ -10,12 +10,14 @@ import {
   type RefreshToken,
   type UserId,
 } from "../api/generated.ts";
+import type { Cell } from "./cells.ts";
 import type { Base, Draft, Drafted, Many } from "./command.ts";
 import { begin } from "./copy.ts";
 import { openDb } from "./db.ts";
 import { type LocalLibrary, localLibrary, rankOf } from "./ids.ts";
 import { add, type Fate } from "./log.ts";
-import { answer, type Cell, concerns, type Question, type RecordAnswer } from "./read.ts";
+import type { RecordAnswer } from "./read/record.ts";
+import { answer, concerns, type Question } from "./read.ts";
 import { keepSession } from "./session.ts";
 import {
   type Call,

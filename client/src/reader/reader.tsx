@@ -3,11 +3,13 @@ import "./reader.css";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { LibraryId, RecordId, StoredFile } from "../api/generated.ts";
 import type { Draft, Many } from "../core/command.ts";
-import type { AnnotationRow, KeptEdit } from "../core/read.ts";
+import type { AnnotationRow } from "../core/read/annotations.ts";
+import type { KeptEdit } from "../core/read/kept.ts";
 import type { Book, Goal, Turn } from "../host/book.ts";
 import type { Client } from "../host/tab.ts";
 import { Button } from "../ui/button.tsx";
 import { useAnswer } from "../ui/live.ts";
+import { shared } from "../ui/texts.ts";
 import { Icon, type IconName } from "./icons.tsx";
 import { LEAST, MOST, type Zoom } from "./layout.ts";
 import { useLetters } from "./letters.ts";
@@ -26,7 +28,7 @@ import {
 } from "./marks.ts";
 import { useOpening } from "./opening.ts";
 import { type Made, Pages, type PagesHandle } from "./pages.tsx";
-import { boundsOn, drawn, type MarkType, pagesOf, type Point } from "./position.ts";
+import { boundsOn, drawn, type MarkType, type Point, pagesOf } from "./position.ts";
 import { saidOf, useSearch } from "./search.ts";
 import { Side } from "./side.tsx";
 import { texts } from "./texts.ts";
@@ -127,12 +129,12 @@ function Tool({
 
 function Failed({ why, onAgain }: { why: string; onAgain: () => void }) {
   const { failed } = texts;
-  const known = failed as Readonly<Record<string, string>>;
+  const known: Readonly<Record<string, string>> = { ...shared.notOpened, ...failed };
   return (
     <>
       <h2>{failed.title}</h2>
-      <p role="alert">{known[why] ?? failed.ended}</p>
-      <Button onClick={onAgain}>{texts.tryAgain}</Button>
+      <p role="alert">{known[why] ?? shared.notOpened.over}</p>
+      <Button onClick={onAgain}>{shared.tryAgain}</Button>
     </>
   );
 }
@@ -592,9 +594,9 @@ function Colours({ colour, onChoose }: { colour: string; onChoose: (colour: stri
           type="button"
           className="swatch"
           style={{ backgroundColor: one }}
-          aria-label={texts.colours[one]}
+          aria-label={shared.colours[one]}
           aria-pressed={colour === one}
-          title={texts.colours[one]}
+          title={shared.colours[one]}
           onClick={() => onChoose(one)}
         />
       ))}
@@ -689,7 +691,7 @@ function Said({
         <p role="alert">
           {said.lost}
           <Button variant="outline" onClick={onReopen}>
-            {texts.tryAgain}
+            {shared.tryAgain}
           </Button>
         </p>
       )}

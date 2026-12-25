@@ -656,7 +656,7 @@ async function byKeyboard(at: Trial): Promise<void> {
   await tabTo(other, "Delete the group");
   await other.keyboard.press("Enter");
   await dialogOf(other)
-    .getByText(/^This deletes the group Lakes and seas with every entry/)
+    .getByText(/^This deletes the group Lakes and seas with every item/)
     .waitFor();
   await at.becomesEqual(
     () => focusedName(other),

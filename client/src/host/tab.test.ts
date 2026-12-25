@@ -19,8 +19,9 @@ import {
 } from "../../test/tabs.ts";
 import type { GroupId, LibraryId, RecordId, Sha256 } from "../api/generated.ts";
 import type { Draft, Many } from "../core/command.ts";
+import type { ListQuestion } from "../core/read/list.ts";
+import type { Question } from "../core/read.ts";
 import type { Losses } from "../core/session.ts";
-import type { ListQuestion, Question } from "../core/read.ts";
 
 vi.mock("../core/log.ts", async () => (await import("../../test/canned.ts")).log);
 vi.mock("../core/sync.ts", async () => (await import("../../test/canned.ts")).sync);

@@ -1,6 +1,6 @@
 import { createElement, memo, type ReactNode, useEffect, useState } from "react";
-import { texts } from "../frame/texts.ts";
 import type { Pictures, Shot } from "./images.ts";
+import { texts } from "./texts.ts";
 import type { Node } from "./tree.ts";
 
 const size = (text: string | undefined) => (text === undefined ? undefined : Number(text));
@@ -33,7 +33,7 @@ export function PictureOf({
       isShown = false;
     };
   }, [pictures, attachment]);
-  const { picture } = texts.note;
+  const { picture } = texts;
   const name = `note-picture${isOther ? " differs" : ""}`;
   if (shot.state === "here") {
     return <img className={name} src={shot.address} alt={alt} width={width} height={height} />;

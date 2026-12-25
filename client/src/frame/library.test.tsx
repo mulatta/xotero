@@ -1,10 +1,11 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, test } from "vitest";
+import { live, stateWith } from "../../test/situations.ts";
 import type { GroupId, LibraryId } from "../api/generated.ts";
-import type { LibraryRow, StateAnswer } from "../core/read.ts";
+import type { LibraryRow } from "../core/read/libraries.ts";
+import type { StateAnswer } from "../core/read/state.ts";
 import { rightsOf, type Team } from "../core/rights.ts";
 import type { Client } from "../host/tab.ts";
-import { live, stateWith } from "../../test/situations.ts";
 import { Library } from "./library.tsx";
 import { noticesOf, type Situation, summaryOf } from "./notices.ts";
 import type { Frame } from "./place.ts";
@@ -295,9 +296,9 @@ describe("a device that cannot start offline yet", () => {
 });
 
 test("the content says what became of the library", () => {
-  expect(shown({}, [row({})])).toContain("All items");
+  expect(shown({}, [row({})])).toContain("All entries");
   expect(shown({}, [row({ shown: false })])).toContain("when the library is loaded");
-  expect(shown({}, [row({ shown: false })])).not.toContain("All items");
+  expect(shown({}, [row({ shown: false })])).not.toContain("All entries");
   expect(shown({}, [row({ state: "halted" })])).toContain("Ask the operator of the server");
 });
 
