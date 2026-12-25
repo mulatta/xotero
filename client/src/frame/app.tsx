@@ -30,7 +30,7 @@ export function App({ frame, updates }: { frame: Frame; updates: Updates }) {
   useEffect(() => updates.start(), [updates]);
   useEffect(() => {
     if (isStored) {
-      updates.store().catch(console.error);
+      void updates.store();
     }
   }, [isStored, updates]);
 

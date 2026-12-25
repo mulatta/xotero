@@ -76,6 +76,8 @@ def visited(playwright):
 
 
 def heard(message) -> None:
+    if message.type == "error":
+        say(f"the page logged {message.text!r}")
     refused = re.search("Content.Security.Policy", message.text)
     if refused and "/favicon.ico" not in message.text:
         faults.append(message.text)

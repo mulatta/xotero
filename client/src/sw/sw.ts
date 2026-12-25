@@ -36,10 +36,14 @@ async function learnSettings(): Promise<void> {
 async function store(): Promise<void> {
   const cache = await caches.open(nameOf(build));
   const each = Object.entries(files).map(async ([path, integrity]) => {
-    const known = path === "/" ? undefined : await caches.match(path);
+    const known = await caches.match(path, path === "/" ? { cacheName: nameOf(build) } : {});
     await cache.put(path, known ?? (await fetched(path, { integrity, cache: "no-cache" })));
   });
-  await Promise.all([learnSettings(), ...each]);
+  const all = await Promise.allSettled([learnSettings(), ...each]);
+  const failure = all.find(({ status }) => status === "rejected");
+  if (failure !== undefined) {
+    throw (failure as PromiseRejectedResult).reason;
+  }
 }
 
 async function whoLooks(): Promise<Looks[]> {
@@ -55,8 +59,15 @@ async function whoLooks(): Promise<Looks[]> {
 }
 
 async function install(): Promise<void> {
-  await store();
   isFirst = self.registration.active === null;
+  try {
+    await store();
+  } catch (failure) {
+    for (const page of isFirst ? await pages() : []) {
+      tell(page, { is: "not installed", why: String(failure) });
+    }
+    throw failure;
+  }
   if (isFirst || (await pages()).length === 0) {
     return;
   }

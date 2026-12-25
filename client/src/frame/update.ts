@@ -3,6 +3,7 @@ import type { Looks, Order, Word } from "../sw/words.ts";
 import type { Stage } from "./notices.ts";
 
 const AGAIN = 3_600_000;
+const SOON = 2_000;
 const FREE_AGAIN = 250;
 
 // The browser asks these listeners before a tab closes. A tab in which one objects is not free to load again.
@@ -20,6 +21,8 @@ export function updates(build: string, mayReload: () => boolean): Updates {
   const workers = navigator.serviceWorker as ServiceWorkerContainer | undefined;
   let registration: ServiceWorkerRegistration | undefined;
   let isKept = false;
+  let pause = SOON;
+  let retry: ReturnType<typeof setTimeout> | undefined;
   let stage: Stage = "none";
   const changed = new Set<() => void>();
   const go = (next: Stage) => {
@@ -55,6 +58,13 @@ export function updates(build: string, mayReload: () => boolean): Updates {
       setTimeout(leave, FREE_AGAIN);
     }
   };
+  // A browser drops a registration whose first worker did not install, and register() brings it back.
+  const failed = () => {
+    if (retry === undefined) {
+      retry = setTimeout(look, pause);
+      pause = Math.min(2 * pause, AGAIN);
+    }
+  };
   const hold = (found: ServiceWorkerRegistration | undefined) => {
     if (found === undefined || found === registration) {
       return;
@@ -67,6 +77,9 @@ export function updates(build: string, mayReload: () => boolean): Updates {
           offer();
         } else if (installing.state === "redundant") {
           foundNothing();
+          if (!found.active) {
+            failed();
+          }
         }
       });
     };
@@ -78,6 +91,8 @@ export function updates(build: string, mayReload: () => boolean): Updates {
     if (word.is === "who looks") {
       const looks: Looks = { visible: !isHidden() };
       ports[0]?.postMessage(looks);
+    } else if (word.is === "not installed") {
+      console.error(`The service worker did not install: ${word.why}`);
     } else if (word.build === build) {
       go("none");
     } else if (word.isFirst) {
@@ -86,16 +101,30 @@ export function updates(build: string, mayReload: () => boolean): Updates {
       leave();
     }
   };
-  // A browser drops a registration whose first worker did not install, and register() brings it back.
-  const registered = () =>
-    isKept ? workers?.register("/sw.js", { updateViaCache: "none" }) : workers?.getRegistration();
+  const registered = async () => {
+    clearTimeout(retry);
+    retry = undefined;
+    try {
+      const found = isKept
+        ? await workers?.register("/sw.js", { updateViaCache: "none" })
+        : await workers?.getRegistration();
+      hold(found);
+      if (found && !found.installing && !found.waiting && !found.active) {
+        failed();
+      }
+      return found;
+    } catch (failure) {
+      console.error(failure);
+      failed();
+      return undefined;
+    }
+  };
   const look = async () => {
     if (stage !== "none") {
       return;
     }
     go("looking");
-    const found = await registered()?.catch(() => undefined);
-    hold(found);
+    const found = await registered();
     if (found?.active) {
       await found.update().catch(() => {});
     }
@@ -125,11 +154,12 @@ export function updates(build: string, mayReload: () => boolean): Updates {
         document.removeEventListener("visibilitychange", offer);
         window.removeEventListener("online", look);
         clearInterval(looking);
+        clearTimeout(retry);
       };
     },
     store: async () => {
       isKept = true;
-      hold(await registered());
+      await registered();
     },
     look,
     take: () => {

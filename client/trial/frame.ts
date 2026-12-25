@@ -155,6 +155,7 @@ const names = [
   "what the headers forbid",
   "what the screens say",
   "a first install that is cut",
+  "a first install that the server refuses for a while",
   "a first install that finds another build",
   "an update of the worker alone",
   "an update on a full disk",
@@ -1240,9 +1241,9 @@ async function screensSay(at: Scenario): Promise<void> {
   });
 }
 
-async function firstInstallFails(at: Scenario): Promise<Tab> {
+async function firstInstallFails(at: Scenario, missing = /\.bcmap$/): Promise<Tab> {
   at.expects(/integrity|digest|sw\.js|install/);
-  at.site.missing = /\.bcmap$/;
+  at.site.missing = missing;
   await at.launch();
   const tab = await at.tab();
   await at.signIn(tab);
@@ -1250,12 +1251,12 @@ async function firstInstallFails(at: Scenario): Promise<Tab> {
   await at.until("the end of the first install", () =>
     tab.evaluate(async () => (await navigator.serviceWorker.getRegistration()) === undefined),
   );
-  at.site.missing = null;
   return tab;
 }
 
 async function cutInstall(at: Scenario): Promise<void> {
   const tab = await firstInstallFails(at);
+  at.site.missing = null;
   await at.connect(tab, false);
   await at.connect(tab, true);
   await at.kept(tab);
@@ -1265,8 +1266,30 @@ async function cutInstall(at: Scenario): Promise<void> {
   await at.loaded(await at.tab());
 }
 
+async function refusedInstall(at: Scenario): Promise<void> {
+  const refused = /^\/assets\/pdf-.*\.js$/;
+  const tab = await firstInstallFails(at, refused);
+  const tries = () => at.site.asked.filter((path) => refused.test(path)).length;
+  const { length } = at.site.asked;
+  const before = tries();
+  await at.until("two more tries", () => tries() >= before + 2);
+  const again = at.site.asked.slice(length).filter((path) => /^\/($|assets\/)/.test(path));
+  at.holds(
+    again.every((path) => refused.test(path)),
+    "a try asks only for the files that are not stored",
+    [...new Set(again)].slice(0, 10),
+  );
+  at.site.missing = null;
+  await at.kept(tab);
+  at.killBrowser();
+  at.offline();
+  await at.launch();
+  await at.loaded(await at.tab());
+}
+
 async function lateInstall(at: Scenario): Promise<void> {
   const tab = await firstInstallFails(at);
+  at.site.missing = null;
   const before = await at.build(tab);
   at.site.folder = folders.second;
   at.way.lowest = 2;
@@ -1350,6 +1373,7 @@ const scenarios: Record<Name, (at: Scenario) => Promise<void>> = {
   "what the headers forbid": headersForbid,
   "what the screens say": screensSay,
   "a first install that is cut": cutInstall,
+  "a first install that the server refuses for a while": refusedInstall,
   "a first install that finds another build": lateInstall,
   "an update of the worker alone": workerAlone,
   "an update on a full disk": fullDisk,

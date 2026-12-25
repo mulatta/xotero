@@ -3,6 +3,7 @@ import type { Word } from "../sw/words.ts";
 import { type Updates, updates } from "./update.ts";
 
 const HOUR = 3_600_000;
+const SOON = 60_000;
 
 class Installing extends EventTarget {
   state = "installing";
@@ -33,7 +34,7 @@ class Registration extends EventTarget {
   }
 }
 
-let site: { asked: number; next: Installing | null };
+let site: { asked: number; next: Installing | null; isAway: boolean };
 let registration: Registration | undefined;
 let workers: EventTarget;
 let reload: ReturnType<typeof vi.fn>;
@@ -66,13 +67,17 @@ function failed(): void {
 
 beforeEach(() => {
   vi.useFakeTimers();
-  site = { asked: 0, next: null };
+  site = { asked: 0, next: null, isAway: false };
   registration = undefined;
   reload = vi.fn();
   workers = Object.assign(new EventTarget(), {
     startMessages: () => {},
     getRegistration: async () => registration,
     register: async () => {
+      if (site.isAway) {
+        site.asked += 1;
+        throw new TypeError("no answer for sw.js");
+      }
       if (registration === undefined) {
         site.asked += 1;
         registration = new Registration();
@@ -154,6 +159,117 @@ describe("the look for an update", () => {
     expect(shown.stage.get()).toBe("looking");
     failed();
     expect(shown.stage.get()).toBe("none");
+  });
+});
+
+describe("a first install that failed", () => {
+  beforeEach(() => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+  });
+
+  test("is tried again soon, without an event and without a reload", async () => {
+    await shown.store();
+    failed();
+    await vi.advanceTimersByTimeAsync(SOON);
+    expect(site.asked).toBe(2);
+    installed();
+    says({ is: "active", build: "this build", isFirst: true });
+    expect(registration?.active).not.toBeNull();
+    expect(shown.stage.get()).toBe("none");
+    await vi.advanceTimersByTimeAsync(HOUR / 2);
+    expect(site.asked).toBe(2);
+  });
+
+  test("is named in the console with its reason", async () => {
+    await shown.store();
+    says({ is: "not installed", why: "/assets/a.js answered 404" });
+    failed();
+    expect(console.error).toHaveBeenCalledWith(
+      expect.stringMatching(/service worker.*\/assets\/a\.js answered 404/),
+    );
+    expect(shown.stage.get()).toBe("none");
+    expect(reload).not.toHaveBeenCalled();
+  });
+
+  test("is tried again when the browser refused the registration", async () => {
+    site.isAway = true;
+    await shown.store();
+    expect(registration).toBeUndefined();
+    site.isAway = false;
+    await vi.advanceTimersByTimeAsync(SOON);
+    expect(registration?.installing).toBeInstanceOf(Installing);
+  });
+
+  test("is tried again when it failed before the page heard of it", async () => {
+    const { register } = workers as unknown as ServiceWorkerContainer;
+    Object.assign(workers, { register: async () => new Registration() });
+    await shown.store();
+    Object.assign(workers, { register });
+    await vi.advanceTimersByTimeAsync(SOON);
+    expect(registration?.installing).toBeInstanceOf(Installing);
+  });
+
+  test("counts once when the browser tells of its worker again after register()", async () => {
+    await shown.store();
+    for (const [n, pause] of [2_000, 4_000, 8_000].entries()) {
+      registration?.dispatchEvent(new Event("updatefound"));
+      failed();
+      await vi.advanceTimersByTimeAsync(pause);
+      expect(site.asked).toBe(n + 2);
+    }
+  });
+
+  test.each(["the install", "the registration"])(
+    "waits longer each time that %s fails, up to an hour",
+    async (what) => {
+      site.isAway = what === "the registration";
+      const times: number[] = [];
+      await shown.store();
+      for (let minute = 0, { asked } = site; minute < 24 * 60; minute += 1) {
+        failed();
+        await vi.advanceTimersByTimeAsync(HOUR / 60);
+        if (site.asked > asked) {
+          times.push(minute);
+          ({ asked } = site);
+        }
+      }
+      const pauses = times.slice(1).map((time, n) => time - (times[n] ?? 0));
+      expect(times[0]).toBe(0);
+      expect(site.asked).toBeGreaterThan(24);
+      expect(site.asked).toBeLessThan(45);
+      expect(Math.max(...pauses)).toBeLessThanOrEqual(60);
+    },
+  );
+
+  test("is not tried again while the next one installs", async () => {
+    await shown.store();
+    failed();
+    await vi.advanceTimersByTimeAsync(SOON);
+    const { installing } = registration ?? {};
+    window.dispatchEvent(new Event("online"));
+    await vi.advanceTimersByTimeAsync(HOUR / 2);
+    expect(site.asked).toBe(2);
+    expect(registration?.installing).toBe(installing);
+  });
+
+  test("is not tried again by a tab without a copy", async () => {
+    registration = new Registration();
+    registration.finds(new Installing());
+    stop();
+    stop = shown.start();
+    await settled();
+    failed();
+    await vi.advanceTimersByTimeAsync(HOUR / 2);
+    expect(site.asked).toBe(0);
+    expect(registration).toBeUndefined();
+  });
+
+  test("is not tried again after the page stopped", async () => {
+    await shown.store();
+    failed();
+    stop();
+    await vi.advanceTimersByTimeAsync(HOUR / 2);
+    expect(site.asked).toBe(1);
   });
 });
 
