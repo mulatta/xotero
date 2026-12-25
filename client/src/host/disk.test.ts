@@ -229,6 +229,27 @@ describe("a file on the disk", () => {
     expect(folder.locks).toBe(0);
   });
 
+  test("is written again after a write that failed", async () => {
+    const { folder, bytes } = disk();
+    folder.full = true;
+    await expect(bytes.put(new Blob([river]))).rejects.toThrow("no space");
+    folder.full = false;
+    expect(await bytes.put(new Blob([river]))).toMatchObject({ size: 5 });
+  });
+
+  test("names the full disk also when what was written cannot be deleted", async () => {
+    const { folder, bytes } = disk();
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
+    const locked = new DOMException("no entry goes", "InvalidModificationError");
+    vi.spyOn(folder, "removeEntry")
+      .mockRejectedValueOnce(new DOMException("no such file", "NotFoundError"))
+      .mockRejectedValueOnce(locked);
+    folder.full = true;
+    await expect(bytes.put(new Blob([river]))).rejects.toThrow("no space");
+    expect(said.mock.calls).toEqual([[locked]]);
+    said.mockRestore();
+  });
+
   test("is written by one call after the other", async () => {
     const { folder, bytes } = disk();
     const go = Promise.withResolvers<void>();

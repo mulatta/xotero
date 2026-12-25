@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { Told } from "./pdf.ts";
-import { textOf } from "./text.ts";
+import { NotRead, textOf } from "./text.ts";
 
 const greeting = { sourceName: "worker", targetName: "main", action: "ready" };
 let reader: Reader;
@@ -8,7 +8,7 @@ let starts = true;
 
 class Reader {
   onmessage: ((event: { data: Told | typeof greeting }) => void) | null = null;
-  onerror: ((failure: { preventDefault(): void }) => void) | null = null;
+  onerror: ((failure: { message: string; preventDefault(): void }) => void) | null = null;
   given: unknown;
   ended = 0;
   constructor() {
@@ -87,8 +87,18 @@ test("a PDF that takes too long gives the pages before", async () => {
 test("a reader that breaks gives the pages before", async () => {
   const text = textOf(file, never);
   reader.tell({ text: "River" });
-  reader.onerror?.({ preventDefault: () => {} });
+  const said = vi.spyOn(console, "error").mockImplementation(() => {});
+  reader.onerror?.({ message: "x is not a function", preventDefault: () => {} });
   expect(await text).toBe("River");
+  expect(said.mock.calls).toEqual([["The reader of PDF files broke: x is not a function"]]);
+  said.mockRestore();
+});
+
+test("a file that cannot be read has no text yet", async () => {
+  const text = textOf(file, never);
+  reader.tell({ text: "River" }, "unread");
+  await expect(text).rejects.toThrow(NotRead);
+  expect(reader.ended).toBe(1);
 });
 
 test("a reader ends with its owner", async () => {
@@ -99,7 +109,10 @@ test("a reader ends with its owner", async () => {
 });
 
 test.each<[string, () => void]>([
-  ["whose code does not come", () => reader.onerror?.({ preventDefault: () => {} })],
+  [
+    "whose code does not come",
+    () => reader.onerror?.({ message: "404", preventDefault: () => {} }),
+  ],
   ["that says nothing for two minutes", () => vi.advanceTimersByTime(120_000)],
 ])("a reader %s has read nothing", async (_, fail) => {
   starts = false;

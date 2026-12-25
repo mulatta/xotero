@@ -89,7 +89,7 @@ async function activate(): Promise<void> {
   await self.clients.claim();
   for (const page of await self.clients.matchAll({ type: "window" })) {
     if (isSilent) {
-      void page.navigate(page.url).catch(() => {});
+      void page.navigate(page.url).catch(console.warn);
     } else {
       tell(page, { is: "active", build, isFirst });
     }
@@ -133,6 +133,6 @@ self.addEventListener("fetch", (event) => {
   }
   event.respondWith(served(request, pathname));
   if (request.mode === "navigate") {
-    event.waitUntil(learnSettings().catch(() => {}));
+    event.waitUntil(learnSettings().catch(console.warn));
   }
 });

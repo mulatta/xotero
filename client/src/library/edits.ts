@@ -9,7 +9,7 @@ import {
 import type { Base, Draft, Many } from "../core/command.ts";
 import type { CollectionRow, FamilyRow } from "../core/read.ts";
 import { texts } from "../frame/texts.ts";
-import { type Client, type Saved, unset } from "../host/tab.ts";
+import { type Client, type NotDone, type Saved, unset } from "../host/tab.ts";
 import { ask } from "./ask.ts";
 import { addressOf } from "./plain.ts";
 import type { Stored } from "./typing.ts";
@@ -60,6 +60,9 @@ export async function store({ client, library }: At, ...drafts: Many<Draft>): Pr
   const fate = answer.saved ? answer.fates.at(-1) : undefined;
   return { base: fate?.fate === "saved" ? fate.base : unset };
 }
+
+export const notDone = (why: NotDone | null): string | null =>
+  why && texts.unsaved[why === "failed" ? why : "over"];
 
 export const whyOf = (stored: Stored): string | null => ("why" in stored ? stored.why : null);
 

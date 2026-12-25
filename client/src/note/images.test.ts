@@ -1,7 +1,7 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import type { LibraryId } from "../api/generated.ts";
 import type { Client } from "../host/tab.ts";
-import { fromData, LARGEST, pictureOf, pictures } from "./images.ts";
+import { fromData, LARGEST, pictureOf, pictures, readType } from "./images.ts";
 
 const bytes = (...given: (number | string)[]) =>
   Uint8Array.from(
@@ -78,4 +78,21 @@ test("a picture is read only with the right to files", async () => {
   expect((await shown.load("one")).state).toBe("here");
   expect(asked).toEqual(["one"]);
   shown.close();
+});
+
+test("a file whose bytes cannot be read is named, and is no picture", async () => {
+  const said = vi.spyOn(console, "error").mockImplementation(() => {});
+  const lost = new DOMException("the file has gone", "NotReadableError");
+  const file = new Blob([png]);
+  vi.spyOn(file, "slice").mockImplementation(
+    () => ({ arrayBuffer: () => Promise.reject(lost) }) as unknown as Blob,
+  );
+  expect(await readType(file)).toBe("unread");
+  expect(await readType(new Blob([png]))).toBe("image/png");
+  expect(await readType(new Blob(["text"]))).toBeNull();
+  const shown = pictures(device().client, library, true);
+  expect(await shown.put("gone", file)).toEqual({ state: "none", why: "damaged" });
+  expect(said.mock.calls).toEqual([[lost]]);
+  shown.close();
+  said.mockRestore();
 });

@@ -8,7 +8,11 @@ import "pdfjs-dist/legacy/build/pdf.worker.mjs";
 import { desk, type FromDesk, PAGES, type ToDesk } from "./desk.ts";
 import { Shipped } from "./shipped.ts";
 
-export type Told = { readonly text: string } | "started" | "end";
+export type Told = { readonly text: string } | "started" | "unread" | "end";
+
+export class Unread extends Error {
+  override name = "Unread";
+}
 
 const PIECE = 1_048_576;
 const ROOM = 134_217_728;
@@ -56,15 +60,19 @@ class CharacterMaps extends Shipped {
 
 class Stored extends PDFDataRangeTransport {
   readonly #file: Blob;
+  readonly #fail: (failure: unknown) => void;
 
-  constructor(file: Blob) {
+  constructor(file: Blob, fail: (failure: unknown) => void) {
     super(file.size, null);
     this.#file = file;
+    this.#fail = fail;
   }
 
-  override async requestDataRange(begin: number, end: number): Promise<void> {
-    const piece = await this.#file.slice(begin, end).arrayBuffer();
-    this.onDataRange(begin, new Uint8Array(piece));
+  override requestDataRange(begin: number, end: number): void {
+    this.#file
+      .slice(begin, end)
+      .arrayBuffer()
+      .then((piece) => this.onDataRange(begin, new Uint8Array(piece)), this.#fail);
   }
 }
 
@@ -78,8 +86,17 @@ export async function* textsOf(file: Blob): AsyncGenerator<string> {
     countBytes();
   }
   room = ROOM + file.size;
+  const lost = Promise.withResolvers<never>();
+  const unlessLost = <T>(work: Promise<T>) => Promise.race([work, lost.promise]);
+  let unread: Unread | null = null;
+  let stopReading = () => {};
+  const fail = (cause: unknown) => {
+    unread ??= new Unread("the bytes cannot be read", { cause });
+    lost.reject(unread);
+    stopReading();
+  };
   const { promise } = getDocument({
-    range: new Stored(file),
+    range: new Stored(file, fail),
     rangeChunkSize: PIECE,
     disableAutoFetch: true,
     disableStream: true,
@@ -90,7 +107,7 @@ export async function* textsOf(file: Blob): AsyncGenerator<string> {
     BinaryDataFactory: CharacterMaps,
     verbosity: VerbosityLevel.ERRORS,
   });
-  const pdf = await promise;
+  const pdf = await unlessLost(promise);
   if (pdf.numPages > PAGES) {
     throw new Error("the file claims too many pages");
   }
@@ -98,8 +115,9 @@ export async function* textsOf(file: Blob): AsyncGenerator<string> {
   for (let number = 1; number <= pdf.numPages; number += 1) {
     room = ROOM;
     try {
-      const page = await pdf.getPage(number);
+      const page = await unlessLost(pdf.getPage(number));
       const reader = page.streamTextContent().getReader();
+      stopReading = () => void reader.cancel(unread).catch(() => {});
       for (;;) {
         const { done, value } = await reader.read();
         if (done) {
@@ -110,6 +128,9 @@ export async function* textsOf(file: Blob): AsyncGenerator<string> {
       page.cleanup();
     } catch {
       broken += 1;
+    }
+    if (unread !== null) {
+      throw unread;
     }
     yield "\n";
   }
@@ -126,6 +147,10 @@ if ("importScripts" in globalThis) {
         tell({ text });
       }
     } catch (failure) {
+      if (failure instanceof Unread) {
+        tell("unread");
+        return;
+      }
       console.warn(`the PDF cannot be read: ${failure}`);
     }
     tell("end");

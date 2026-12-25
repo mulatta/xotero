@@ -94,6 +94,10 @@ async function whyGone(account: AccountDir, origin: string): Promise<Going | nul
   }
 }
 
+export async function leaving(): Promise<readonly AccountDir[]> {
+  return (await copies()).filter(({ going }) => going !== null).map(({ account }) => account);
+}
+
 export async function accounts(origin: string): Promise<Accounts> {
   const found = await copies();
   const gone = await Promise.all(

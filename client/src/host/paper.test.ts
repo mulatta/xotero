@@ -67,6 +67,12 @@ test("a file tells its pages, their labels and its headings", async () => {
   ]);
 });
 
+test("a file whose page labels are broken opens with the numbers of its pages", async () => {
+  const catalog = "/PageLabels << /Nums [0 << /S /Nonsense >>] >>";
+  const paper = await opened(pdf([line("River")], { catalog }));
+  expect(await paper.contents()).toMatchObject({ pages: 1, labels: null });
+});
+
 test("a link leads to a page of the file or to an address of the web, and nowhere else", async () => {
   const paper = await opened(everyKind());
   expect(await paper.links(0)).toEqual([

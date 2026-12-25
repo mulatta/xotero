@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Book } from "../host/book.ts";
+import { texts } from "./texts.ts";
 import { countIn, needleOf } from "./words.ts";
 
 export interface Hit {
@@ -7,10 +8,15 @@ export interface Hit {
   readonly at: number;
 }
 
-export interface Search {
+export interface Counted {
+  readonly counts: ReadonlyMap<number, number>;
+  readonly unread: number;
+  readonly isDone: boolean;
+}
+
+export interface Search extends Omit<Counted, "counts"> {
   readonly needle: string;
   readonly total: number;
-  readonly isDone: boolean;
   readonly hit: Hit | null;
   readonly number: number;
   ask(words: string): void;
@@ -19,58 +25,89 @@ export interface Search {
 
 const TELL = 150;
 
-export function useSearch(book: Book, current: number): Search {
+type Said = Pick<Search, "needle" | "total" | "number" | "unread" | "isDone">;
+
+export function saidOf({ needle, total, number, unread, isDone }: Said): string {
+  const { search } = texts;
+  if (needle === "") {
+    return "";
+  }
+  const nothing = isDone ? search.none : search.asking;
+  const found = total === 0 ? nothing : search.at(number, total, isDone);
+  return isDone && unread > 0 ? `${found}. ${search.unread(unread)}` : found;
+}
+
+interface Asked {
+  readonly needle: string;
+  readonly start: number;
+  readonly known: Map<number, string>;
+  readonly signal: AbortSignal;
+}
+
+export async function countAll(
+  book: Book,
+  { needle, start, known, signal }: Asked,
+  tell: (counted: Counted) => void,
+): Promise<void> {
   const { pages } = book.contents;
+  const counts = new Map<number, number>();
+  let unread = 0;
+  let told = performance.now();
+  for (let n = 0; n < pages; n += 1) {
+    const page = (start + n) % pages;
+    let text = known.get(page);
+    if (text === undefined) {
+      try {
+        text = await book.ask("text", { page }, { rank: 5, signal });
+        known.set(page, text);
+      } catch {
+        unread += 1;
+      }
+    }
+    if (signal.aborted) {
+      return;
+    }
+    const count = countIn(text ?? "", needle);
+    if (count > 0) {
+      counts.set(page, count);
+    }
+    if ((count > 0 && counts.size === 1) || performance.now() - told > TELL) {
+      told = performance.now();
+      tell({ counts: new Map(counts), unread, isDone: false });
+      await new Promise((resolve) => setTimeout(resolve));
+    }
+  }
+  if (!signal.aborted) {
+    tell({ counts, unread, isDone: true });
+  }
+}
+
+const nothing: Counted = { counts: new Map(), unread: 0, isDone: true };
+
+export function useSearch(book: Book, current: number): Search {
   const [needle, setNeedle] = useState("");
-  const [counts, setCounts] = useState<ReadonlyMap<number, number>>(new Map());
-  const [isDone, setIsDone] = useState(true);
+  const [{ counts, unread, isDone }, setCounted] = useState(nothing);
   const [hit, setHit] = useState<Hit | null>(null);
   const known = useRef(new Map<number, string>());
   const start = useRef(current);
 
   useEffect(() => {
-    setCounts(new Map());
+    setCounted({ ...nothing, isDone: needle === "" });
     setHit(null);
-    setIsDone(needle === "");
     if (needle === "") {
       return;
     }
     const stop = new AbortController();
-    const search = async () => {
-      const found = new Map<number, number>();
-      let told = performance.now();
-      let isFirst = true;
-      for (let n = 0; n < pages; n += 1) {
-        const page = (start.current + n) % pages;
-        const text =
-          known.current.get(page) ??
-          (await book.ask("text", { page }, { rank: 5, signal: stop.signal }).catch(() => null));
-        if (stop.signal.aborted) {
-          return;
-        }
-        if (text !== null) {
-          known.current.set(page, text);
-        }
-        const count = countIn(text ?? "", needle);
-        if (count > 0) {
-          found.set(page, count);
-          if (isFirst) {
-            isFirst = false;
-            setHit({ page, at: 0 });
-          }
-        }
-        if (performance.now() - told > TELL) {
-          told = performance.now();
-          setCounts(new Map(found));
-          await new Promise((resolve) => setTimeout(resolve));
-        }
+    const asked = { needle, start: start.current, known: known.current, signal: stop.signal };
+    countAll(book, asked, (counted) => {
+      const [first] = counted.counts.keys();
+      setCounted(counted);
+      if (first !== undefined) {
+        setHit((now) => now ?? { page: first, at: 0 });
       }
-      setCounts(found);
-      setIsDone(true);
-    };
-    search().catch(console.error);
+    }).catch(console.error);
     return () => stop.abort();
-  }, [book, needle, pages]);
+  }, [book, needle]);
 
   const order = [...counts.keys()].toSorted((one, other) => one - other);
   const total = [...counts.values()].reduce((sum, n) => sum + n, 0);
@@ -103,5 +140,5 @@ export function useSearch(book: Book, current: number): Search {
     const page = order[place] ?? hit.page;
     setHit({ page, at: way === 1 ? 0 : (counts.get(page) ?? 1) - 1 });
   };
-  return { needle, total, isDone, hit, number, ask, step };
+  return { needle, total, unread, isDone, hit, number, ask, step };
 }

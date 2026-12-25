@@ -5,7 +5,7 @@ import type { LibraryId, RecordId, StoredFile } from "../api/generated.ts";
 import type { Draft, Many } from "../core/command.ts";
 import type { AnnotationRow, KeptEdit } from "../core/read.ts";
 import type { Book, Goal, Turn } from "../host/book.ts";
-import type { Client, Saved } from "../host/tab.ts";
+import type { Client } from "../host/tab.ts";
 import { Button } from "../ui/button.tsx";
 import { useAnswer } from "../ui/live.ts";
 import { Icon, type IconName } from "./icons.tsx";
@@ -27,10 +27,10 @@ import {
 import { useOpening } from "./opening.ts";
 import { type Made, Pages, type PagesHandle } from "./pages.tsx";
 import { boundsOn, drawn, type MarkType, pagesOf, type Point } from "./position.ts";
-import { useSearch } from "./search.ts";
+import { saidOf, useSearch } from "./search.ts";
 import { Side } from "./side.tsx";
 import { texts } from "./texts.ts";
-import { Queue, type Unsaved, Writings } from "./writing.ts";
+import { heard, Queue, type Unsaved, Writings } from "./writing.ts";
 
 export interface ReaderProps {
   readonly client: Client;
@@ -164,17 +164,6 @@ function Locked({ isWrong, onOpen }: { isWrong: boolean; onOpen: (password: stri
   );
 }
 
-function whyNot(answer: Saved): string | null {
-  if (answer.saved) {
-    return null;
-  }
-  const { notSaved } = texts;
-  if (answer.why === "disk full") {
-    return notSaved["disk full"];
-  }
-  return answer.why === "broken" && answer.rule === "limit" ? notSaved.limit : notSaved.other;
-}
-
 const none: readonly AnnotationRow[] = [];
 const nothingKept: readonly KeptEdit[] = [];
 
@@ -246,9 +235,9 @@ function Open({
       if (drafts === null) {
         return false;
       }
-      const answer = await queue.send(drafts);
-      setTrouble(whyNot(answer));
-      return answer.saved && answer.fates.every(({ fate }) => fate === "saved");
+      const { why, fates } = await heard(queue.send(drafts));
+      setTrouble(why);
+      return why === null && fates.every(({ fate }) => fate === "saved");
     },
     [queue],
   );
@@ -263,12 +252,11 @@ function Open({
     () =>
       new Writings(async (annotation, value, base) => {
         const draft: Draft = { type: "annotation.set", annotation, field: "comment", value, base };
-        const answer = await queue.send([draft]).catch(() => null);
-        const why = answer === null ? texts.notSaved.other : whyNot(answer);
+        const { why, fates } = await heard(queue.send([draft]));
         if (why !== null) {
           return { why };
         }
-        const fate = answer?.saved ? answer.fates[0] : undefined;
+        const [fate] = fates;
         return { base: fate?.fate === "saved" ? fate.base : null };
       }, setUnsaved),
     [queue],
@@ -534,6 +522,7 @@ function Open({
           onChoose={setChosen}
           onKey={onKey}
           drawInk={ink}
+          onTrouble={setTrouble}
         />
         {panels.list && (
           <List
@@ -621,7 +610,7 @@ function SearchBar({
   onClose: () => void;
 }) {
   const input = useRef<HTMLInputElement>(null);
-  const { needle, total, number, isDone, ask, step } = search;
+  const { total, ask, step } = search;
   useEffect(() => input.current?.focus(), []);
   const { search: said } = texts;
   return (
@@ -644,15 +633,7 @@ function SearchBar({
       />
       <Tool icon="up" label={said.previous} disabled={total === 0} onClick={() => step(-1)} />
       <Tool icon="down" label={said.next} disabled={total === 0} onClick={() => step(1)} />
-      <p role="status">
-        {needle === ""
-          ? ""
-          : total === 0
-            ? isDone
-              ? said.none
-              : said.asking
-            : said.at(number, total, isDone)}
-      </p>
+      <p role="status">{saidOf(search)}</p>
       <Tool icon="close" label={said.close} onClick={onClose} />
     </search>
   );

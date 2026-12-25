@@ -1,8 +1,10 @@
 import {
+  type Dispatch,
   type KeyboardEvent,
   type MouseEvent,
   type PointerEvent,
   type Ref,
+  type SetStateAction,
   useCallback,
   useEffect,
   useImperativeHandle,
@@ -11,7 +13,7 @@ import {
   useState,
 } from "react";
 import type { RecordId } from "../api/generated.ts";
-import type { Book, Link, Turn, Words } from "../host/book.ts";
+import { type Book, type Link, NoAnswer, type Turn, type Words } from "../host/book.ts";
 import { Button } from "../ui/button.tsx";
 import {
   boundsOnScreen,
@@ -94,6 +96,7 @@ interface PagesProps {
   readonly onChoose: (record: RecordId | null) => void;
   readonly onKey: (key: string) => boolean;
   readonly drawInk: (strokes: readonly (readonly Point[])[], page: number, width: number) => Place;
+  readonly onTrouble: Dispatch<SetStateAction<string | null>>;
 }
 
 type Drag =
@@ -140,7 +143,18 @@ const stepOfKey = ({ key, ctrlKey, metaKey }: KeyboardEvent): readonly [Step, 1 
 export function Pages(props: PagesProps) {
   const { book, letters, zoom, turn, tool, colour, isCursor, canMark, marks, chosen, search } =
     props;
-  const { onMake, onMove, onChoose, onView } = props;
+  const { onMake, onMove, onChoose, onView, onTrouble } = props;
+  const { unread } = texts.selection;
+  const orSay = (reading: Promise<unknown>) =>
+    void reading.then(
+      () => onTrouble((now) => (now === unread ? null : now)),
+      (failure) => {
+        if (!(failure instanceof NoAnswer)) {
+          console.error(failure);
+        }
+        onTrouble(unread);
+      },
+    );
   const box = useRef<HTMLDivElement>(null);
   const view = useView(box, book, { zoom, turn });
   const { layout, current } = view;
@@ -244,15 +258,20 @@ export function Pages(props: PagesProps) {
     }
   };
   const copy = async (chosen: Span) => {
-    await navigator.clipboard.writeText(await letters.textOf(chosen));
-    setNotice(texts.selection.copied);
+    const text = await letters.textOf(chosen);
+    try {
+      await navigator.clipboard.writeText(text);
+      setNotice(texts.selection.copied);
+    } catch {
+      setNotice(texts.selection.notCopied);
+    }
   };
 
   const extend = async (from: PagePoint, to: PagePoint, picked: boolean, type: MarkType | null) => {
     token.current += 1;
     const own = token.current;
-    const found = await Promise.all([letters.spotAt(from), letters.spotAt(to)]).catch(() => null);
-    if (found === null || own !== token.current) {
+    const found = await Promise.all([letters.spotAt(from), letters.spotAt(to)]);
+    if (own !== token.current) {
       return;
     }
     const next: Span = { from: found[0], to: found[1] };
@@ -286,7 +305,7 @@ export function Pages(props: PagesProps) {
   const finish = (drag: Drag, to: PagePoint, isClick: boolean) => {
     if (drag.is === "text") {
       if (!isClick) {
-        void extend(drag.from, to, true, drag.isTool ? tool : null);
+        orSay(extend(drag.from, to, true, drag.isTool ? tool : null));
       }
       return;
     }
@@ -394,7 +413,7 @@ export function Pages(props: PagesProps) {
       holding.current = setTimeout(() => {
         currentTarget.setPointerCapture(pointerId);
         hold({ is: "text", from, isTool: false });
-        void pick(from, wordAround);
+        orSay(pick(from, wordAround));
       }, HOLD);
       return;
     }
@@ -417,7 +436,7 @@ export function Pages(props: PagesProps) {
     const to = view.at(event.clientX, event.clientY);
     if (now.is === "text") {
       if (from !== null && Math.hypot(event.clientX - from.x, event.clientY - from.y) > NEAR) {
-        void extend(now.from, to, false, null);
+        orSay(extend(now.from, to, false, null));
       }
       scrollAtEdge(event.clientY);
     } else if (now.is === "ink") {
@@ -459,7 +478,7 @@ export function Pages(props: PagesProps) {
         onChoose(null);
       }
       if (isCursor && now?.is === "text") {
-        void letters.spotAt(now.from).then((spot) => select({ from: spot, to: spot }));
+        orSay(letters.spotAt(now.from).then((spot) => select({ from: spot, to: spot })));
       }
     }
     if (now !== null) {
@@ -471,18 +490,18 @@ export function Pages(props: PagesProps) {
     { page, point }: PagePoint,
     around: (words: Words, at: number) => readonly [number, number],
   ) => {
-    const words = await letters.of(page).catch(() => null);
-    const at = words === null || !isOnText(words, point) ? null : nearest(words, point);
-    if (words !== null && at !== null) {
+    const words = await letters.of(page);
+    const at = isOnText(words, point) ? nearest(words, point) : null;
+    if (at !== null) {
       const [from, to] = around(words, at);
       select({ from: { page, at: from }, to: { page, at: to } }, true);
     }
   };
   const click = (event: MouseEvent) => {
     if (tool === null && event.detail === 2) {
-      void pick(view.at(event.clientX, event.clientY), wordAround);
+      orSay(pick(view.at(event.clientX, event.clientY), wordAround));
     } else if (tool === null && event.detail === 3) {
-      void pick(view.at(event.clientX, event.clientY), lineAround);
+      orSay(pick(view.at(event.clientX, event.clientY), lineAround));
     }
   };
 
@@ -536,7 +555,7 @@ export function Pages(props: PagesProps) {
     } else if (tool === "text" || tool === "image") {
       finishBox(tool, from, toPage(matrix, [x + 200, y + 80]));
     } else if (span !== null && (tool === "highlight" || tool === "underline")) {
-      void markText(tool, span);
+      orSay(markText(tool, span));
     }
   };
   const nudge = (event: KeyboardEvent, mark: Mark): boolean => {
@@ -581,9 +600,9 @@ export function Pages(props: PagesProps) {
     const held = marks.find(({ record }) => record === chosen);
     const isSelected = span !== null && !isEmpty(span);
     if (isCommand && event.key === "c" && isSelected) {
-      void copy(span);
+      orSay(copy(span));
     } else if (steps !== null && (isCursor || (event.shiftKey && isSelected))) {
-      void moveCursor(steps, event.shiftKey);
+      orSay(moveCursor(steps, event.shiftKey));
     } else if (held !== undefined && nudge(event, held)) {
       onChoose(held.record);
     } else if (event.key === "Enter" && tool !== null) {
@@ -592,7 +611,7 @@ export function Pages(props: PagesProps) {
       select(null);
       onChoose(null);
     } else if (!isCommand && isSelected && canMark && (event.key === "h" || event.key === "u")) {
-      void markText(event.key === "h" ? "highlight" : "underline", span);
+      orSay(markText(event.key === "h" ? "highlight" : "underline", span));
     } else if (!props.onKey(isCommand ? `Ctrl+${event.key}` : event.key)) {
       return;
     }
@@ -767,8 +786,8 @@ export function Pages(props: PagesProps) {
             scale={layout.scale}
             notice={notice}
             canMark={canMark}
-            onMark={(type) => span !== null && void markText(type, span)}
-            onCopy={() => span !== null && void copy(span)}
+            onMark={(type) => span !== null && orSay(markText(type, span))}
+            onCopy={() => span !== null && orSay(copy(span))}
           />
         )}
       </div>

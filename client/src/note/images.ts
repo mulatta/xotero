@@ -50,6 +50,14 @@ export interface Pictures {
   close(): void;
 }
 
+export async function readType(file: Blob): Promise<Picture | "unread" | null> {
+  try {
+    return pictureOf(new Uint8Array(await file.slice(0, 16).arrayBuffer()));
+  } catch {
+    return "unread";
+  }
+}
+
 async function shotOf(file: Blob): Promise<Shot> {
   if (file.size > LARGEST) {
     return { state: "none", why: "too large" };
@@ -82,7 +90,10 @@ export function pictures(client: Client, library: LibraryId, canRead: boolean): 
       return Promise.resolve(before);
     }
     const made = work()
-      .catch((): Shot => ({ state: "none", why: "damaged" }))
+      .catch((failure): Shot => {
+        console.error(failure);
+        return { state: "none", why: "damaged" };
+      })
       .then((shot) => {
         loading.delete(attachment);
         return keep(attachment, shot);

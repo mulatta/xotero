@@ -8,7 +8,13 @@ import { type Frame, frame } from "./place.ts";
 import { live, stateWith } from "../../test/situations.ts";
 
 const { host } = vi.hoisted(() => ({
-  host: { accounts: vi.fn(), fromLogin: vi.fn(), toLogin: vi.fn(), open: vi.fn() },
+  host: {
+    accounts: vi.fn(),
+    leaving: vi.fn(),
+    fromLogin: vi.fn(),
+    toLogin: vi.fn(),
+    open: vi.fn(),
+  },
 }));
 vi.mock("../host/accounts.ts", () => host);
 vi.mock("../host/tab.ts", () => host);
@@ -24,6 +30,7 @@ let client: Pick<Client, "watch" | "ended" | "close">;
 
 const device = (found: Partial<Accounts>, login: Login | null = null) => {
   host.accounts.mockResolvedValue({ here: [], deleted: false, ...found });
+  host.leaving.mockResolvedValue([]);
   host.fromLogin.mockResolvedValue(login);
 };
 
@@ -157,6 +164,25 @@ describe("the start", () => {
     expect(host.toLogin).toHaveBeenCalledWith("https://api.example");
   });
 
+  test("says why the browser does not lead to the login page", async () => {
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
+    device({});
+    const refused = new DOMException("no storage", "QuotaExceededError");
+    host.toLogin.mockRejectedValue(refused);
+    const shown = await begun();
+    expect(await shown.signIn()).toBe("refused");
+    expect(shown.place.get()).toMatchObject({
+      at: "shut",
+      reason: "QuotaExceededError: no storage",
+    });
+    expect(said.mock.calls).toEqual([[refused]]);
+    device({ here: [one] });
+    const open = await begun();
+    expect(await open.signIn()).toBe("refused");
+    expect(open.place.get()).toMatchObject({ at: "open" });
+    expect(said).toHaveBeenCalledTimes(2);
+  });
+
   test("leaves an open account open when the server does not answer", async () => {
     device({ here: [one] });
     const shown = await begun();
@@ -260,6 +286,34 @@ describe("the end of an open account", () => {
       news: { is: "signed out of the tab" },
     });
     expect(kept).toEqual({});
+  });
+
+  test("says so while the copy stays on the device, and tries to delete it again", async () => {
+    vi.useFakeTimers();
+    try {
+      state = live(stateWith({}));
+      device({ here: [one, two] });
+      kept = { account: one };
+      const shown = await begun();
+      device({ here: [two] });
+      host.leaving.mockResolvedValue([one]);
+      state.set(stateWith({ session: "none" }));
+      await vi.advanceTimersByTimeAsync(9_000);
+      expect(shown.place.get()).toMatchObject({ at: "choose", news: { is: "signed out" } });
+      expect(shown.place.get()).not.toHaveProperty("isLeft");
+      const { length } = host.accounts.mock.calls;
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(shown.place.get()).toMatchObject({ at: "choose", isLeft: true });
+      expect(host.accounts.mock.calls.length).toBeGreaterThan(length);
+      host.leaving.mockResolvedValue([]);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(shown.place.get()).toMatchObject({ at: "choose", isLeft: false });
+      const last = host.leaving.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(host.leaving).toHaveBeenCalledTimes(last);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   test("before the page shows it", async () => {

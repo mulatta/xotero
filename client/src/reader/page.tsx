@@ -58,6 +58,9 @@ function useDrawing(
         setFailure(null);
         setShown({ turn, part });
       } catch (reason) {
+        if (!(reason instanceof NoAnswer)) {
+          console.error(reason);
+        }
         if (!isGone(reason) && !stop.signal.aborted) {
           setFailure(reason instanceof NoAnswer ? reason.why : "broken");
         }

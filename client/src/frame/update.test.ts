@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { known } from "../../test/rows.ts";
 import type { Word } from "../sw/words.ts";
 import { type Updates, updates } from "./update.ts";
 
@@ -159,6 +160,32 @@ describe("the look for an update", () => {
     expect(shown.stage.get()).toBe("looking");
     failed();
     expect(shown.stage.get()).toBe("none");
+  });
+});
+
+describe("an update that fails", () => {
+  const warned = () => vi.spyOn(console, "warn").mockImplementation(() => {});
+
+  test("is named in the console when the browser cannot get the worker", async () => {
+    await stored();
+    const said = warned();
+    const lost = new TypeError("no answer for sw.js");
+    vi.spyOn(known(registration), "update").mockRejectedValue(lost);
+    await shown.look();
+    expect(shown.stage.get()).toBe("none");
+    expect(said.mock.calls).toEqual([[lost]]);
+  });
+
+  test("is named in the console when its worker does not install, and not when it is replaced", async () => {
+    await stored();
+    await offered();
+    const said = warned();
+    known(registration?.waiting ?? undefined).becomes("redundant");
+    expect(said).not.toHaveBeenCalled();
+    site.next = new Installing();
+    await known(registration).update();
+    failed();
+    expect(said).toHaveBeenCalledTimes(1);
   });
 });
 

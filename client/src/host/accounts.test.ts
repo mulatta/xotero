@@ -1,7 +1,7 @@
 import { sha256 } from "@noble/hashes/sha2.js";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { Going } from "../core/session.ts";
-import { accounts, fromLogin, toLogin } from "./accounts.ts";
+import { accounts, fromLogin, leaving, toLogin } from "./accounts.ts";
 
 const { open } = vi.hoisted(() => ({ open: vi.fn() }));
 vi.mock("./tab.ts", () => ({ open }));
@@ -242,6 +242,11 @@ describe("the accounts of this device", () => {
     place({ xotero: { bob: { ...copy, "deleted by order": null } } });
     open.mockRejectedValue(failure);
     expect(await accounts(server)).toEqual({ here: ["bob"], deleted: false });
+  });
+
+  test("name those whose deletion is not over", async () => {
+    place({ xotero: { alice: copy, bob: { ...copy, "signing out": null }, carol: {} } });
+    expect(await leaving()).toEqual(["bob", "carol"]);
   });
 
   test("leave out one that another tab deletes at this moment", async () => {

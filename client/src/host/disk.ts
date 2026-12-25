@@ -178,7 +178,7 @@ export function storedBytes(home: FileSystemDirectoryHandle, isReleased: () => b
       return after;
     } catch (failure) {
       if (!isReleased()) {
-        await drop(digest);
+        await drop(digest).catch(console.error);
       }
       throw failure;
     }

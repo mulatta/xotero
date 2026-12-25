@@ -2,7 +2,7 @@ import { expect, test, vi } from "vitest";
 import type { CommandId, RecordId } from "../api/generated.ts";
 import type { Base, Draft, Many } from "../core/command.ts";
 import type { Saved } from "../host/tab.ts";
-import { type Kept, Queue, type Unsaved, Writing, Writings } from "./writing.ts";
+import { heard, type Kept, Queue, type Unsaved, Writing, Writings } from "./writing.ts";
 
 const base = (version: string) => ({ version: version as CommandId }) as Base;
 
@@ -221,4 +221,22 @@ test("a value is behind from the moment of the change until the screen shows the
   expect(isBehind("b")).toBe(true);
   await answer("c");
   expect(["a", "b", "c", "from elsewhere"].map(isBehind)).toEqual([true, true, false, false]);
+});
+
+test("a change that failed is named once in the console, and the user hears of it", async () => {
+  const said = vi.spyOn(console, "error").mockImplementation(() => {});
+  const failure = new Error("a read failed");
+  expect(await heard(Promise.reject(failure))).toEqual({
+    why: "This was not saved. Reload the page and try again.",
+    fates: [],
+  });
+  expect(said.mock.calls).toEqual([[failure]]);
+  const full = Promise.resolve({ saved: false, why: "disk full" } as const);
+  expect((await heard(full)).why).toContain("The disk is full");
+  expect(await heard(Promise.resolve({ saved: true, fates: [] }))).toEqual({
+    why: null,
+    fates: [],
+  });
+  expect(said).toHaveBeenCalledTimes(1);
+  said.mockRestore();
 });

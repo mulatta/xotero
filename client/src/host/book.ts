@@ -131,12 +131,13 @@ export async function openBook(
       run(first);
     }
   };
-  const crash = (why: Why) => {
+  const crash = (why: Why, cause = "") => {
     worker?.terminate();
     worker = null;
     clearTimeout(timer);
     const failed = running;
     running = null;
+    console.warn(`The PDF worker ended at ${failed?.asked.do}: ${why}${cause && `, ${cause}`}`);
     failed?.fail(new NoAnswer(why));
     if (failed?.asked.do !== "open" && !isClosed) {
       restart();
@@ -245,9 +246,10 @@ export async function openBook(
     started.onerror = (failure) => {
       failure.preventDefault();
       if (started === worker) {
-        crash("broken");
+        crash("broken", failure.message);
       }
     };
+    started.onmessageerror = () => started === worker && crash("broken", "an unreadable answer");
     return new Promise((settle, fail) => {
       count += 1;
       run({

@@ -1,7 +1,8 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { manyPages } from "../../test/papers.ts";
 import { koreanPdf, line, pdf, pdfOf, stream } from "../../test/pdf.ts";
-import { textsOf } from "./pdf.ts";
+import { textsOf, Unread } from "./pdf.ts";
+import { Shipped } from "./shipped.ts";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -57,6 +58,55 @@ test("nothing is fetched for a PDF that names an address", async () => {
   const font = "<< /Type /Font /Subtype /TrueType /BaseFont /Unknown /Encoding /WinAnsiEncoding >>";
   expect(await read(pdf([line("Quiet")], { catalog, font }))).toBe("Quiet\n");
   expect(fetched).not.toHaveBeenCalled();
+});
+
+test("a file whose bytes cannot be read is not a PDF without text", async () => {
+  const file = new Blob([pdf([line("River")])]);
+  const lost = new DOMException("the file has gone", "NotReadableError");
+  const unread = vi.spyOn(file, "slice").mockImplementation(() => {
+    return { arrayBuffer: () => Promise.reject(lost) } as Blob;
+  });
+  await expect(textsOf(file).next()).rejects.toThrow(Unread);
+  expect(unread).toHaveBeenCalled();
+}, 5_000);
+
+test("a file whose bytes go while it is read has no text yet", async () => {
+  const MIB = 1_048_576;
+  const space = stream("x".repeat(3 * MIB));
+  const file = new Blob([
+    pdfOf([
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 6 0 R
+        /Resources << /Font << /F1 4 0 R >> >> >>`,
+      "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+      space,
+      stream(line("River")),
+      space,
+    ]),
+  ]);
+  const slice = file.slice.bind(file);
+  let isLost = false;
+  vi.spyOn(file, "slice").mockImplementation((begin = 0, end = 0) => {
+    if (begin === 0 || end === file.size) {
+      return slice(begin, end);
+    }
+    isLost = true;
+    const lost = () => Promise.reject(new DOMException("it has gone", "NotReadableError"));
+    return { arrayBuffer: lost } as unknown as Blob;
+  });
+  const read = async () => {
+    for await (const _ of textsOf(file)) {
+    }
+  };
+  await expect(read()).rejects.toThrow(Unread);
+  expect(isLost).toBe(true);
+}, 10_000);
+
+test("a file of the client that does not come is not taken for its content", async () => {
+  vi.stubGlobal("fetch", async () => new Response("<h1>Not found</h1>", { status: 404 }));
+  const asked = { kind: "cMapUrl", filename: "UniKS-UCS2-H.bcmap" };
+  await expect(new Shipped().fetch(asked)).rejects.toThrow("404");
 });
 
 test("a page that is broken does not hide the others", async () => {

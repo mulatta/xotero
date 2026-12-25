@@ -1,6 +1,6 @@
 import { vi } from "vitest";
 import type { AccessToken, RefreshToken, Tokens } from "../src/api/generated.ts";
-import type { Driver } from "../src/core/db.ts";
+import type { Bind, Driver } from "../src/core/db.ts";
 import type { Going } from "../src/core/session.ts";
 import type { AccountDir, Bytes, Place } from "../src/host/disk.ts";
 import type { Message, Order, Port, Start, Word } from "../src/host/owner.ts";
@@ -98,6 +98,8 @@ export const disk = {
   stuck: false,
   newer: false,
   locked: 0,
+  stays: 0,
+  meets: (_sql: string): void => {},
   get inMemory() {
     return inMemory;
   },
@@ -157,6 +159,10 @@ export const disk = {
         throw new Error("an owner holds the database");
       }
       await disk.erasing;
+      if (disk.stays > 0) {
+        disk.stays -= 1;
+        throw new Error("a file stays");
+      }
       accounts.delete(name);
       disk.erased.push(name);
     },
@@ -172,6 +178,16 @@ function filling(driver: Driver): Driver {
   return {
     ...driver,
     transacting: () => driver.transacting(),
+    prepare: (sql) => {
+      const { all, numbers, run } = driver.prepare(sql);
+      const met =
+        <R>(work: (bind: readonly Bind[]) => R) =>
+        (bind: readonly Bind[]) => {
+          disk.meets(sql);
+          return work(bind);
+        };
+      return { all: met(all), numbers: met(numbers), run: met(run) };
+    },
     exec: (sql) => {
       if (sql.startsWith("begin")) {
         if (disk.stuck) {
@@ -272,7 +288,11 @@ async function answerOf(address: string | URL, init: RequestInit): Promise<Respo
   return respond(asked);
 }
 
-export const air = { drops: (_: Message): boolean => false, heard: [] as Message[] };
+export const air = {
+  drops: (_: Message): boolean => false,
+  heard: [] as Message[],
+  channels: [] as BroadcastChannel[],
+};
 
 export interface Tab {
   readonly client: Client;
@@ -412,12 +432,14 @@ export function reset(): void {
     stuck: false,
     newer: false,
     locked: 0,
+    stays: 0,
+    meets: () => {},
     erased: [],
     erasing: Promise.resolve(),
     marking: Promise.resolve(),
   });
   Object.assign(server, { asked: [], answers: {} });
-  Object.assign(air, { drops: () => false, heard: [] });
+  Object.assign(air, { drops: () => false, heard: [], channels: [] });
   Object.assign(settings, {
     retried: 0,
     sweeps: 0,
@@ -435,6 +457,12 @@ export function reset(): void {
   vi.stubGlobal(
     "BroadcastChannel",
     class extends Channel {
+      constructor(name: string) {
+        super(name);
+        if (!name.endsWith(":parting")) {
+          air.channels.push(this);
+        }
+      }
       override postMessage(message: Message) {
         air.heard.push(message);
         if (!air.drops(message)) {

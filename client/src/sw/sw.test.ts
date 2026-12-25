@@ -9,6 +9,7 @@ let asked: string[];
 let refused: string[];
 let told: Word[];
 let active: object | null;
+let isFull: boolean;
 
 const cacheOf = (name: string) => {
   const found = stored.get(name) ?? new Map<string, Response>();
@@ -17,17 +18,24 @@ const cacheOf = (name: string) => {
 };
 
 async function installs(): Promise<unknown> {
+  return happens("install");
+}
+
+async function happens(type: "install" | "activate"): Promise<unknown> {
   const heard = new Map<string, (event: object) => void>();
   vi.stubGlobal("self", {
     addEventListener: (type: string, listener: (event: object) => void) =>
       heard.set(type, listener),
     registration: { active },
-    clients: { matchAll: async () => [{ postMessage: (word: Word) => told.push(word) }] },
+    clients: {
+      matchAll: async () => [{ postMessage: (word: Word) => told.push(word) }],
+      claim: async () => {},
+    },
   });
   vi.resetModules();
   await vi.importActual("./sw.ts" as string);
   const { promise, resolve } = Promise.withResolvers<unknown>();
-  heard.get("install")?.({
+  heard.get(type)?.({
     waitUntil: (work: Promise<void>) =>
       work.then(
         () => resolve(null),
@@ -39,14 +47,23 @@ async function installs(): Promise<unknown> {
 
 beforeEach(() => {
   [stored, asked, refused, told, active] = [new Map(), [], [], [], null];
+  isFull = false;
   vi.stubGlobal("__SHELL__", {
     build: "a build",
     files: Object.fromEntries(files.map((path) => [path, "sha256-"])),
   });
   vi.stubGlobal("caches", {
     open: async (name: string) => ({
-      put: async (path: string, answer: Response) => void cacheOf(name).set(path, answer),
+      match: async (path: string) => cacheOf(name).get(path),
+      put: async (path: string, answer: Response) => {
+        if (isFull) {
+          throw new DOMException("no space", "QuotaExceededError");
+        }
+        cacheOf(name).set(path, answer);
+      },
     }),
+    keys: async () => [...stored.keys()],
+    delete: async (name: string) => stored.delete(name),
     match: async (path: string, { cacheName }: { cacheName?: string } = {}) =>
       [...stored]
         .filter(([name]) => cacheName === undefined || name === cacheName)
@@ -86,4 +103,10 @@ test("an update that fails tells no page, because an older page does not know th
   refused = ["/assets/quick.js"];
   await installs();
   expect(told).toEqual([]);
+});
+
+test("a full disk that refuses the note of the build does not stop the worker", async () => {
+  isFull = true;
+  expect(await happens("activate")).toBeNull();
+  expect(told).toEqual([{ is: "active", build: "a build", isFirst: false }]);
 });

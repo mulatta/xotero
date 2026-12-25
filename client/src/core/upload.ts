@@ -71,7 +71,8 @@ export type UploadExchange =
       readonly call: Read;
       readonly reply:
         | { readonly kind: "read"; readonly text: string | null }
-        | { readonly kind: "not started" };
+        | { readonly kind: "not started" }
+        | { readonly kind: "unread" };
     };
 
 export type Held = { readonly upload: LocalUpload } & (
@@ -434,6 +435,9 @@ export function learnUpload(
       if (reply.kind === "not started") {
         tx.run("update upload set tries = tries - 1, due = null where id = ?", upload);
         return waits;
+      }
+      if (reply.kind === "unread") {
+        return goesOn;
       }
       const { text } = reply;
       if (text === null) {

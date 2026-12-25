@@ -48,6 +48,8 @@ export interface Live<T> {
   subscribe(changed: () => void): () => void;
 }
 
+export type NotDone = Refused | "failed";
+
 export interface Client {
   watch<Q extends Question>(question: Q): Live<Answer<Q>>;
   newRecord(library: LibraryId): RecordId;
@@ -55,12 +57,12 @@ export interface Client {
   attach(library: LibraryId, attachment: RecordId, base: Base, file: File): Promise<Attached>;
   file(which: Which, pin?: boolean): Promise<Opened>;
   link(library: LibraryId, attachment: RecordId, sha256: Sha256): Promise<Linked>;
-  unpin(library: LibraryId, attachment: RecordId): Promise<void>;
+  unpin(library: LibraryId, attachment: RecordId): Promise<NotDone | null>;
   search(library: LibraryId, words: string): Promise<Found>;
   translate<R extends Translation>(route: R, request: Calls[R]["request"]): Promise<Translated<R>>;
   group(change: GroupAsk): Promise<GroupDone>;
   login(tokens: Tokens): Promise<Replies["login"]>;
-  dismiss(kept: Losses): Promise<void>;
+  dismiss(kept: Losses): Promise<NotDone | null>;
   losses(): Promise<Parting>;
   signOut(accepted: Parting): Promise<"done" | Parting>;
   ended(): Refused | null;
@@ -87,6 +89,7 @@ interface Watched {
   asOf: number | null;
   asking: boolean;
   missed: boolean;
+  failed: boolean;
 }
 
 interface Pending {
@@ -121,6 +124,8 @@ const lookAround = (): Around => ({
 
 const hasTime = ({ shown, state, loading }: LibraryRow) =>
   shown || state === "lost" || (loading?.goal ?? null) !== null;
+
+const isFull = (failure: unknown) => failure instanceof Error && failure.message === "disk full";
 
 const random = () => crypto.getRandomValues(new Uint8Array(10));
 
@@ -228,10 +233,11 @@ export async function open(
       }
     }
   };
+  const unanswered = new Error("no answer");
   const giveUpOnce = () => {
     for (const { isOnce, fail } of [...pending.values()]) {
       if (isOnce) {
-        fail(new Error("no answer"));
+        fail(unanswered);
       }
     }
   };
@@ -287,6 +293,7 @@ export async function open(
     one.missed = false;
     try {
       const reply = await request("ask", { question: one.question, after: since });
+      one.failed = false;
       if (reply !== "same") {
         one.asOf = asOf;
         show(one, reply.answer);
@@ -296,9 +303,13 @@ export async function open(
       one.missed = true;
       if (over !== null) {
         showEnd(one, over);
-      } else if (line !== null) {
+      } else if (line !== null && !one.failed) {
         console.error(failure);
       }
+      if (one.question.ask === "state" && one.answer !== undefined && isFull(failure)) {
+        show(one, { ...(one.answer as StateAnswer), diskFull: true });
+      }
+      one.failed = true;
       return;
     }
     one.asking = false;
@@ -350,6 +361,12 @@ export async function open(
         const isNext = !isNew && count === heard.count + 1;
         heard = message.at;
         refreshAll(isNext ? count : null);
+      } else {
+        for (const one of watched) {
+          if (one.failed) {
+            void refresh(one, null);
+          }
+        }
       }
     } else if (message.is === "gone") {
       if (message.life === life) {
@@ -374,12 +391,14 @@ export async function open(
   const fail = (why: string) => {
     if (life === null) {
       close(new Error(why));
-    } else {
-      console.error(why);
     }
   };
 
   worker.onerror = ({ message }) => fail(message);
+  worker.onmessageerror = () => {
+    console.error("a message of the worker cannot be read");
+    fail("a message of the worker cannot be read");
+  };
   worker.onmessage = ({ data: word }: MessageEvent<Word>) => {
     if (word.is === "ready") {
       ready.resolve(word);
@@ -401,6 +420,7 @@ export async function open(
   stored = found.stored;
   line = { channel: new BroadcastChannel(found.channel), build: found.build };
   line.channel.onmessage = hear;
+  line.channel.onmessageerror = () => console.error("a message of the owner cannot be read");
   const login = (tokens: Tokens, isChecked: boolean) =>
     request("login", { tokens, at: Date.now() as DeviceMs, isChecked });
   const askLibraries = async () => {
@@ -429,6 +449,7 @@ export async function open(
       asOf: null,
       asking: false,
       missed: false,
+      failed: false,
     };
     return {
       get: () => one.answer as Answer<Q> | undefined,
@@ -482,6 +503,13 @@ export async function open(
     }
     throw failure;
   };
+  const whyNot = (failure: unknown): NotDone => {
+    if (failure instanceof Over) {
+      return failure.why;
+    }
+    console.error(failure);
+    return "failed";
+  };
 
   return {
     watch,
@@ -510,37 +538,30 @@ export async function open(
       return counted(attaching.catch(whyOver));
     },
     file: (which, pin = false) =>
-      request("file", { which, pin }).catch((failure) => {
-        const { why } = whyOver(failure);
-        return { file: null, why };
-      }),
+      request("file", { which, pin }).catch((failure) => ({ file: null, why: whyNot(failure) })),
     link: (library, attachment, sha256) =>
       request("link", { library, attachment, sha256 }).catch((failure) => ({
         url: null,
-        why: whyOver(failure).why,
+        why: whyNot(failure),
       })),
-    unpin: async (library, attachment) => {
-      await request("unpin", { library, attachment });
-    },
+    unpin: (library, attachment) => request("unpin", { library, attachment }).catch(whyNot),
     search: (library, words) =>
       request("search", { library, words }).catch((failure) => ({
         attachments: null,
-        why: whyOver(failure).why,
+        why: whyNot(failure),
       })),
     group: (change) =>
-      request("group", { change }, true).catch((failure) => ({
-        done: false,
-        why: failure instanceof Over ? failure.why : "unanswered",
-      })),
+      request("group", { change }, true).catch((failure) => {
+        const why = failure === unanswered ? "unanswered" : whyNot(failure);
+        return { done: false, why: why === "failed" ? "unanswered" : why };
+      }),
     translate: <R extends Translation>(route: R, asked: Calls[R]["request"]) =>
       request("translate", { route, request: asked } as Asks["translate"]).catch((failure) => ({
         answer: null,
-        trouble: { why: whyOver(failure).why },
+        trouble: { why: whyNot(failure) },
       })) as Promise<Translated<R>>,
     login: (tokens) => login(tokens, false),
-    dismiss: async (kept) => {
-      await request("dismiss", { kept });
-    },
+    dismiss: (kept) => request("dismiss", { kept }).catch(whyNot),
     losses: async () => {
       await settled();
       return request("losses", {});

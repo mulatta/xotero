@@ -1,11 +1,35 @@
 import type { RecordId } from "../api/generated.ts";
 import type { Base, Draft, Many } from "../core/command.ts";
 import type { Saved } from "../host/tab.ts";
+import { texts } from "./texts.ts";
 
 export type Kept = { readonly base: Base | null } | { readonly why: string };
 export interface Unsaved {
   readonly text: string;
   readonly why: string;
+}
+
+type Fates = Extract<Saved, { saved: true }>["fates"];
+
+export async function heard(
+  saving: Promise<Saved>,
+): Promise<{ readonly why: string | null; readonly fates: Fates }> {
+  const { notSaved } = texts;
+  let answer: Saved;
+  try {
+    answer = await saving;
+  } catch (failure) {
+    console.error(failure);
+    return { why: notSaved.other, fates: [] };
+  }
+  if (answer.saved) {
+    return { why: null, fates: answer.fates };
+  }
+  if (answer.why === "disk full") {
+    return { why: notSaved["disk full"], fates: [] };
+  }
+  const isTooLong = answer.why === "broken" && answer.rule === "limit";
+  return { why: isTooLong ? notSaved.limit : notSaved.other, fates: [] };
 }
 
 export class Writing {

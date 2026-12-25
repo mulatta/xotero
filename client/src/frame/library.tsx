@@ -69,7 +69,7 @@ export function Library({
   const whole = useRef<HTMLDivElement>(null);
   const title = useRef<HTMLHeadingElement>(null);
   useKeptFocus(whole, title);
-  const [signingIn, setSigningIn] = useState<"asking" | "not reached" | null>(null);
+  const [signingIn, setSigningIn] = useState<"asking" | "not reached" | "refused" | null>(null);
   const isTooOld = state?.tooOld === true && client.ended() === null;
   useEffect(() => {
     if (isTooOld) {
@@ -89,7 +89,8 @@ export function Library({
   const act: Record<Action, () => unknown> = {
     "sign in": async () => {
       setSigningIn("asking");
-      setSigningIn((await frame.signIn()) ? null : "not reached");
+      const went = await frame.signIn();
+      setSigningIn(went === "refused" ? went : went ? null : "not reached");
     },
     update: updates.take,
     reload: () => location.reload(),
@@ -230,8 +231,8 @@ export function Library({
               }
             >
               {text !== "" && <p>{text}</p>}
-              {action === "sign in" && signingIn === "not reached" && (
-                <p role="alert">{texts.news["not reached"]}</p>
+              {action === "sign in" && signingIn !== null && signingIn !== "asking" && (
+                <p role="alert">{texts.news[signingIn]}</p>
               )}
             </Alert>
           ))}

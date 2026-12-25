@@ -17,7 +17,7 @@ import {
   tokens,
   until,
 } from "../../test/tabs.ts";
-import type { LibraryId, RecordId } from "../api/generated.ts";
+import type { LibraryId, RecordId, Sha256 } from "../api/generated.ts";
 import type { Draft, Many } from "../core/command.ts";
 import type { Losses } from "../core/session.ts";
 import type { ListQuestion, Question } from "../core/read.ts";
@@ -135,6 +135,41 @@ describe("a save", () => {
     expect(await saving).toMatchObject({ saved: true });
     expect(lost).toBeGreaterThan(2);
     expect(values()).toEqual(["A title"]);
+  });
+
+  test("is not the only call that says what went wrong", async () => {
+    const one = await tab();
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
+    await until(() => rowsOf("select id from library").length > 0);
+    disk.meets = () => {
+      throw new Error("a read failed");
+    };
+    const { client } = one;
+    const sha256 = "a".repeat(64) as Sha256;
+    const calls = [
+      [client.file({ library: home, attachment: item }), { file: null, why: "failed" }],
+      [client.link(home, item, sha256), { url: null, why: "failed" }],
+      [client.search(home, "river"), { attachments: null, why: "failed" }],
+      [client.unpin(home, item), "failed"],
+      [client.dismiss({ edits: [], files: [] }), "failed"],
+      [client.group({ do: "create", name: "Rivers" }), { done: false, why: "unanswered" }],
+    ] as const;
+    for (const [answer, expected] of calls) {
+      expect(await answer).toEqual(expected);
+    }
+    expect(said.mock.calls.map(([failure]) => String(failure))).toEqual(
+      calls.map(() => "Error: a read failed"),
+    );
+  });
+
+  test("whose words cannot be read is named in the console", async () => {
+    const one = await tab();
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
+    for (const channel of air.channels) {
+      channel.onmessageerror?.(new MessageEvent("messageerror"));
+    }
+    expect(said).toHaveBeenCalledTimes(2);
+    expect(await one.client.edit(home, title("A title"))).toMatchObject({ saved: true });
   });
 
   test("made while nobody owns the database waits for the next owner", async () => {
@@ -270,6 +305,21 @@ describe("a screen", () => {
     air.drops = () => false;
     await pass(5_000);
     expect(shown.get()).toBe("A title");
+  });
+
+  test("asks again at the next heartbeat when its question failed", async () => {
+    const one = await tab();
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
+    disk.meets = () => {
+      throw new Error("a read failed");
+    };
+    const shown = watching(one, { ask: "record", library: home, record: item });
+    await pass(12_000);
+    expect(shown.get()).toBeUndefined();
+    const named = said.mock.calls.filter(([failure]) => String(failure).includes("a read failed"));
+    expect(named.length).toBeGreaterThan(0);
+    disk.meets = () => {};
+    await until(() => shown.get() !== undefined, 6_000);
   });
 
   test("asks again when its tab becomes visible", async () => {
@@ -437,10 +487,14 @@ describe("one owner among the tabs", () => {
     disk.locked = 1;
     const two = await tab({ who: { account }, visible: false });
     one.client.close();
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
     await pass(1_000);
     expect(terms()).toBe(1);
     await pass(5_000);
     expect(terms()).toBe(2);
+    expect(said.mock.calls.map(([failure]) => String(failure))).toEqual([
+      "Error: a file is locked",
+    ]);
     expect(await two.client.edit(home, title("A title"))).toMatchObject({ saved: true });
   });
 });
@@ -542,6 +596,21 @@ describe("a full disk", () => {
     await pass(6_000);
     expect(await two.client.edit(home, title("A title"))).toMatchObject({ saved: true });
     expect(terms()).toBe(2);
+  });
+
+  test("that keeps the database shut is said in every tab, and ends with it", async () => {
+    const one = await tab();
+    const two = await tab({ who: { account }, visible: false });
+    const about = state(two);
+    await until(() => about.get()?.["diskFull"] === false);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    disk.shut = true;
+    one.client.close();
+    await until(() => about.get()?.["diskFull"] === true, 6_000);
+    await pass(12_000);
+    expect(about.get()?.["diskFull"]).toBe(true);
+    disk.shut = false;
+    await until(() => about.get()?.["diskFull"] === false, 6_000);
   });
 
   test("does not keep a login from the records", async () => {
@@ -770,6 +839,27 @@ describe("a refresh", () => {
     await until(() => terms() === 2, 1_000);
   });
 
+  test("goes on after the database could not be read", async () => {
+    const one = await tab();
+    await until(() => rowsOf("select id from library").length > 0);
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
+    server.answers["commands"] = () => refusal(401);
+    server.answers["refresh"] = () => {
+      delete server.answers["commands"];
+      disk.meets = () => {
+        throw new Error("a read failed");
+      };
+      return Response.json(tokens(2));
+    };
+    await one.client.edit(home, title("A title"));
+    await until(() => server.of("refresh").length > 0);
+    await pass(2_000);
+    expect(said).toHaveBeenCalled();
+    disk.meets = () => {};
+    await until(() => edits()[0]?.state === "applied", 61_000);
+    expect(server.of("commands").at(-1)?.token).toBe(bearer(2));
+  });
+
   test("without an answer is repeated after 30 seconds", async () => {
     server.answers["commands"] = ({ token }) =>
       token === bearer(1) ? refusal(401) : never({} as never);
@@ -902,6 +992,37 @@ describe("a sign-out", () => {
     expect(values()).toEqual([]);
     await until(() => rowsOf("select 1 from library").length === 1);
     expect(await two.client.edit(home, title("New"))).toMatchObject({ saved: true });
+  });
+
+  test("that cannot delete the copy tries again every five seconds", async () => {
+    const one = await tab();
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
+    disk.stays = 3;
+    const leaving = one.client.signOut({ edits: [], files: [], others: {} });
+    await pass(9_000);
+    expect(disk.erased).toEqual([]);
+    expect(disk.stays).toBe(1);
+    expect(said).toHaveBeenCalledTimes(2);
+    await pass(6_000);
+    expect(disk.erased).toEqual([account]);
+    expect(await leaving).toBe("done");
+  });
+
+  test("deletes the copy when the tokens of its session cannot be read", async () => {
+    const one = await tab();
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
+    let isBroken = false;
+    disk.meets = (sql) => {
+      if (isBroken) {
+        throw new Error("a read failed");
+      }
+      isBroken = sql.startsWith("insert into meta") && sql.includes("'erase'");
+    };
+    const leaving = one.client.signOut({ edits: [], files: [], others: {} });
+    await pass(1_000);
+    expect(disk.erased).toEqual([account]);
+    expect(await leaving).toBe("done");
+    expect(said).toHaveBeenCalledTimes(1);
   });
 
   test("leaves nothing that a later start opens", async () => {
@@ -1146,6 +1267,23 @@ describe("the lanes", () => {
     await until(() => said.mock.calls.length > 0);
     delete server.answers["commands"];
     await until(() => edits()[0]?.state === "applied", 70_000);
+  });
+
+  test("go on after the database could not be read", async () => {
+    const one = await tab();
+    await until(() => rowsOf("select id from library").length > 0);
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
+    server.answers["commands"] = () => refusal(503);
+    await one.client.edit(home, title("A title"));
+    await until(() => server.of("commands").length > 0);
+    disk.meets = () => {
+      throw new Error("a read failed");
+    };
+    await pass(3_000);
+    expect(said).toHaveBeenCalled();
+    disk.meets = () => {};
+    delete server.answers["commands"];
+    await until(() => edits()[0]?.state === "applied", 61_000);
   });
 
   test("leave the database free while a dead copy goes in slices", async () => {

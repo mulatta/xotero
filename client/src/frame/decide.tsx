@@ -3,7 +3,7 @@ import type { LibraryId, RecordId } from "../api/generated.ts";
 import type { KeptEdit, KeptFile, LibraryRow } from "../core/read.ts";
 import type { Client } from "../host/tab.ts";
 import { useAnswer } from "../ui/live.ts";
-import { belowRestored, whyNot } from "../library/edits.ts";
+import { belowRestored, notDone, whyNot } from "../library/edits.ts";
 import { useKeptFocus } from "../library/focus.ts";
 import { NoteText, usePictures } from "../library/note.tsx";
 import { download, plain } from "../library/plain.ts";
@@ -185,6 +185,8 @@ function Edit({
     }
     setIsBusy(false);
   };
+  const giveUp = async () =>
+    setSaid(notDone(await client.dismiss({ edits: [edit.id], files: [] })));
   const copyMine = async () => {
     const html = line.note === null ? null : htmlOf(clean(line.note.mine).nodes);
     const text = line.note === null ? line.mine : plainOf(clean(line.note.mine).nodes);
@@ -225,10 +227,7 @@ function Edit({
       {step === "sure" ? (
         <div className="decide-actions">
           <span>{decide.sure}</span>
-          <Button
-            variant="destructive"
-            onClick={() => void client.dismiss({ edits: [edit.id], files: [] })}
-          >
+          <Button variant="destructive" onClick={() => void giveUp()}>
             {decide.confirm}
           </Button>
           <Button ref={focused} variant="outline" onClick={() => setStep("back")}>
@@ -320,6 +319,8 @@ function FileOf({ client, file, entry }: { client: Client; file: KeptFile; entry
       download(opened.file, name);
     }
   };
+  const giveUp = async () =>
+    setSaid(notDone(await client.dismiss({ edits: [], files: [file.upload] })));
   return (
     <li className="decide-entry">
       <h3>{decide.fileOf(name, entry)}</h3>
@@ -327,10 +328,7 @@ function FileOf({ client, file, entry }: { client: Client; file: KeptFile; entry
       {step === "sure" ? (
         <div className="decide-actions">
           <span>{decide.sureFile}</span>
-          <Button
-            variant="destructive"
-            onClick={() => void client.dismiss({ edits: [], files: [file.upload] })}
-          >
+          <Button variant="destructive" onClick={() => void giveUp()}>
             {decide.confirmFile}
           </Button>
           <Button ref={focused} variant="outline" onClick={() => setStep("back")}>
