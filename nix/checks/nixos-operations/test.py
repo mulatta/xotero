@@ -341,11 +341,19 @@ with subtest("xotero migrate applies the current schema without serving"):
     )
 
 
+def bucket_listing():
+    listing = machine.succeed(
+        "curl -fsS --aws-sigv4 aws:amz:us-east-1:s3 --user rustfsadmin:rustfsadmin "
+        "'http://localhost:9000/zotero?list-type=2'"
+    )
+    assert "<IsTruncated>false</IsTruncated>" in listing, listing
+    return listing
+
+
 def assert_baseline_rejected(database, commands, diagnostic):
     before = database_manifest(database)
     schema_before = schema_dump(database)
-    objects = "aws s3api list-objects-v2 --bucket zotero"
-    bucket_before = json.loads(machine.succeed(objects))
+    bucket_before = bucket_listing()
     for args in commands:
         status, output = run_with_database_env(
             "XOTERO_DATABASE_URL", *args, database=database, env=runtime_env
@@ -354,7 +362,7 @@ def assert_baseline_rejected(database, commands, diagnostic):
         assert "xotero listening" not in output, (database, args, output)
         assert database_manifest(database) == before, (database, args)
         assert schema_dump(database) == schema_before, (database, args)
-        assert json.loads(machine.succeed(objects)) == bucket_before, (database, args)
+        assert bucket_listing() == bucket_before, (database, args)
         assert_port_closed()
 
 
