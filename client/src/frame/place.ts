@@ -1,12 +1,19 @@
 import type { LibraryRow, StateAnswer } from "../core/read.ts";
-import { type Accounts, accounts, fromLogin, leaving, toLogin } from "../host/accounts.ts";
+import { type Accounts, accounts, fromLogin, hasCopy, leaving, toLogin } from "../host/accounts.ts";
 import type { AccountDir } from "../host/disk.ts";
 import { type Client, type Live, open } from "../host/tab.ts";
 import { type Settings, settings } from "./settings.ts";
 import type { Work } from "./texts.ts";
 
 export type News =
-  | { readonly is: "refused" | "not reached" | "signed out" | "signed out of the tab" }
+  | {
+      readonly is:
+        | "refused"
+        | "not reached"
+        | "signed out"
+        | "signed out of the tab"
+        | "signed out beside a copy";
+    }
   | { readonly is: "deleted"; readonly lost: Work };
 
 interface Outside {
@@ -73,6 +80,11 @@ async function found(api: string, tries = 5): Promise<Accounts> {
   }
 }
 
+const homeOf = (libraries: Live<readonly LibraryRow[]>) =>
+  libraries.get()?.find(({ kind }) => kind === "personal")?.library as string as
+    | AccountDir
+    | undefined;
+
 type Who = Parameters<typeof open>[0];
 
 export interface Frame {
@@ -80,6 +92,7 @@ export interface Frame {
   begin(): Promise<void>;
   signIn(): Promise<boolean | "refused">;
   open(account: AccountDir): Promise<void>;
+  hasCopy(): Promise<boolean>;
   leaveAccount(): void;
 }
 
@@ -137,14 +150,20 @@ export function frame(): Frame {
     }
     keep({});
     const { waiting, undecided, files, session, stored } = answer;
+    const home = homeOf(place.libraries);
     go({ at: "starting" });
-    void orShut(
-      rest(
+    const end = async () => {
+      const known = await found(api());
+      const isBeside = !stored && home !== undefined && known.here.includes(home);
+      const signedOut = isBeside ? "signed out beside a copy" : "signed out of the tab";
+      await rest(
         session === "deleted"
           ? { is: "deleted", lost: { changes: waiting + undecided, files } }
-          : { is: stored ? "signed out" : "signed out of the tab" },
-      ),
-    );
+          : { is: stored ? "signed out" : signedOut },
+        known,
+      );
+    };
+    void orShut(end());
   };
 
   const enter = async (who: Who): Promise<void> => {
@@ -165,9 +184,9 @@ export function frame(): Frame {
     const state = client.watch({ ask: "state" });
     const libraries = client.watch({ ask: "libraries" });
     const keepAccount = () => {
-      const home = libraries.get()?.find(({ kind }) => kind === "personal");
-      if (home !== undefined && state.get()?.stored) {
-        keep({ account: home.library as string as AccountDir });
+      const account = homeOf(libraries);
+      if (account !== undefined && state.get()?.stored) {
+        keep({ account });
       }
     };
     libraries.subscribe(keepAccount);
@@ -239,6 +258,15 @@ export function frame(): Frame {
     open: (account) => {
       keep({ account });
       return orShut(enter({ account }));
+    },
+    hasCopy: async () => {
+      const home = place.at === "open" ? homeOf(place.libraries) : undefined;
+      try {
+        return home !== undefined && (await hasCopy(home));
+      } catch (failure) {
+        console.error(failure);
+        return false;
+      }
     },
     // The browser asks the user first when a save has no answer yet.
     leaveAccount: () => {

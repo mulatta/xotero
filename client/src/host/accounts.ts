@@ -98,6 +98,9 @@ export async function leaving(): Promise<readonly AccountDir[]> {
   return (await copies()).filter(({ going }) => going !== null).map(({ account }) => account);
 }
 
+export const hasCopy = async (account: AccountDir): Promise<boolean> =>
+  (await copies()).some((copy) => copy.account === account && copy.going === null);
+
 export async function accounts(origin: string): Promise<Accounts> {
   const found = await copies();
   const gone = await Promise.all(

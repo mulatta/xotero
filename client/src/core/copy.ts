@@ -445,6 +445,7 @@ export function takeText(
   if (copy === null || copy.epoch !== epoch || record === undefined) {
     return false;
   }
+  const wasWhole = missingText(tx, library) === null;
   const stored = tx.run(
     "update cell set value = ? where copy = ? and record = ? and name = 'text' and version = ?",
     JSON.stringify(text),
@@ -455,6 +456,9 @@ export function takeText(
   if (stored > 0) {
     tx.touch(record.id);
     prune(tx, library);
+    if (!wasWhole && missingText(tx, library) === null) {
+      tx.tell();
+    }
   }
   return stored > 0;
 }

@@ -1,7 +1,8 @@
 import { sha256 } from "@noble/hashes/sha2.js";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { Going } from "../core/session.ts";
-import { accounts, fromLogin, leaving, toLogin } from "./accounts.ts";
+import type { AccountDir } from "./disk.ts";
+import { accounts, fromLogin, hasCopy, leaving, toLogin } from "./accounts.ts";
 
 const { open } = vi.hoisted(() => ({ open: vi.fn() }));
 vi.mock("./tab.ts", () => ({ open }));
@@ -247,6 +248,12 @@ describe("the accounts of this device", () => {
   test("name those whose deletion is not over", async () => {
     place({ xotero: { alice: copy, bob: { ...copy, "signing out": null }, carol: {} } });
     expect(await leaving()).toEqual(["bob", "carol"]);
+  });
+
+  test("have a copy only while it does not go", async () => {
+    place({ xotero: { alice: copy, bob: { ...copy, "signing out": null } } });
+    const all = ["alice", "bob", "carol"] as string[] as AccountDir[];
+    expect(await Promise.all(all.map(hasCopy))).toEqual([true, false, false]);
   });
 
   test("leave out one that another tab deletes at this moment", async () => {

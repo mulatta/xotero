@@ -294,6 +294,33 @@ describe("an order to delete the copy", () => {
   });
 });
 
+describe("an account that the administrator disables", () => {
+  test("leaves no copy on a device, and its tabs without the box end", async () => {
+    const guest = stateOf(await ready({ who: { tokens: online.login(alice, false) } }));
+    const one = await ready();
+    const state = stateOf(one);
+    await unsent(one);
+    online.disable(alice);
+    await until(() => state()?.session === "deleted" && disk.accounts.size === 0, 60_000);
+    await until(() => guest()?.session === "ended", 60_000);
+  }, 60_000);
+
+  test("loses what waits on a device that was away, also when it is enabled again", async () => {
+    const one = await ready();
+    await unsent(one);
+    closeAll();
+    await settled();
+    online.disable(alice);
+    online.isDown = () => false;
+    const state = stateOf(await tab({ who: { tokens: online.login(alice) } }));
+    await until(() => state()?.session === "live");
+    expect(disk.erased).toEqual([account]);
+    expect(state()).toMatchObject({ waiting: 0, files: 0 });
+    await pass(60_000);
+    expect(titlesAt(homeId)).toEqual(["A paper"]);
+  }, 60_000);
+});
+
 describe("a session whose place a login took", () => {
   const relogin = () => tab({ who: { tokens: online.login(alice) } });
   const isDeleted = () => disk.erased.length === 1 && titlesAt(homeId).join() === "A paper";
@@ -462,7 +489,10 @@ describe("a sign-out", () => {
     await until(() => state()?.undecided === 1, 60_000);
     await unsent(one);
     const asked = await one.client.losses();
-    expect(asked).toMatchObject({ edits: [expect.any(String), expect.any(String)], files: [1] });
+    expect(asked).toMatchObject({
+      edits: [expect.any(String), expect.any(String)],
+      files: [expect.any(String)],
+    });
 
     await two.client.edit(homeId, create(two.client.newRecord(homeId), "After the question"));
     const again = (await one.client.signOut(asked)) as Parting;
@@ -476,6 +506,95 @@ describe("a sign-out", () => {
     expect(online.session(1).state).toBe("ended");
     expect(disk.accounts.size).toBe(0);
   }, 60_000);
+
+  describe("while a file is being stored", () => {
+    const storing = async (setup?: Setup) => {
+      const one = await ready();
+      const from = setup === undefined ? one : await ready(setup);
+      const attachment = from.client.newRecord(homeId);
+      const values = { title: "A paper" };
+      const draft = { type: "attachment.create", attachment, parent: null, values } as const;
+      await from.client.edit(homeId, [draft]);
+      await until(() => titlesAt(homeId).includes("A paper"), 60_000);
+      down();
+      const slow = Promise.withResolvers<void>();
+      disk.writing = slow.promise;
+      const attaching = from.client.attach(homeId, attachment, none, paper());
+      const ask = async <T>(asking: Promise<T>) => {
+        let answer: T | undefined;
+        void asking.then((said) => {
+          answer = said;
+        });
+        await until(() => answer !== undefined, 20_000);
+        return answer as T;
+      };
+      return { one, from, attaching, store: slow.resolve, ask };
+    };
+    const theFile = { edits: [], files: [expect.any(String)] };
+
+    test.each([
+      ["its own tab", undefined],
+      ["another tab", { who: { account } }],
+    ])(
+      "asks about the file of %s, and once",
+      async (_, setup) => {
+        const { one, attaching, store, ask } = await storing(setup);
+        const asked = await ask(one.client.losses());
+        expect(asked).toEqual({ ...theFile, others: {} });
+        store();
+        expect(await attaching).toEqual({ saved: true });
+        expect(await ask(one.client.losses())).toEqual(asked);
+        expect(await ask(one.client.signOut(asked))).toBe("done");
+        expect(disk.accounts.size).toBe(0);
+      },
+      60_000,
+    );
+
+    test("asks about the file of a tab without the box", async () => {
+      const { one, ask } = await storing({ who: { tokens: online.login(alice, false) } });
+      const { files, others } = await ask(one.client.losses());
+      expect(files).toEqual([]);
+      expect(Object.values(others)).toEqual([theFile]);
+    }, 60_000);
+
+    test("asks again when the file came after the question", async () => {
+      const { one, attaching, store, ask } = await storing();
+      const again = await ask(one.client.signOut({ edits: [], files: [], others: {} }));
+      expect(again).toEqual({ ...theFile, others: {} });
+      expect(disk.erased).toEqual([]);
+      expect(await ask(one.client.signOut(again as Parting))).toBe("done");
+      store();
+      expect(await attaching).toEqual({ saved: false, why: "signing out" });
+    }, 60_000);
+
+    test("asks about a file that came while the copy was marked", async () => {
+      const { one, attaching, store, ask } = await storing();
+      store();
+      expect(await attaching).toEqual({ saved: true });
+      const asked = await ask(one.client.losses());
+      const marked = Promise.withResolvers<void>();
+      disk.marking = marked.promise;
+      const leaving = one.client.signOut(asked);
+      await settled();
+      const slow = Promise.withResolvers<void>();
+      disk.writing = slow.promise;
+      const next = one.client.newRecord(homeId);
+      void one.client.attach(homeId, next, none, paper());
+      await settled();
+      marked.resolve();
+      expect(await ask(leaving)).toMatchObject({ files: [asked.files[0], expect.any(String)] });
+      expect(disk.accounts.get(account)?.going).toBe(null);
+      slow.resolve();
+    }, 60_000);
+
+    test("does not ask about a file that found no room", async () => {
+      const { one, attaching, store, ask } = await storing();
+      disk.fits = 0;
+      store();
+      expect(await attaching).toEqual({ saved: false, why: "disk full" });
+      expect((await ask(one.client.losses())).files).toEqual([]);
+    }, 60_000);
+  });
 
   test("asks about an edit of its tab that is not stored yet", async () => {
     const one = await ready();

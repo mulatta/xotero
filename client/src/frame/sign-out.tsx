@@ -19,21 +19,30 @@ const othersOf = ({ others }: Losses): Work =>
 
 export function SignOut({
   client,
+  hasCopy,
   isStored,
   onClose,
 }: {
   client: Client;
+  hasCopy: () => Promise<boolean>;
   isStored: boolean;
   onClose: () => void;
 }) {
   const [losses, setLosses] = useState<Losses | null>(null);
+  const [isCopyKept, setIsCopyKept] = useState(false);
   const [step, setStep] = useState<"ask" | "more" | "going" | "failed">("ask");
   useEffect(() => {
-    client.losses().then(setLosses, (failure) => {
-      console.error(failure);
-      setStep("failed");
-    });
-  }, [client]);
+    Promise.all([client.losses(), isStored ? false : hasCopy()]).then(
+      ([losses, isKept]) => {
+        setIsCopyKept(isKept);
+        setLosses(losses);
+      },
+      (failure) => {
+        console.error(failure);
+        setStep("failed");
+      },
+    );
+  }, [client, hasCopy, isStored]);
 
   const said = texts.signOut;
   const own = losses === null ? { changes: 0, files: 0 } : workOf(losses);
@@ -91,6 +100,7 @@ export function SignOut({
             <p>{isStored ? said.final : said.finalOnline}</p>
           </>
         )}
+        {isCopyKept && <p>{said.copyStays}</p>}
       </div>
     </Dialog>
   );

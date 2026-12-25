@@ -321,17 +321,21 @@ def order_after_the_end(visitor: Visitor, browser: Browser, username: str) -> No
     first = Device(browser, username, True, "Notes")
     visitor.page.reload()
     end_session(visitor, entry, NAMELESS)
-    expect(entry).to_contain_text(
-        "until you leave this page or sign in again on any device"
-    )
-    second = Device(browser, username, True, "Notes")
-    confirm_order(visitor, entry, NAMELESS)
-    visitor.says("xotero no longer has this session, so nothing was changed.")
-    assert first.contact() == (401, False)
-
-    end_session(visitor, entry, NAMELESS)
+    expect(entry).to_contain_text("until you leave this page")
+    Device(browser, username, False)
     give_order(visitor, entry, NAMELESS)
-    assert second.contact() == (401, True)
+    assert first.contact() == (401, True)
+
+
+def end_forgotten_session(visitor: Visitor, browser: Browser, username: str) -> None:
+    Device(browser, username, False, "Notes")
+    visitor.page.reload()
+    entry = visitor.device(NAMELESS).filter(has_text="Session ends")
+    expect(entry).to_be_visible()
+    change_sessions("revoked_at = now() where device is null and not remember")
+    Device(browser, username, False)
+    visitor.press(entry.get_by_role("button", name="End session"))
+    visitor.says("xotero no longer has this session, so nothing was changed.")
 
 
 def lose_session(visitor: Visitor, username: str) -> None:
@@ -413,6 +417,7 @@ def journey(browser: Browser, other: Browser, own_name: str, other_name: str) ->
         page.reload()
     visitor.shot("received")
     order_after_the_end(visitor, browser, username)
+    end_forgotten_session(visitor, browser, username)
 
     visitor.fill("Current password", "not the password")
     visitor.fill("New password", NEW_PASSWORD)

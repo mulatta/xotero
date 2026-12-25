@@ -64,6 +64,11 @@ export type Attached =
   | Exclude<Unsaved, { why: "broken" }>
   | { readonly saved: false; readonly why: "empty" | "too large" };
 
+export interface Kept {
+  readonly edits: readonly CommandId[];
+  readonly files: readonly LocalUpload[];
+}
+
 export type Which =
   | { readonly library: LibraryId; readonly attachment: RecordId }
   | { readonly upload: LocalUpload };
@@ -150,7 +155,7 @@ export interface Asks {
   search: { library: LibraryId; words: string };
   translate: { [R in Translation]: { route: R; request: Calls[R]["request"] } }[Translation];
   group: { change: GroupAsk };
-  dismiss: { kept: Losses };
+  dismiss: { kept: Kept };
   losses: Record<never, never>;
   leave: { accepted: Parting };
   login: { tokens: Tokens; at: DeviceMs; isChecked: boolean };
@@ -418,6 +423,7 @@ function own(place: Place, setting: Setting): Owner {
     sessions,
     others,
     post,
+    storing: () => files.storing,
     stopBeat: () => clearInterval(beats),
   });
   const files = openFiles(store, {

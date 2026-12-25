@@ -31,6 +31,7 @@ import {
   type Session,
   session,
   takePlace,
+  unasked,
 } from "./session.ts";
 import type { DeviceMs } from "./time.ts";
 import { choose } from "./upload.ts";
@@ -105,6 +106,8 @@ function device() {
   return { db, home };
 }
 
+const choice = (n: number) => commandId(500 + n) as string;
+
 const save = (db: Db, home: LocalLibrary, n: number) =>
   db.change((tx) => edit(tx, home, n, { at: record(tx, home, n) })).value;
 
@@ -112,7 +115,7 @@ function attach(db: Db, home: LocalLibrary, n: number): LocalUpload {
   const file = { sha256: n.toString(16).padStart(64, "0") as Sha256, size: 9 } as StoredBytes;
   return db.change((tx) => {
     choose(tx, {
-      id: commandId(500 + n),
+      id: choice(n),
       library: home,
       attachment: recordId(100 + n),
       base: { version: null } as Base,
@@ -177,21 +180,41 @@ describe("a sign-out loses", () => {
   test("the kept texts and files of a library that the account has lost", () => {
     const { db, home } = device();
     save(db, home, 1);
-    const file = attach(db, home, 1);
+    attach(db, home, 1);
     db.change((tx) => tx.run("update library set state = 'lost'"));
-    expect(db.look(losses)).toEqual({ edits: [commandId(1)], files: [file] });
+    expect(db.look(losses)).toEqual({ edits: [commandId(1)], files: [choice(1)] });
   });
 
   test("a file until it is attached, and its command only as this file", () => {
     const { db, home } = device();
     const file = attach(db, home, 1);
-    expect(db.look(losses)).toEqual({ ...nothing, files: [file] });
+    expect(db.look(losses)).toEqual({ ...nothing, files: [choice(1)] });
     const seq = save(db, home, 1);
     commanded(db, file, 1);
-    expect(db.look(losses)).toEqual({ ...nothing, files: [file] });
+    expect(db.look(losses)).toEqual({ ...nothing, files: [choice(1)] });
     db.change((tx) => step(tx, seq, "applied"));
     commanded(db, file, 1, "text");
     expect(db.look(losses)).toEqual(nothing);
+  });
+});
+
+describe("a file that is still being stored", () => {
+  test("is asked about, and once, also when it was stored since", () => {
+    const { db, home } = device();
+    attach(db, home, 1);
+    const storing = [choice(2)];
+    const before = db.look(losses);
+    const asked = { ...nothing, files: [choice(1), choice(2)] };
+    expect(db.look((look) => unasked(look, before, storing))).toEqual(asked);
+    expect(db.change((tx) => leave(tx, before, storing)).value).toEqual(asked);
+    attach(db, home, 2);
+    expect(db.look((look) => losses(look, storing))).toEqual(asked);
+    expect(db.change((tx) => leave(tx, asked)).value).toBe("leaving");
+  });
+
+  test("does not hold up an order", () => {
+    const { db } = device();
+    expect(db.change((tx) => leave(tx, "all", [choice(1)])).value).toBe("leaving");
   });
 });
 

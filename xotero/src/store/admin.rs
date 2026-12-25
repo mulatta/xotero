@@ -324,6 +324,14 @@ impl AdminGuard {
         .bind(target)
         .execute(&mut *self.tx)
         .await?;
+        sqlx::query(
+            "update sessions set delete_copy=true, \
+             revoked_at=coalesce(revoked_at,clock_timestamp()) \
+             where user_id=$1 and remember and not delete_copy",
+        )
+        .bind(target)
+        .execute(&mut *self.tx)
+        .await?;
         Ok(())
     }
 

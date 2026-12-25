@@ -57,7 +57,7 @@ starts before 1109, except 1111, 1116 and 1120.
 
 1201 and 1206 are done. [DESIGN.md](DESIGN.md#client) describes the package and where its types come from, and [TESTING.md](TESTING.md#tier-0-source-and-documentation-checks) its two checks. [GATE.md](GATE.md#1206-a-restore-and-an-update) has the runs of 1206. They held no files. The trial has attached files since 1204 was merged.
 
-1205 is built. [DESIGN.md](DESIGN.md#accounts-and-logins) says what a device does with a login, a sign-out, an ended session, an order to delete its copy and lost access, and a [trial](TESTING.md#accounts-and-sessions-in-a-browser) plays each of them in Chromium and Firefox. Two device rules of [ADR 1005](adr/1005-accounts-and-devices.md#decision) do not hold yet and wait for a decision of the owner. The server answers a disabled account like an ended session, so the device keeps its copy. A sign-out in a tab without "Remember this device" [leaves a stored copy](DESIGN.md#signing-out) of the same account.
+1205 is done. [DESIGN.md](DESIGN.md#accounts-and-logins) says what a device does with a login, a sign-out, an ended session, an order to delete its copy and lost access, and a [trial](TESTING.md#accounts-and-sessions-in-a-browser) plays each of them in Chromium and Firefox. Task 1326 closed the two device rules that were still open.
 
 1203 is done. [API.md](API.md#account-page) says what the page shows, and a check opens it in Chromium and Firefox.
 
@@ -176,6 +176,9 @@ The server part of 1322 is done. [API.md](API.md#a-new-group) describes the id o
 
 1323 is done. [API.md](API.md#items-of-an-answer) says what an answer names as left out, and
 [Conversion](API.md#conversion) when a broken file and a failing service cannot be told apart.
+
+1326 is done. [ADR 1005](adr/1005-accounts-and-devices.md#decision) says what a disabled account and a sign-out do to
+the copies, and [DESIGN.md](DESIGN.md#signing-out) what the screens say.
 
 1327 is done. [DESIGN.md](DESIGN.md#changes-to-decide) says what a refused note holds until the user
 decides.

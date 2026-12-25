@@ -11,6 +11,7 @@ const { host } = vi.hoisted(() => ({
   host: {
     accounts: vi.fn(),
     leaving: vi.fn(),
+    hasCopy: vi.fn(),
     fromLogin: vi.fn(),
     toLogin: vi.fn(),
     open: vi.fn(),
@@ -286,6 +287,33 @@ describe("the end of an open account", () => {
       news: { is: "signed out of the tab" },
     });
     expect(kept).toEqual({});
+  });
+
+  test("by a sign-out without the box names the stored copy of the account that stays", async () => {
+    const beside = async (here: AccountDir[]) => {
+      state = live(stateWith({ stored: false }));
+      device({}, { tokens });
+      const shown = await begun();
+      device({ here });
+      state.set(stateWith({ session: "none", stored: false }));
+      await vi.waitFor(() => expect(shown.place.get()).toMatchObject({ at: "choose" }));
+      return shown.place.get();
+    };
+    expect(await beside([one, two])).toMatchObject({
+      here: [one, two],
+      news: { is: "signed out beside a copy" },
+    });
+    expect(await beside([one])).toMatchObject({ news: { is: "signed out of the tab" } });
+  });
+
+  test("can be told beforehand whether a stored copy stays", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    device({}, { tokens });
+    const shown = await begun();
+    host.hasCopy.mockImplementation(async (account) => account === two);
+    expect(await shown.hasCopy()).toBe(true);
+    host.hasCopy.mockRejectedValue(new Error("no answer of the disk"));
+    expect(await shown.hasCopy()).toBe(false);
   });
 
   test("says so while the copy stays on the device, and tries to delete it again", async () => {

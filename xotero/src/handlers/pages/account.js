@@ -209,7 +209,7 @@ function deviceName(entry) {
 
 const states = {
   ended: "The session is ended. A copy can still be on the device. " +
-    "You can order it deleted until you leave this page or sign in again on any device.",
+    "You can order it deleted until you leave this page.",
   pending: "The session is ended. The order to delete the copy waits until the device connects. " +
     "Reload this page to see whether it has.",
   delivered: "The session is ended. The device has received the order to delete its copy.",

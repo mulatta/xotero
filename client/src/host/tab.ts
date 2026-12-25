@@ -2,7 +2,7 @@ import type { Calls, CommandId, LibraryId, RecordId, Sha256, Tokens } from "../a
 import type { Base, Draft, Drafted, Many } from "../core/command.ts";
 import type { Life } from "../core/db.ts";
 import type { Answer, LibraryRow, Question, StateAnswer } from "../core/read.ts";
-import type { Going, Losses } from "../core/session.ts";
+import type { Going } from "../core/session.ts";
 import { type DeviceMs, mint, type Skew, serverTime } from "../core/time.ts";
 import { firstMet } from "./builds.ts";
 import type { AccountDir } from "./disk.ts";
@@ -17,6 +17,7 @@ import type {
   Found,
   GroupAsk,
   GroupDone,
+  Kept,
   Message,
   Opened,
   Order,
@@ -62,7 +63,7 @@ export interface Client {
   translate<R extends Translation>(route: R, request: Calls[R]["request"]): Promise<Translated<R>>;
   group(change: GroupAsk): Promise<GroupDone>;
   login(tokens: Tokens): Promise<Replies["login"]>;
-  dismiss(kept: Losses): Promise<NotDone | null>;
+  dismiss(kept: Kept): Promise<NotDone | null>;
   losses(): Promise<Parting>;
   signOut(accepted: Parting): Promise<"done" | Parting>;
   ended(): Refused | null;

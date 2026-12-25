@@ -66,7 +66,10 @@ export const texts = {
     "not reached": "The server did not answer, so you are not signed in. Try again.",
     "signed out": "You are signed out. The copy on this device is deleted.",
     "signed out of the tab": "You are signed out.",
-    deleted: "The copy on this device was deleted, as ordered on the account page.",
+    "signed out beside a copy":
+      "You are signed out. The stored copy of this account stays on this device. To delete it, open it and sign out there.",
+    deleted:
+      "The copy on this device was deleted. That was ordered on the account page, or the account is disabled.",
     left: "You are signed out, but a copy of your libraries is still on this device. xotero tries again to delete it while this page is open. Close the other tabs of xotero. If this text stays, delete the data of this site in the settings of the browser.",
     lost: (lost: Work) =>
       `${work(lost)} had not reached the server and ${verb(lost, "is", "are")} lost.`,
@@ -898,6 +901,7 @@ export const texts = {
     loading: "Loading",
     waiting: (waiting: Work) => `${work(waiting)} ${verb(waiting, "waits", "wait")} for the server`,
     done: "Nothing waits for the server",
+    notOffline: "This device cannot start offline yet. Stay online and keep this page open.",
   },
 
   notices: {
@@ -978,6 +982,8 @@ export const texts = {
     others: (lost: Work) => `${work(lost)} in other tabs`,
     final: "Signing out deletes this work for good, together with the copy on this device.",
     finalOnline: "Signing out deletes this work for good.",
+    copyStays:
+      "This device also has a stored copy of this account. It stays, with a sign-in and changes of its own. To delete it, open it and sign out there.",
     more: "Something was added since the question. Look at the numbers again.",
     failed: "The sign-out did not work, and nothing was deleted. Try again.",
     cancel: "Cancel",

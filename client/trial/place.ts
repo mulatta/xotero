@@ -122,6 +122,7 @@ export interface Server {
 }
 
 export const password = "correct horse battery";
+export const administrator = { username: "admin", password: "the first account" };
 const keys = { access: "trialaccess", secret: "trialsecret" };
 
 export async function openServer(place: {
@@ -201,8 +202,8 @@ export async function openServer(place: {
   await patient(() => makeBucket(`http://${storage}`, "trial", keys));
   await sql("create database xotero", "postgres");
   await xotero("migrate");
-  const names = ["--username", "admin", "--display-name", "Admin"];
-  await setPassword("admin", "the first account", "init", ...names);
+  const names = ["--username", administrator.username, "--display-name", "Admin"];
+  await setPassword(administrator.username, administrator.password, "init", ...names);
   await server.start();
   return {
     origin,

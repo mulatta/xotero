@@ -9,6 +9,7 @@ import type {
   ListedSession,
   RecordId,
   RouteName,
+  Tokens,
 } from "../src/api/generated.ts";
 import type { AccountDir } from "../src/host/disk.ts";
 import type { Begun, Device as DevicePage } from "./accounts-page.ts";
@@ -16,7 +17,7 @@ import { askPage, type Tab } from "./browser.ts";
 import { isExpected } from "./check.ts";
 import { until } from "./limits.ts";
 import type { Trial as TrialPage } from "./page.ts";
-import { bundle, password } from "./place.ts";
+import { administrator, bundle, password } from "./place.ts";
 import { chances } from "./proxy.ts";
 import { Device, logIn, options, report, Stage, Trial } from "./stage.ts";
 
@@ -37,6 +38,7 @@ const names = [
   "without the box",
   "without the box in a private window",
   "two accounts on one device",
+  "a disabled account",
 ] as const;
 type Name = (typeof names)[number];
 const stage = await Stage.open(given, {
@@ -279,6 +281,24 @@ async function accountPage(user: string) {
     end: () => asked(token, "endSession", { params: { id }, query: {} }),
     order: () => asked(token, "endSession", { params: { id }, query: { copy: "delete" } }),
   };
+}
+
+async function setDisabled(user: string, disabled: boolean): Promise<void> {
+  const body = { ...administrator, remember: false };
+  const { accessToken } = await asked<Tokens>(null, "login", { body });
+  const id = await server.sql(`select id from users where username = '${user}'`);
+  const { status } = await fetch(`${server.origin}/v1/admin/users/${id}`, {
+    method: "PATCH",
+    headers: {
+      "Xotero-Client": "1",
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ disabled }),
+  });
+  if (status !== 204) {
+    throw new Error(`the administrator got ${status}`);
+  }
 }
 
 async function newUser(name: string): Promise<LibraryId> {
@@ -728,6 +748,50 @@ async function twoAccounts(at: Scenario): Promise<void> {
   at.holds(by === first, "an edit goes out with a session of its account", by);
 }
 
+async function disabledAccount(at: Scenario): Promise<void> {
+  const user = "disabled";
+  const library = await newUser(user);
+  await at.launch();
+  const guest = await at.page();
+  await at.signIn(guest, user, false);
+  const one = await at.page();
+  await at.signIn(one, user);
+  const { word } = await at.unsent(one, library);
+  await setDisabled(user, true);
+  await at.untilState(one, "deleted");
+  await at.isGone(one, accountOf(library));
+  await at.untilState(guest, "ended", { stored: false });
+  await at.closeBrowser();
+  const left = at.onDisk([word]);
+  at.holds(left.length === 0, "no file of the browser holds the edit or the file", left);
+
+  await setDisabled(user, false);
+  at.way.cut = null;
+  await at.launch();
+  const away = await at.page();
+  await at.signIn(away, user);
+  const lost = await at.unsent(away, library);
+  await (await accountPage(user)).end();
+  await at.untilState(away, "ended", { waiting: 1, files: 1 });
+  await at.closeBrowser();
+  await stage.programOf(user);
+  await setDisabled(user, true);
+  await setDisabled(user, false);
+  at.way.cut = null;
+  await at.launch();
+  const { tab, begun } = await at.start();
+  if (begun.opened === "live") {
+    await at.untilState(tab, "deleted");
+  } else {
+    at.holds(begun.opened === "deleted by order", "the start says why the copy is gone", begun);
+  }
+  await at.isGone(tab, accountOf(library));
+  await at.signIn(tab, user);
+  await at.loaded(tab, library);
+  await at.untilState(tab, "live", { waiting: 0, files: 0 });
+  at.holds((await cellsOf(`value = '"${lost.word}"'`)) === 0, "a lost edit does not come back");
+}
+
 const scenarios: Partial<Record<Name, (at: Scenario) => Promise<void>>> = {
   ...(browser === "firefox" ? { "a quiet copy that is killed": quietAndKilled } : {}),
   "a login through the page of the server": login,
@@ -741,6 +805,7 @@ const scenarios: Partial<Record<Name, (at: Scenario) => Promise<void>>> = {
   "without the box": withoutTheBox,
   ...(browser === "firefox" ? { "without the box in a private window": privateWindow } : {}),
   "two accounts on one device": twoAccounts,
+  "a disabled account": disabledAccount,
 };
 await stage.run(scenarios, (name) => new Scenario(name));
 report(given, [stage], [JSON.stringify(counts, null, 1)]);

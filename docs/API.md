@@ -1456,8 +1456,7 @@ only over HTTPS. The user can do the following on the page:
   sent are lost. The user has to tick a box before the button works.
 - Withdraw the order until the device has received it. After a withdrawal,
   or after ending a session whose device can hold a copy, the user can give
-  the order until they leave the page or the account logs in again on any
-  device. The next login [deletes the session](#sessions-and-password).
+  the order until they leave the page.
 - Create and revoke API keys, and see the last use of each. A new key is
   shown once.
 - See when the password was last changed, and change it.
@@ -1508,7 +1507,8 @@ with the same `WWW-Authenticate` header as an ended session.
 was logged out, was revoked without the order or ended with a password
 change gets `401` without a code, so a client can tell the two cases apart.
 [ADR 1005](adr/1005-accounts-and-devices.md) says what a device does with
-the order.
+the order. [Disabling the account](#instance-administration) gives the order
+to all its devices.
 
 xotero records the time of the first of these answers, and the order counts
 as delivered from that time, whether or not the answer reached the device.
@@ -1516,10 +1516,13 @@ Until then the account can withdraw the order. The device of a withdrawn
 order gets the `401` without a code, and the session leaves the list. A
 delivered order cannot be withdrawn.
 
-xotero deletes an ended session without an order at the next login of the
-account. Such a session can no longer take an order. A session that ended
-with a password change is one of them, so give the order before you change
-the password.
+At the next login of the account xotero deletes each ended session that was
+opened without "Remember this device" and has no order. It keeps an ended
+session with "Remember this device" until the account is deleted, because the
+device can still hold a copy. Of the refresh tokens of that session it keeps
+the last two, because the device holds one of them. The list names an ended
+session only if it has an order, so give the order before you change the
+password.
 
 ### API keys
 
@@ -1703,8 +1706,18 @@ unknown field or a malformed ID returns `400`.
 
 - No administration route creates an account. Create one with an
   [invitation](#invitations).
-- Disabling a user revokes the user's sessions and API keys. Enabling the
-  user again restores neither. Unlinking an identity revokes nothing.
+- Disabling a user deletes the copies of the user's libraries on all devices.
+  Changes and files that a device has not sent are lost, and no answer tells
+  you whether there are any. To keep them, let the user open xotero online on
+  each device, until it says that nothing waits for the server, before you
+  send the request.
+- Disabling a user revokes the user's sessions and API keys. Each session with
+  "Remember this device" gets the
+  [order to delete the copy](#sessions-and-password), also one that had ended
+  before. A device that is offline deletes its copy at its next contact.
+- Enabling the user again restores neither sessions nor keys, and the orders
+  stay. The user can sign in and withdraw the order for a device that has not
+  received it. Unlinking an identity revokes nothing.
 - `409` protects reachability. xotero keeps one enabled instance
   administrator who has a password, and refuses to disable that
   administrator or to take the role away. An external identity is not a

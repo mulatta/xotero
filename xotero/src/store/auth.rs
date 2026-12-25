@@ -278,8 +278,17 @@ async fn open_session(
     pair: &Pair,
 ) -> sqlx::Result<(SessionId, Lifetimes)> {
     sqlx::query(
-        "delete from sessions where user_id = $1 and not delete_copy \
+        "delete from sessions where user_id = $1 and not remember and not delete_copy \
          and (revoked_at is not null or expires_at <= clock_timestamp())",
+    )
+    .bind(user)
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query(
+        "delete from refresh_tokens t using sessions s \
+         where s.id = t.session_id and s.user_id = $1 \
+           and (s.revoked_at is not null or s.expires_at <= clock_timestamp()) \
+           and t.spent_at < (select max(spent_at) from refresh_tokens where session_id = s.id)",
     )
     .bind(user)
     .execute(&mut **tx)
