@@ -1405,7 +1405,7 @@ nowhere in that case.
 
 A second exchange of a code within its 60 seconds also returns
 `invalid_grant`, and it revokes the session that the first exchange opened.
-A new password discards the account's codes.
+A new password discards the account's codes, and so does disabling the account.
 
 The login page, the invitation page and the account page carry
 `Content-Security-Policy` with `default-src 'none'`, scripts and styles from
@@ -1715,9 +1715,9 @@ unknown field or a malformed ID returns `400`.
   "Remember this device" gets the
   [order to delete the copy](#sessions-and-password), also one that had ended
   before. A device that is offline deletes its copy at its next contact.
-- Enabling the user again restores neither sessions nor keys, and the orders
-  stay. The user can sign in and withdraw the order for a device that has not
-  received it. Unlinking an identity revokes nothing.
+- Enabling the user again restores neither sessions, keys nor authorization
+  codes, and the orders stay. The user can sign in and withdraw the order for
+  a device that has not received it. Unlinking an identity revokes nothing.
 - `409` protects reachability. xotero keeps one enabled instance
   administrator who has a password, and refuses to disable that
   administrator or to take the role away. An external identity is not a

@@ -112,8 +112,8 @@ xotero stores the SHA-256 digest of every token and key, and never the
 value. It checks the digest, the session or key state and the user state in
 PostgreSQL on each request. These rules follow from that.
 
-- Disabling a user revokes the user's sessions and API keys, so enabling
-  the user again revives neither. A login, the exchange of an authorization
+- Disabling a user revokes the user's sessions and API keys and discards the
+  unused authorization codes, so enabling the user again revives none of them. A login, the exchange of an authorization
   code and the creation of an API key lock the user row until they commit, and
   check under that lock that the account is enabled. Disabling locks the same
   row, so a session or an API key that is made at that moment is either refused
@@ -776,8 +776,9 @@ and of the queue.
 | Exchange of an authorization code | The user row (`FOR KEY SHARE`), the code row |
 
 `FOR KEY SHARE` makes the exchange and the disabling of the account wait for
-each other. It conflicts with no login and no new password. A new password
-deletes the codes of the account, so it waits for the exchange at the code row.
+each other. It conflicts with no login and no new password. A new password and
+a disabling delete the codes of the account. A new password waits for the
+exchange at the code row, and a disabling already at the user row.
 
 The key lock is a PostgreSQL advisory lock on a hash of the key. Every
 transaction that adds or removes a reference to a key, or changes its queue
