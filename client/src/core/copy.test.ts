@@ -561,6 +561,20 @@ describe("the text of a large note", () => {
     expect(missing(at)).toEqual({ note: recordId(1), version: next });
   });
 
+  test("tells the libraries when it was the last one", () => {
+    const at = opened();
+    const server = feed();
+    const versions = [1, 2].map((n) =>
+      server.write(n, { purged: false, text: `large ${n}` }, { kind: "note" }),
+    ) as [CommandId, CommandId];
+    follow(at, server);
+    const tells = versions.map(
+      (version, n) =>
+        at.db.change((tx) => takeText(tx, at.home, recordId(n + 1), answer(version))).notice.state,
+    );
+    expect(tells).toEqual([false, true]);
+  });
+
   test("is not stored after the purge of the note", () => {
     const at = opened();
     const server = feed();

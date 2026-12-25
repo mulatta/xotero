@@ -67,6 +67,7 @@ async function room(): Promise<Bytes> {
   const written =
     <A extends unknown[], R>(write: (...given: A) => Promise<R>) =>
     async (...given: A) => {
+      await disk.writing;
       if (disk.full || disk.fits <= 0) {
         throw new Error("disk full");
       }
@@ -91,6 +92,7 @@ export const disk = {
   erased: [] as AccountDir[],
   erasing: Promise.resolve(),
   marking: Promise.resolve(),
+  writing: Promise.resolve(),
   full: false,
   fits: Number.POSITIVE_INFINITY,
   dropped: [] as string[],
@@ -437,6 +439,7 @@ export function reset(): void {
     erased: [],
     erasing: Promise.resolve(),
     marking: Promise.resolve(),
+    writing: Promise.resolve(),
   });
   Object.assign(server, { asked: [], answers: {} });
   Object.assign(air, { drops: () => false, heard: [], channels: [] });

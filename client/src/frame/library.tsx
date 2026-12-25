@@ -10,7 +10,7 @@ import { Content } from "./content.tsx";
 import { Decide } from "./decide.tsx";
 import { GroupDialog, NewGroup } from "./group.tsx";
 import { aboutOf, type Gone, goneOf, nameOf } from "./groups.ts";
-import { type Action, noticesOf, type Situation, summaryOf } from "./notices.ts";
+import { type Action, isWhole, noticesOf, type Situation, summaryOf } from "./notices.ts";
 import type { Frame, Place } from "./place.ts";
 import { SignOut } from "./sign-out.tsx";
 import { texts } from "./texts.ts";
@@ -50,12 +50,17 @@ export function Library({
   updates: Updates;
 }) {
   const state = useLive(liveState);
-  const all = useLive(liveLibraries) ?? none;
+  const listed = useLive(liveLibraries);
+  const all = listed ?? none;
   const rows = all
     .filter(({ state }) => state === "open" || state === "halted")
     .sort((a, b) => Number(b.kind === "personal") - Number(a.kind === "personal"));
   const update = useLive(updates.stage) ?? "none";
   const hadTimeToPersist = useTime(TIME_TO_PERSIST);
+  const hasFiles = useLive(updates.hasFiles);
+  const isReady = hasFiles && listed && isWhole(listed);
+  const [wasReady, setWasReady] = useState(false);
+  useEffect(() => setWasReady((before) => before || isReady === true), [isReady]);
   const [picked, setPicked] = useState<LibraryId | "decide" | null>(null);
   const [from, setFrom] = useState<RecordId | null | undefined>(undefined);
   const decide = (file?: RecordId | null) => {
@@ -152,6 +157,9 @@ export function Library({
           <p className={`sync sync-${summary.tone}`} role="status" aria-label={sync.label}>
             {summary.text}
           </p>
+          {state.stored && isReady === false && !wasReady && (
+            <p className="not-offline">{sync.notOffline}</p>
+          )}
           <div className="sidebar-actions">
             {state.stored && (
               <Button variant="ghost" onClick={frame.leaveAccount}>
@@ -251,7 +259,12 @@ export function Library({
         )}
       </main>
       {isLeaving && (
-        <SignOut client={client} isStored={state.stored} onClose={() => setIsLeaving(false)} />
+        <SignOut
+          client={client}
+          hasCopy={frame.hasCopy}
+          isStored={state.stored}
+          onClose={() => setIsLeaving(false)}
+        />
       )}
       {group === "new" && (
         <NewGroup

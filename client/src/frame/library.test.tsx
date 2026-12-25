@@ -175,18 +175,24 @@ const row = (more: Partial<LibraryRow>) =>
     team: null,
     rights: rightsOf({ ...listed, state: more.state ?? "open" }, null, null),
     shown: true,
+    whole: true,
     loading: null,
     ...more,
   }) as LibraryRow;
 
-function shown(state: Partial<StateAnswer>, rows: readonly LibraryRow[], update = "none"): string {
+function shown(
+  state: Partial<StateAnswer>,
+  rows: readonly LibraryRow[],
+  update = "none",
+  hasFiles: boolean | undefined = true,
+): string {
   const place = {
     at: "open",
     client: { ended: () => null, watch: () => live() } as unknown as Client,
     state: live(stateWith(state)),
     libraries: live(rows),
   } as const;
-  const updates = { stage: live(update) } as unknown as Updates;
+  const updates = { stage: live(update), hasFiles: live(hasFiles) } as unknown as Updates;
   return renderToStaticMarkup(
     <Library place={place} frame={{} as unknown as Frame} updates={updates} />,
   );
@@ -258,6 +264,30 @@ describe("the libraries at the side", () => {
 
   test("offer no other account to a tab without a copy", () => {
     expect(buttons(shown({ stored: false }, [row({})]))).not.toContain("Switch account");
+  });
+});
+
+describe("a device that cannot start offline yet", () => {
+  const says = (...given: Parameters<typeof shown>) =>
+    shown(...given).includes("This device cannot start offline yet.");
+  const group = { library: "8d4b6f0a-2c1e-4a39-b7f5-1e3c5a7d9c11" as LibraryId, kind: "group" };
+  const loading = row({ ...(group as Partial<LibraryRow>), whole: false });
+
+  test("says so until it has the files of the client and every library", () => {
+    expect(says({}, [row({})], "none", false)).toBe(true);
+    expect(says({}, [])).toBe(true);
+    expect(says({}, [row({}), loading])).toBe(true);
+    expect(says({}, [row({}), row({ ...loading, whole: true })])).toBe(false);
+  });
+
+  test("does not wait for a library that has stopped or is gone", () => {
+    const rows = (["halted", "hidden", "lost"] as const).map((state) => row({ ...loading, state }));
+    expect(says({}, [row({}), ...rows])).toBe(false);
+  });
+
+  test("says nothing before it knows, and nothing without a copy", () => {
+    expect(says({}, [row({})], "none", undefined)).toBe(false);
+    expect(says({ stored: false }, [], "none", false)).toBe(false);
   });
 });
 

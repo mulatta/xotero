@@ -27,6 +27,11 @@ export const online = {
     return current;
   },
   session: (n: number) => known(online.sessions[n - 1]),
+  disable: (account: UserId): void => {
+    for (const session of online.sessions.filter((one) => one.account === account)) {
+      session.state = session.current.remember ? "ordered" : "ended";
+    }
+  },
 };
 
 const order = () => refusal(401, "delete_copy");

@@ -1169,6 +1169,7 @@ test("the libraries have their rights and the progress of a load", () => {
       rights: { ...own, role: null },
       skew: 0,
       shown: true,
+      whole: true,
       loading: null,
     },
     {
@@ -1180,6 +1181,7 @@ test("the libraries have their rights and the progress of a load", () => {
       rights: { ...own, files: false, role: null },
       skew: 7,
       shown: false,
+      whole: false,
       loading: { cursor: 40, goal: 90 },
     },
   ]);
@@ -1192,9 +1194,21 @@ test("the libraries have their rights and the progress of a load", () => {
     tx.run("update library set state = 'lost' where kind = 'group'");
   });
   expect(rows()).toMatchObject([
-    { shown: true, loading: { cursor: 0, goal: null } },
+    { shown: true, whole: true, loading: { cursor: 0, goal: null } },
     { state: "lost", shown: false, loading: null, rights: { read: false, records: false } },
   ]);
+});
+
+test("a library is whole once the text of every note is on the device", () => {
+  const isWhole = () => ask({ ask: "libraries" })[0]?.whole;
+  write((tx) => {
+    cells(tx, entry(tx, 1, { kind: "note" }), { text: "A text" });
+  });
+  expect(isWhole()).toBe(true);
+  write((tx) => {
+    tx.run("update cell set value = null where name = 'text'");
+  });
+  expect(isWhole()).toBe(false);
 });
 
 describe("a group", () => {
@@ -1676,7 +1690,11 @@ describe("the plan of each statement", () => {
     ["the tags", { ask: "tags", library: homeId, scope: "all" }, [byTitle]],
     ["what is kept", { ask: "kept" }, ["SCAN l", sorted, "SCAN u"]],
     ["the state", { ask: "state" }, ["SCAN l", openUploads, "SCAN l", sorted, "SCAN library"]],
-    ["the libraries", { ask: "libraries" }, ["SCAN l"]],
+    [
+      "the libraries",
+      { ask: "libraries" },
+      ["SCAN l", "SEARCH t USING COVERING INDEX cell_missing (copy=?)"],
+    ],
   ])("%s reads no more than it needs", (_, question, expected) => {
     expect(wide(question)).toEqual(expected);
   });

@@ -173,6 +173,7 @@ export interface LibraryRow {
   readonly rights: Rights;
   readonly skew: Skew;
   readonly shown: boolean;
+  readonly whole: boolean;
   readonly loading: { readonly cursor: number; readonly goal: number | null } | null;
 }
 
@@ -977,13 +978,16 @@ function libraries(look: Look): LibraryRow[] {
         files: number;
         writeFiles: number;
         shown: CopyId | null;
+        lacking: number;
         newest: CopyId | null;
         cursor: number;
         goal: number | null;
       }
     >(
       `select l.uid, l.kind, l.team, l.state, l.skew, l.shown, l.can_write as write,
-         l.can_read_files as files, l.can_write_files as writeFiles, c.id as newest, c.cursor, c.goal
+         l.can_read_files as files, l.can_write_files as writeFiles, c.id as newest, c.cursor, c.goal,
+         exists(select 1 from cell t indexed by cell_missing
+           where t.copy = l.shown and t.value is null and t.name = 'text') as lacking
        from library l left join copy c on c.id = (select max(id) from copy where library = l.id)
        order by l.id`,
     )
@@ -1006,6 +1010,7 @@ function libraries(look: Look): LibraryRow[] {
         rights: rightsOf(listed, user, team),
         skew: row.skew,
         shown: row.shown !== null,
+        whole: row.shown !== null && row.lacking === 0,
         loading:
           row.newest === row.shown || row.state === "lost"
             ? null

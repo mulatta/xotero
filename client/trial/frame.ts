@@ -44,6 +44,9 @@ const names = [
   "a first install that finds another build",
   "an update of the worker alone",
   "an update on a full disk",
+  "a stored copy that stays",
+  "a file that is being stored",
+  "a device that is not ready",
 ] as const;
 type Name = (typeof names)[number];
 const heading = (tab: Tab, name: string | RegExp) =>
@@ -90,18 +93,27 @@ const folders = {
   schema: inWork("schema"),
   worker: inWork("worker"),
   broken: inWork("broken"),
+  slow: inWork("slow"),
 };
 const speaking = (n: number) =>
   both(
     withScreen,
     replaced(/api\/generated\.ts$/, "export const protocol = 1;", `export const protocol = ${n};`),
   );
+const storesWhenTold = `put: async (file) => {
+  await new Promise((done) => {
+    new BroadcastChannel("trial: disk").onmessage = done;
+  });`;
 const builds: Record<keyof typeof folders, () => Plugin[]> = {
   first: withScreen,
   second: speaking(2),
   third: speaking(3),
   schema: both(withScreen, update(nextEdits)),
   worker: both(withScreen, replaced(/src\/sw\/sw\.ts$/, /PATIENCE = \w+/, "PATIENCE = 9e3")),
+  slow: both(
+    withScreen,
+    replaced(/src\/host\/disk\.ts$/, "put: async (file) => {", storesWhenTold),
+  ),
   broken: both(
     withScreen,
     replaced(/src\/main\.tsx$/, "const root =", 'throw new Error("a broken build");\nconst root ='),
@@ -249,6 +261,7 @@ async function startsOffline(at: Scenario): Promise<void> {
   const again = await at.tab();
   await at.isOpen(again);
   at.holds(at.site.asked.length === asked, "a start offline asks nobody");
+  await at.becomesEqual(() => notReady(again).count(), 0, "a device that is ready says nothing");
   await say(again, false);
   await at.notice(again, "You are offline");
   await at.picture(again, "offline");
@@ -291,6 +304,8 @@ async function startsOffline(at: Scenario): Promise<void> {
   }
   next.stop();
 }
+
+const notReady = (tab: Tab) => tab.getByText("This device cannot start offline yet.");
 
 const marks = (mark: string) => `(window.ran ??= []).push('${mark}')`;
 
@@ -679,9 +694,90 @@ async function withoutTheBox(at: Scenario): Promise<void> {
   await tab.getByRole("dialog", { name: "Sign out?" }).waitFor();
   await tab.getByRole("dialog").waitFor();
   await tab.getByText("Everything is on the server.").waitFor();
+  at.holds((await tab.getByText(copyStays).count()) === 0, "a device without a copy names none");
   await tab.keyboard.press("Tab");
   await tab.keyboard.press("Enter");
   await tab.getByText("You are signed out.").waitFor();
+}
+
+const copyStays = /stored copy of this account/;
+
+async function copyThatStays(at: Scenario): Promise<void> {
+  await at.launch();
+  const one = await at.tab();
+  await at.signIn(one);
+  await at.loaded(one);
+  const guest = await at.tab();
+  await at.loaded(guest);
+  await press(guest, "Switch account");
+  await at.signIn(guest, false);
+  await at.loaded(guest);
+  await press(guest, "Sign out");
+  const question = guest.getByRole("dialog", { name: "Sign out?" });
+  await question.getByText(copyStays).waitFor();
+  await at.picture(guest, "sign-out-beside-a-copy");
+  await question.getByRole("button", { name: "Sign out" }).click();
+  await guest.getByText(copyStays).waitFor();
+  await at.notice(guest, "Choose an account");
+  await at.picture(guest, "signed-out-beside-a-copy");
+  await press(guest, /^Account /);
+  await at.loaded(guest);
+  const { stored, session } = await at.use(one, "state");
+  at.holds(stored && session === "live", "the stored copy keeps its session", { stored, session });
+}
+
+async function fileBeingStored(at: Scenario): Promise<void> {
+  at.site.folder = folders.slow;
+  await at.launch();
+  const one = await at.tab();
+  await at.signIn(one);
+  await at.loaded(one);
+  const two = await at.tab();
+  await at.loaded(two);
+  at.way.cut = /\/uploads$/;
+  const attaching = at.use(one, "attach", "river");
+  attaching.catch(() => {});
+  await until("the attachment at the server", async () => (await count("value = '\"river\"'")) > 0);
+  await synced(one);
+  const asks = { name: "Sign out and lose 1 file?" };
+  for (const tab of [two, one]) {
+    await press(tab, "Sign out");
+    await tab.getByRole("dialog", asks).waitFor();
+  }
+  await at.picture(one, "sign-out-while-a-file-is-stored");
+  await press(two, "Cancel");
+  await one.evaluate(() => new BroadcastChannel("trial: disk").postMessage("store"));
+  const { answer } = await attaching;
+  at.holds(answer.saved, "the file is stored while the question is open", answer);
+  await press(one, "Delete and sign out");
+  await one.getByText(/The copy on this device is deleted/).waitFor();
+  await two.getByText(/The copy on this device is deleted/).waitFor();
+}
+
+async function notReadyYet(at: Scenario): Promise<void> {
+  at.site.folder = packaged;
+  const page = at.way.hold(/^GET .*\/changes$/);
+  await at.launch();
+  const tab = await at.tab();
+  await at.signIn(tab);
+  await page.caught;
+  await at.kept(tab);
+  await notReady(tab).waitFor();
+  await at.picture(tab, "not-ready-offline");
+  page.release();
+  await notReady(tab).waitFor({ state: "hidden" });
+  await synced(tab);
+
+  const more = at.way.hold(/^GET .*\/changes$/);
+  const groups = await stage.groupsOf(at.user);
+  const rules = { libraryEditing: "members", fileEditing: "members" };
+  await groups("POST", "", { groupID: crypto.randomUUID(), name: "Rivers", ...rules });
+  await say(tab, false);
+  await say(tab, true);
+  await more.caught;
+  await tab.getByRole("button", { name: /^Rivers Loading/ }).waitFor();
+  at.holds((await notReady(tab).count()) === 0, "a new library does not bring the line back");
+  more.release();
 }
 
 async function accountPage(user: string) {
@@ -1089,10 +1185,12 @@ async function firstInstallFails(at: Scenario, missing = /\.bcmap$/): Promise<Ta
 
 async function cutInstall(at: Scenario): Promise<void> {
   const tab = await firstInstallFails(at);
+  await notReady(tab).waitFor();
   at.site.missing = null;
   await say(tab, false);
   await say(tab, true);
   await at.kept(tab);
+  await notReady(tab).waitFor({ state: "hidden" });
   at.killBrowser();
   at.offline();
   await at.launch();
@@ -1211,6 +1309,9 @@ const scenarios: Partial<Record<Name, (at: Scenario) => Promise<void>>> = {
   "a first install that the server refuses for a while": refusedInstall,
   "a first install that finds another build": lateInstall,
   "an update of the worker alone": workerAlone,
+  "a stored copy that stays": copyThatStays,
+  "a file that is being stored": fileBeingStored,
+  "a device that is not ready": notReadyYet,
 };
 await stage.run(scenarios, (name) => new Scenario(name));
 report(given, [stage], [JSON.stringify(numbers, null, 1)]);

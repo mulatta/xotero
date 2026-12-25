@@ -50,9 +50,17 @@ pub async fn set_password(server: &Server<'_>, username: &str, password: &str) {
 }
 
 pub async fn log_in(api: &Api, username: &str) -> Pair {
+    open_session(api, username, false).await
+}
+
+pub async fn remembered_login(api: &Api, username: &str) -> Pair {
+    open_session(api, username, true).await
+}
+
+async fn open_session(api: &Api, username: &str, remember: bool) -> Pair {
     let response = api
         .post(LOGIN)
-        .json(&json!({"username": username, "password": PASSWORD}))
+        .json(&json!({"username": username, "password": PASSWORD, "remember": remember}))
         .send()
         .await;
     Pair::parse(&response)

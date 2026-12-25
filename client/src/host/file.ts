@@ -42,6 +42,7 @@ export function openFiles(
   const { noteFull, writing, withRoom, noteStrays } = room;
   const { signed } = sessions;
 
+  const storing = new Set<string>();
   const attached = async (id: string, ask: Asks["attach"]): Promise<Attached | undefined> => {
     const { library, attachment, base, file } = ask;
     if (db.look((look) => isChosen(look, id))) {
@@ -53,6 +54,7 @@ export function openFiles(
     if (file.size > limits.fileBytes) {
       return { saved: false, why: "too large" };
     }
+    storing.add(id);
     try {
       return await writing(async () => {
         const stored = await withRoom(file.size, () => bytes.put(file));
@@ -86,6 +88,8 @@ export function openFiles(
         return { saved: false, why: "disk full" };
       }
       throw failure;
+    } finally {
+      storing.delete(id);
     }
   };
   const fileOf = (which: Which): StoredFile | null => {
@@ -238,5 +242,5 @@ export function openFiles(
     }
   };
 
-  return { attached, opened, unpinned, linked };
+  return { storing, attached, opened, unpinned, linked };
 }

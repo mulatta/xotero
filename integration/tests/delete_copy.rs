@@ -1,10 +1,10 @@
-use reqwest::StatusCode;
+use reqwest::{Method, StatusCode};
 use serde_json::{json, Value};
 
 use crate::support::api::{Api, Response};
 use crate::support::server::{Server, ServerConfig, OWNER_USERNAME};
 use crate::support::services::Services;
-use crate::support::sessions::{log_in, password_session, Pair, REFRESH};
+use crate::support::sessions::{log_in, password_session, remembered_login, renew, Pair, REFRESH};
 
 const SESSIONS: &str = "/v1/me/sessions";
 const LIBRARIES: &str = "/v1/libraries";
@@ -59,6 +59,27 @@ fn delivered_at(server: &Server<'_>, id: &str) -> String {
     server.sql(&format!(
         "select coalesce(delete_copy_delivered_at::text, 'never') from sessions where id = '{id}'"
     ))
+}
+
+fn add_carol(server: &Server<'_>) -> String {
+    server.sql(
+        "with l as (insert into library(kind) values ('personal') returning id), \
+              u as (insert into users(username, display_name) \
+                    values ('carol', 'carol') returning id), \
+              p as (insert into personal_libraries(user_id, library_id) \
+                    select u.id, l.id from u, l returning user_id) \
+         select user_id from p",
+    )
+}
+
+async fn disable(api: &Api, administrator: &Pair, user: &str, disabled: bool) {
+    let changed = api
+        .request(Method::PATCH, &format!("/v1/admin/users/{user}"))
+        .bearer(&administrator.access)
+        .json(&json!({"disabled": disabled}))
+        .send()
+        .await;
+    assert_eq!(changed.status, StatusCode::NO_CONTENT, "{changed:?}");
 }
 
 async fn own_id(api: &Api, pair: &Pair) -> String {
@@ -310,12 +331,7 @@ async fn a_session_without_an_order_of_the_account_has_nothing_to_withdraw() {
     let ended = log_in(&api, OWNER_USERNAME).await;
     let ended_id = own_id(&api, &ended).await;
     end(&api, &page, &ended_id, &[]).await;
-    server.sql(
-        "with l as (insert into library(kind) values ('personal') returning id), \
-              u as (insert into users(username, display_name) \
-                    values ('carol', 'carol') returning id) \
-         insert into personal_libraries(user_id, library_id) select u.id, l.id from u, l",
-    );
+    add_carol(&server);
     let carol = password_session(&server, "carol").await;
     let carols = log_in(&api, "carol").await;
     let carols_id = order(&api, &carol, &carols).await;
@@ -383,5 +399,112 @@ async fn an_ended_session_still_takes_the_order_and_a_withdrawn_order_is_given_a
             Some("delivered"),
             "{id}"
         );
+    }
+}
+
+#[tokio::test]
+async fn disabling_an_account_orders_its_copies_deleted_on_every_device() {
+    let server = Server::start(Services::shared().await, ServerConfig::new())
+        .await
+        .expect("server starts");
+    let api = server.api();
+    let administrator = password_session(&server, OWNER_USERNAME).await;
+    let carol = add_carol(&server);
+    let page = password_session(&server, "carol").await;
+    let ended_long_ago = remembered_login(&api, "carol").await;
+    end(&api, &page, &own_id(&api, &ended_long_ago).await, &[]).await;
+    let expired = remembered_login(&api, "carol").await;
+    let expired_id = own_id(&api, &expired).await;
+    server.sql(&format!(
+        "update sessions set expires_at = now() - interval '1 second' where id = '{expired_id}'"
+    ));
+    let without_the_box = log_in(&api, "carol").await;
+    let live = remembered_login(&api, "carol").await;
+    let ended = remembered_login(&api, "carol").await;
+    end(&api, &page, &own_id(&api, &ended).await, &[]).await;
+
+    disable(&api, &administrator, &carol, true).await;
+
+    for device in [&live, &ended, &expired, &ended_long_ago] {
+        assert_told_apart(&api, device, &without_the_box).await;
+    }
+    let other = api
+        .get(LIBRARIES)
+        .bearer(&administrator.access)
+        .send()
+        .await;
+    assert_eq!(other.status, StatusCode::OK, "{other:?}");
+}
+
+#[tokio::test]
+async fn an_account_that_is_enabled_again_finds_its_orders_and_can_withdraw_a_pending_one() {
+    let server = Server::start(Services::shared().await, ServerConfig::new())
+        .await
+        .expect("server starts");
+    let api = server.api();
+    let administrator = password_session(&server, OWNER_USERNAME).await;
+    let carol = add_carol(&server);
+    password_session(&server, "carol").await;
+    let [heard, waits, withdrawn] = [
+        remembered_login(&api, "carol").await,
+        remembered_login(&api, "carol").await,
+        remembered_login(&api, "carol").await,
+    ];
+    let mut ids = Vec::new();
+    for device in [&heard, &waits, &withdrawn] {
+        ids.push(own_id(&api, device).await);
+    }
+    disable(&api, &administrator, &carol, true).await;
+    told(&api, &heard).await;
+    disable(&api, &administrator, &carol, false).await;
+
+    let page = log_in(&api, "carol").await;
+    for (id, state) in ids.iter().zip(["delivered", "pending", "pending"]) {
+        assert_eq!(
+            listed_order(&api, &page, id).await.as_deref(),
+            Some(state),
+            "{id}"
+        );
+    }
+    let answer = withdraw(&api, &page, &ids[2]).await;
+    assert_eq!(answer.status, StatusCode::NO_CONTENT, "{answer:?}");
+    assert_told_apart(&api, &waits, &withdrawn).await;
+
+    let first = delivered_at(&server, &ids[0]);
+    disable(&api, &administrator, &carol, true).await;
+    told(&api, &withdrawn).await;
+    assert_eq!(delivered_at(&server, &ids[0]), first);
+}
+
+#[tokio::test]
+async fn a_login_forgets_ended_sessions_but_not_the_token_of_a_device_with_a_copy() {
+    let server = Server::start(Services::shared().await, ServerConfig::new())
+        .await
+        .expect("server starts");
+    let api = server.api();
+    let page = password_session(&server, OWNER_USERNAME).await;
+    let without_the_box = log_in(&api, OWNER_USERNAME).await;
+    let first = remembered_login(&api, OWNER_USERNAME).await;
+    let id = own_id(&api, &first).await;
+    let spent = renew(&api, &first).await;
+    let last = renew(&api, &spent).await;
+    end(&api, &page, &own_id(&api, &without_the_box).await, &[]).await;
+    end(&api, &page, &id, &[]).await;
+
+    log_in(&api, OWNER_USERNAME).await;
+    assert_eq!(
+        server.sql("select count(*) from sessions where revoked_at is not null and not remember"),
+        "0"
+    );
+    let kept = |token: &str| {
+        server.sql(&format!(
+            "select count(*) from refresh_tokens where token_hash = sha256('{token}'::bytea)"
+        ))
+    };
+    assert_eq!(kept(&first.refresh), "0", "a token that no device holds");
+    end(&api, &page, &id, &[("copy", "delete")]).await;
+    for held in [&spent, &last] {
+        let answer = refresh(&api, held).await;
+        assert_eq!(code(&answer).as_deref(), Some("delete_copy"), "{answer:?}");
     }
 }

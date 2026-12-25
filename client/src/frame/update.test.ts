@@ -163,6 +163,48 @@ describe("the look for an update", () => {
   });
 });
 
+describe("the files of the client", () => {
+  test("are on the device once the first worker is installed, and stay during an update", async () => {
+    const seen: (boolean | undefined)[] = [];
+    const { hasFiles } = shown;
+    hasFiles.subscribe(() => {
+      if (seen.at(-1) !== hasFiles.get()) {
+        seen.push(hasFiles.get());
+      }
+    });
+    expect(updates("this build", () => true).hasFiles.get()).toBeUndefined();
+    await settled();
+    expect(hasFiles.get()).toBe(false);
+    await shown.store();
+    failed();
+    expect(hasFiles.get()).toBe(false);
+    await shown.look();
+    installed();
+    expect(hasFiles.get()).toBe(true);
+    says({ is: "active", build: "this build", isFirst: true });
+    await offered();
+    expect(seen).toEqual([false, true]);
+  });
+
+  test("are known at the next start", async () => {
+    await stored();
+    const next = updates("this build", () => true);
+    const end = next.start();
+    await settled();
+    expect(next.hasFiles.get()).toBe(true);
+    end();
+  });
+
+  test("are never on a device whose browser has no worker", async () => {
+    vi.stubGlobal("navigator", {});
+    const next = updates("this build", () => true);
+    const end = next.start();
+    await settled();
+    expect(next.hasFiles.get()).toBe(false);
+    end();
+  });
+});
+
 describe("an update that fails", () => {
   const warned = () => vi.spyOn(console, "warn").mockImplementation(() => {});
 

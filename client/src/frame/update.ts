@@ -11,6 +11,7 @@ export const isFree = () => window.dispatchEvent(new Event("beforeunload", { can
 
 export interface Updates {
   readonly stage: Live<Stage>;
+  readonly hasFiles: Live<boolean>;
   start(): () => void;
   store(): Promise<void>;
   look(): Promise<void>;
@@ -24,13 +25,28 @@ export function updates(build: string, mayReload: () => boolean): Updates {
   let pause = SOON;
   let retry: ReturnType<typeof setTimeout> | undefined;
   let stage: Stage = "none";
+  let hasFiles: boolean | undefined;
   const changed = new Set<() => void>();
+  const tell = () => {
+    for (const each of changed) {
+      each();
+    }
+  };
+  const subscribe = (each: () => void) => {
+    changed.add(each);
+    return () => changed.delete(each);
+  };
   const go = (next: Stage) => {
     if (next !== stage) {
       stage = next;
-      for (const each of changed) {
-        each();
-      }
+      tell();
+    }
+  };
+  const lookForFiles = () => {
+    const now = registration?.active != null;
+    if (now !== hasFiles) {
+      hasFiles = now;
+      tell();
     }
   };
   const foundNothing = () => {
@@ -74,6 +90,7 @@ export function updates(build: string, mayReload: () => boolean): Updates {
       const { installing } = found;
       let isInstalled = false;
       installing?.addEventListener("statechange", () => {
+        lookForFiles();
         if (installing.state === "installed") {
           isInstalled = true;
           offer();
@@ -142,17 +159,15 @@ export function updates(build: string, mayReload: () => boolean): Updates {
   };
 
   return {
-    stage: {
-      get: () => stage,
-      subscribe: (each) => {
-        changed.add(each);
-        return () => changed.delete(each);
-      },
-    },
+    stage: { get: () => stage, subscribe },
+    hasFiles: { get: () => hasFiles, subscribe },
     start: () => {
       workers?.addEventListener("message", hear);
       workers?.startMessages();
-      void workers?.getRegistration().then(hold);
+      void Promise.resolve(workers?.getRegistration()).then((found) => {
+        hold(found);
+        lookForFiles();
+      });
       document.addEventListener("visibilitychange", offer);
       window.addEventListener("online", look);
       const looking = setInterval(look, AGAIN);

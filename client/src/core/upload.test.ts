@@ -803,9 +803,9 @@ test("a sign-out loses each file that is not attached", () => {
   it.hears(refused(403, denied));
   const lost = () => it.db.look((look) => ({ is: unsent(look) })).is;
   expect(it.uploads()).toEqual(["text", "commanded", "waiting", "stopped", "waiting"]);
-  expect(lost()).toEqual([2, 3, 4, 5]);
+  expect(lost()).toEqual([2, 3, 4, 5].map(callId));
   it.choose(5, { file: 6 });
-  expect(lost()).toEqual([2, 3, 4, 6]);
+  expect(lost()).toEqual([2, 3, 4, 6].map(callId));
 });
 
 describe("the text of a file", () => {

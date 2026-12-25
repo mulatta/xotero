@@ -487,10 +487,10 @@ export function dismissFiles(tx: Tx, uploads: readonly LocalUpload[]): void {
   }
 }
 
-export function unsent(look: Look): LocalUpload[] {
+export function unsent(look: Look): string[] {
   return look
-    .all<{ id: LocalUpload }>(
-      "select id from upload where state <> 'over' and state <> 'text' order by id",
+    .all<{ uid: Uint8Array }>(
+      "select uid from upload where state <> 'over' and state <> 'text' order by id",
     )
-    .map(({ id }) => id);
+    .map(({ uid }) => uuid(uid));
 }

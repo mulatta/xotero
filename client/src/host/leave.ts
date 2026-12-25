@@ -27,6 +27,7 @@ interface Around {
   readonly sessions: Sessions;
   readonly others: Setting["others"];
   readonly post: Post;
+  storing(): Iterable<string>;
   stopBeat(): void;
 }
 
@@ -34,7 +35,7 @@ export type Exit = ReturnType<typeof openExit>;
 
 export function openExit(
   { db, isDone, tell }: Store,
-  { place, account, isStored, stop, quit, room, sessions, others, post, stopBeat }: Around,
+  { place, account, isStored, stop, quit, room, sessions, others, post, storing, stopBeat }: Around,
 ) {
   const { noteFull, complain } = room;
 
@@ -95,13 +96,13 @@ export function openExit(
   };
   const leaves = (accepted: Losses | "all"): Losses | null => {
     try {
-      const { value } = db.change((tx) => leave(tx, accepted));
+      const { value } = db.change((tx) => leave(tx, accepted, storing()));
       return value === "leaving" ? null : value;
     } catch (failure) {
       if (!noteFull(failure)) {
         throw failure;
       }
-      return accepted === "all" ? null : db.look((look) => unasked(look, accepted));
+      return accepted === "all" ? null : db.look((look) => unasked(look, accepted, storing()));
     }
   };
   const mark = (how: Going | null) => place.mark(how).catch(complain);
@@ -112,16 +113,17 @@ export function openExit(
       void depart("deleted by order");
     }
   };
+  const own = () => db.look((look) => losses(look, storing()));
   const lossesOfAll = async (): Promise<Parting | undefined> => {
     const theirs = await others.ask();
-    return isDone() ? undefined : { ...db.look(losses), others: theirs };
+    return isDone() ? undefined : { ...own(), others: theirs };
   };
   const signOut = async ({ others: theirs, ...mine }: Parting): Promise<Parting | undefined> => {
     const left = await others.ask();
     if (isDone()) {
       return undefined;
     }
-    const held = db.look(losses);
+    const held = own();
     const isNew = Object.entries(left).some(([tab, its]) => hasMore(its, theirs[tab] ?? nothing));
     if (isNew || hasMore(held, mine)) {
       return { ...held, others: left };
@@ -162,7 +164,7 @@ export function openExit(
     expel,
     lossesOfAll,
     signOut,
-    losses: () => (isDone() ? nothing : db.look(losses)),
+    losses: () => (isDone() ? nothing : own()),
     leave: (accepted: Losses) => {
       if (!isDone() && leaves(accepted) === null) {
         void depart("signing out");

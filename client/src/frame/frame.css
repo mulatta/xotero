@@ -443,6 +443,12 @@ button {
   background: var(--busy);
 }
 
+.not-offline {
+  padding: 0 0.625rem;
+  color: var(--muted-foreground);
+  font-size: 0.8125rem;
+}
+
 .sidebar-actions {
   display: flex;
   flex-direction: column;

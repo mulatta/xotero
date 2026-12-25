@@ -1,6 +1,6 @@
 import type { AccessToken, CommandId, Problem, RefreshToken } from "../api/generated.ts";
 import type { Look, Tx } from "./db.ts";
-import { type LocalUpload, uuid } from "./ids.ts";
+import { uuid } from "./ids.ts";
 import { continued } from "./log.ts";
 import type { DeviceMs } from "./time.ts";
 import { unsent } from "./upload.ts";
@@ -22,7 +22,7 @@ export interface Earlier {
 
 export interface Losses {
   readonly edits: readonly CommandId[];
-  readonly files: readonly LocalUpload[];
+  readonly files: readonly string[];
 }
 
 export type Going = "signing out" | "deleted by order";
@@ -82,14 +82,17 @@ export function after401(
   return state === "live" ? "refresh" : "login";
 }
 
-export function losses(look: Look): Losses {
+export function losses(look: Look, storing: Iterable<string> = []): Losses {
   const edits = look.all<{ id: Uint8Array }>(
     `select d.id from library l cross join edit d indexed by edit_state
        on d.library = l.id and d.state in ('waiting', 'aside', 'expired', 'refused')
      where not exists(select 1 from upload u where u.edit = d.id) and not ${continued}
      order by d.seq`,
   );
-  return { edits: edits.map(({ id }) => uuid(id)), files: unsent(look) };
+  return {
+    edits: edits.map(({ id }) => uuid(id)),
+    files: [...new Set([...unsent(look), ...storing])],
+  };
 }
 
 export function hasMore(now: Losses, accepted: Losses): boolean {
@@ -97,13 +100,21 @@ export function hasMore(now: Losses, accepted: Losses): boolean {
   return ![...now.edits, ...now.files].every((one) => known.has(one));
 }
 
-export function unasked(look: Look, accepted: Losses): Losses | null {
-  const now = losses(look);
+export function unasked(
+  look: Look,
+  accepted: Losses,
+  storing: Iterable<string> = [],
+): Losses | null {
+  const now = losses(look, storing);
   return hasMore(now, accepted) ? now : null;
 }
 
-export function leave(tx: Tx, accepted: Losses | "all"): "leaving" | Losses {
-  const more = accepted === "all" ? null : unasked(tx, accepted);
+export function leave(
+  tx: Tx,
+  accepted: Losses | "all",
+  storing: Iterable<string> = [],
+): "leaving" | Losses {
+  const more = accepted === "all" ? null : unasked(tx, accepted, storing);
   if (more !== null) {
     return more;
   }

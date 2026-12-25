@@ -1,4 +1,4 @@
-import type { StateAnswer } from "../core/read.ts";
+import type { LibraryRow, StateAnswer } from "../core/read.ts";
 import { texts, type Work } from "./texts.ts";
 
 export type Action = keyof typeof texts.actions;
@@ -100,6 +100,9 @@ const rules: readonly Rule[] = [
 
 export const noticesOf = (situation: Situation): Notice[] =>
   rules.map((rule) => rule(situation)).filter((notice) => notice !== null);
+
+export const isWhole = (rows: readonly LibraryRow[]): boolean =>
+  rows.length > 0 && rows.every(({ state, whole }) => state !== "open" || whole);
 
 export interface Summary {
   readonly tone: "good" | "busy" | "stopped";
