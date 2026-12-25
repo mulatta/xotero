@@ -156,6 +156,9 @@ click that the page loses.
 1318 is done. [TESTING.md](TESTING.md#what-a-change-runs) says what a change of each file runs, with
 the times before and after.
 
+1319 is done. [DESIGN.md](DESIGN.md#what-a-user-types) has the states of a text and what the kinds of text
+differ in.
+
 1320 is done. [TESTING.md](TESTING.md#the-sync-model-against-the-server) says what holds the two servers
 together.
 

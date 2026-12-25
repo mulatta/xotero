@@ -1385,7 +1385,8 @@ writes through the API makes what a scenario starts with.
   add a file. The trial then takes the right to read files out of the answer of the server, because
   no session lacks it. The page offers no download and no search in files.
 - **Two people at one field.** The change of the second one is kept, and the field says so. A text
-  that is too long stays in its field with the reason, and the tab objects to being closed.
+  that is too long stays in its field with the reason, and the tab objects to being closed, also
+  from the place for the changes to decide.
 - **A long list.** 300 items, of which only those near the window are drawn. The list follows the
   scroll, the keys and a row that moves. Keys that come at once, or while another place opens, have
   the effect that they have one by one. The trash holds 5,001 notes, which is one too many for one
@@ -1413,6 +1414,11 @@ writes through the API makes what a scenario starts with.
 - **A press while the page changes.** The mouse is down on a button for 11 seconds. Meanwhile the item
   gets a file, and the notice about the copy on the device is due. The page shows neither before the
   click, the click counts, and the page shows both afterwards.
+- **A text that is not saved.** A field and a tag that are too long are still there when the user
+  comes back to their entry. A tag that is being added and a name in a dialog keep the tab open. What
+  is typed while a tag is stored stays. The browser asks before it closes a tab with a half-typed
+  field, and the device has the text then. A creator that was typed is there after the tab was hidden
+  and got `SIGKILL`.
 
 The trial looks for controls without a name at several places. Not covered are a screen reader,
 phones, and a file that is dragged from the desktop, for which the trial makes the event itself.
@@ -1501,7 +1507,9 @@ and opens the reader. [`papers.ts`](../client/trial/papers.ts) makes the files. 
 - **A comment.** A text that is too long stays in its field, and the reader asks before it closes. The
   notice about it comes above the next annotation while the mouse is down on that one, and the click still
   counts. A text
-  that is typed slowly is stored without a click and is there after `SIGKILL`.
+  that is typed slowly is stored without a click and is there after `SIGKILL`. A text that is typed
+  for 5 seconds without a rest is stored too, and so is one in a tab that is hidden. A text that the
+  user gives up does not come back.
 - **Two devices.** They mark at once, then both without a connection. One deletes a mark while the
   other comments on it, and both comment on one mark. In the end they show the same, and the second
   comment is in the list as refused. So is a comment on a mark that is deleted for good.
@@ -1579,7 +1587,8 @@ the methods of a file and a page.
   is then deleted for good, and the server has no file of it any more.
 - **A newer version.** The second device changes the open note. Without a cursor the first device
   follows. With one it keeps its text and offers the newer one. A text above 2 MiB, which cannot
-  be saved, stays in the editor when the user asks for the newer version. A save on the older
+  be saved, stays in the editor when the user asks for the newer version. The reason goes when the user
+  takes the text back. A save on the older
   base waits for a decision. The user goes on writing and then writes over the whole note, and it
   stays one change. The change has the latest text and, below it, the text from before the refusal.
   The focus is still on the page after the button for the newer version went away.

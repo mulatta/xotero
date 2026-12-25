@@ -1209,7 +1209,7 @@ these functions in a browser.
 | `library/` | The screens of a library: its sidebar, its list, the entry beside the list, and the edits that they make |
 | `note/` | The text of a note: its parser, its editor, its images and the comparison of two texts |
 | `reader/` | The [PDF reader](#the-pdf-reader) and its annotations |
-| `ui/` | The button, the menu, the dialog and the notice, in the style of shadcn/ui. `ui/live.ts` has the hooks that read a value of the tab, and `ui/press.ts` knows when the mouse is down. `ui/texts.ts` and `ui/format.ts` have the [words](#words) that several screens use, and `ui/unsaved.ts` says why a text was not saved |
+| `ui/` | The button, the menu, the dialog and the notice, in the style of shadcn/ui. `ui/live.ts` has the hooks that read a value of the tab, and `ui/press.ts` knows when the mouse is down. `ui/typing.ts` holds [what a user types](#what-a-user-types) until the device has it. `ui/texts.ts` and `ui/format.ts` have the [words](#words) that several screens use, and `ui/unsaved.ts` says where the text of a save is now, or why it was not saved |
 | `sw/` | The service worker |
 
 `client/src/imports.test.ts` holds the table of the imports that each module may have. It also
@@ -1808,6 +1808,56 @@ button, a link, a row or a collection, the page therefore keeps showing the answ
 takes the focus from a field and so begins a save. The promises that the client gives the page, such as
 that save, therefore settle after the click too (`calmed`).
 
+### What a user types
+
+`Typing` in `ui/typing.ts` holds every text that is saved without a button: the fields and the
+creators of an entry, a tag that is being added, a note, and the comment of an annotation. The rule
+is that such a text is either stored on the device, or on the screen with the reason, or among the
+[changes to decide](#changes-to-decide).
+
+A text stands on a value of the device with its version. On top of that it is in one of three
+states:
+
+| State | Meaning |
+| --- | --- |
+| At rest | The user has typed nothing that the device lacks |
+| Typed | The text differs from the stored one, or the user came back to it. It can carry the reason of a save that failed |
+| Saving | A save is on its way. The user can go on typing |
+
+- The first key keeps the version that the user saw. A value that arrives later from another device
+  does not change it, so the server can see the conflict.
+- Saves run one after the other, and each builds on the one before it. What the user typed during a
+  save stays open and goes out with the next one.
+- The answer to a save is one of three. The text is stored, and the next save builds on it. Or the
+  text is in another place, because the device refused it at once or because it became a tag. Or
+  it is not saved, and it stays with the reason until it is saved or taken back.
+- Escape brings the stored value back. If a save is on its way, the next save takes it back at the
+  device too.
+- The owner answers in order. An answer about the entry that comes after the answer to a save
+  therefore has that save in it, and a text at rest shows it. While the mouse is down on a button
+  both wait and can come the other way round, so the text looks whether the entry already has the
+  save.
+
+The kinds of text differ in a table of four values, the `Kind`:
+
+| Kind | At rest it shows | It is saved |
+| --- | --- | --- |
+| A field, the creators, a tag | The newest value of the device | When the user leaves it or presses Enter |
+| A comment | The newest value of the device | 1 second after the last key, 5 seconds after the first unsaved key at the latest, and when the user leaves it |
+| A note | What the editor has. The page [offers a newer version](#notes) | Like a comment |
+
+The reason why a text was not saved goes with the next key in a field. In a text that is saved while
+the user types it stays until the next answer, because it would come and go with each save.
+
+`Texts` holds the open texts of one library or of one open file. A text that could not be saved is
+still there when the user comes back to its place. `watchTexts` looks after all texts of an account.
+The tab objects to being closed while one of them is open, on every screen. The texts are saved
+while the browser asks, and when the tab is hidden. An update asks the same question by a script. It
+saves nothing then, because the user may be in the middle of a word.
+
+A dialog with a button saves nothing by itself. The name of a collection and the address of a link
+only make the tab object to being closed.
+
 ### Words
 
 Each folder of screens has its texts in its own `texts.ts`, and no other folder reads them. What two
@@ -1877,22 +1927,13 @@ has. The key Delete looks again, so it never deletes an entry that the list does
 second question brings those. Until its answer is here, the list of the related items has
 `aria-busy`, because a list that still loads looks like the list of an item without relations.
 
-**A field.** `Typing` in `library/typing.ts` holds a text from the first key until the store has
-it:
+**A field** is [a text that is saved when the user leaves it](#what-a-user-types). The creators are
+one cell, so the whole group of fields is one text.
 
-1. The first change takes the base of the value that the user saw. A value that arrives later from
-   another device does not change this base, so the server can see the conflict.
-2. The text is stored when the user leaves the field or presses Enter. Escape brings the stored
-   value back.
-3. If the text breaks a rule or the disk is full, the text stays with the reason. It is still there
-   when the user comes back to the entry, and the tab objects to being closed.
-
-The creators are one cell, so the whole group of fields is one text.
-
-**A tag, a collection, a relation and the type** are stored with one click. `Chain` in
-`library/chain.ts` remembers the click until the screen shows its result. The same click again
-sends nothing. Another value goes out on the version that the first one got. Two quick clicks are
-therefore no conflict.
+**A tag, a collection, a relation and the type** are stored with one click. The words of a new tag
+are a text of their own until the tag is stored. `Chain` in `library/chain.ts` remembers the click
+until the screen shows its result. The same click again sends nothing. Another value goes out on the
+version that the first one got. Two quick clicks are therefore no conflict.
 
 **A change of the type.** `library/types.ts` has the fields that the screen shows for each type.
 They are those that the server fills when it takes an item over from Zotero. Each field is a cell
@@ -2200,9 +2241,10 @@ Above these entries the list says how many they are, and "Decide these changes" 
 the reader asks first when a comment is not saved. The reader shows the line only when a change
 waits and when the screen that opened it has such a place.
 
-A comment is saved one second after the last key, and when the user leaves its field. If it cannot be
-saved, because it is too long or the disk is full, the text stays in the field and the list says why.
-The reader asks before it closes with such a text, and the browser asks before it closes the tab.
+A comment is [a text that is saved while the user types](#what-a-user-types). If it cannot be saved,
+because it is too long or the disk is full, the text stays in the field and the list says why. The
+reader asks before it closes with such a text. A colour, a place and a deletion are clicks. `Queue`
+in `reader/queue.ts` sends them one after the other, and each builds on the one before it.
 
 #### Large files
 
@@ -2289,11 +2331,10 @@ anything. The client takes `paste` and `drop` before ProseMirror does and sends 
   changes with the first save after the user chose to edit.
 - A pasted image, a dropped or chosen file and an image that pasted HTML carries as `data:` become
   attachments. An image with an address of another site is left out, and the page says so.
-- `Saving` in `note/saving.ts` holds the open note. The first save has the base of the text that
-  the editor was made from, and each later one the id of the save before. A save is one
-  `note.set_text` with the whole text. The page saves 1 second after the last key, 5 seconds after
-  the first unsaved key at the latest, and when the editor loses the focus, the tab is hidden or
-  the note is left. An unsent save is replaced in the outbox.
+- The open note is [a text that is saved while the user types](#what-a-user-types). The first save
+  has the base of the text that the editor was made from, and each later one the id of the save
+  before. A save is one `note.set_text` with the whole text. An unsent save is replaced in the
+  outbox.
 - A note above 2 MiB is not saved. The text stays in the tab with the reason, and the page warns
   from 90% on.
 - The text that the editor writes is well-formed. Half of a surrogate pair, which pasted text can
@@ -2308,7 +2349,7 @@ is refused by the server and waits for a decision.
 **A refused note.** A refused note that the user goes on writing stays one change to decide. Each
 later save of the same editor builds on the refused text, so the device refuses it at once, also
 without a connection. The next save dismisses it in the same transaction and takes its place.
-`Saving` passes only the id of a save that the device refused at once. A save that was stored as
+`Typing` passes only the id of a save that the device refused at once. A save that was stored as
 any other, and refused later, is never dismissed by a save, because the user saw it as saved. It
 stays below the latest text, and `kept` gives both as one change. The base of an edit links them.
 So an editor cannot dismiss the refused save of another editor, of another tab or of the time
@@ -2427,7 +2468,7 @@ An update goes through these steps:
    visible.
 4. Every tab loads again, each one when nothing in it objects. A tab objects through
    `beforeunload`, as it does before it closes. `host/tab.ts` objects while a save has no
-   answer.
+   answer, and `ui/typing.ts` while [a text](#what-a-user-types) is not saved.
 5. The first tab of the new build takes the database and
    [migrates](#a-change-of-the-local-schema) it.
 
@@ -2476,6 +2517,10 @@ session this way.
   writes no annotation into the PDF and does not read those of other programs.
 - **The text of a change that a sign-out would lose.** The question gives the number of changes and
   files, because `losses` gives ids and `core/read/` has no question for a waiting edit.
+- **A text that is not saved, at a sign-out.** The question does not name a text that was too long or
+  that a full disk did not take. The sign-out drops it.
+- **The settings of a group.** What is typed there is gone with the dialog and with the tab, without a
+  question.
 - **A login beside unsaved work.** Without "Remember this device" the login page takes the
   place of the client in the tab. The browser warns first, and what waited in the tab is lost.
 
