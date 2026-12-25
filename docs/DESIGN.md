@@ -2401,7 +2401,7 @@ device" it stores nothing.
 
 The worker answers for `/`, for `/config.json` and for the files under `/assets/`. It answers for no
 other address, so the browser sends the requests to the API and the bucket itself. The worker stores
-every file that `sw.js` names: 200 files, 6.3 MB together. Of these, PDF.js needs 1.2 MB of
+every file that `sw.js` names: 201 files, 6.3 MB together. Of these, PDF.js needs 1.2 MB of
 character maps, 0.8 MB of fonts and 0.3 MB of decoders for pictures. Without them some files would
 miss text or pictures offline.
 
@@ -2430,6 +2430,16 @@ An update goes through these steps:
    answer.
 5. The first tab of the new build takes the database and
    [migrates](#a-change-of-the-local-schema) it.
+
+The browser starts the new worker only when no event of the old one is open. Chromium waits up to
+5 minutes for that. The worker therefore gives up a request for `/config.json` after 10 seconds, and
+one for a file that is not stored when its answer has not begun after a minute. An answer that has begun
+may take longer.
+
+While the new worker does not come, the page starts an empty worker, `frame/reminder.ts`, every
+2 seconds. It reminds Chromium of [an update that it forgot](UPSTREAM.md#updates-that-chromium-forgets).
+After 10 seconds the page says that the update has not started and offers to reload. It still follows
+the new worker when that comes.
 
 The first worker of a device takes over without a question. If it brings another build than that
 of the page, the page shows the notice of step 3 and loads again when the user takes it. A new

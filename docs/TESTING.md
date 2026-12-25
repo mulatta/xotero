@@ -208,9 +208,9 @@ causes it, and renders the page to text. `place.test.ts` starts the page on devi
 account, one and two, after a login, and with an account that does not open. `entry.test.tsx`
 renders the screens before the libraries. `update.test.ts` plays the look for an update, by the
 hour too, and the tries after a first install that failed, against service workers made by hand.
-`sw.test.ts` in `client/src/sw` installs the worker with a cache and a server made by hand. No test
-in Node has a document, so the focus, the dialogs and the real service worker are left to the
-[trial in a browser](#the-page-and-its-updates-in-a-browser).
+`sw.test.ts` in `client/src/sw` installs the worker with a cache and a server made by hand, also with
+a server that never answers. No test in Node has a document, so the focus, the dialogs and the real
+service worker are left to the [trial in a browser](#the-page-and-its-updates-in-a-browser).
 
 **The library.** The tests in `client/src/library` cover what needs no document: the text of a
 field from the first key until it is stored, the selection, the edits of many records, the fields of
@@ -1313,6 +1313,10 @@ library.
 - **An update of the worker alone, an update on a full disk.** The first brings the build that the
   page has, and the page finds the next one. The second runs in Chromium only, because the trial
   can set the space of a site there. The outbox survives it.
+- **An update beside requests to the server, an update beside an answer that never comes.** In the
+  first, a worker of the page asks the API every 2 ms from the click on. In the second, the server does not answer
+  the worker for `/config.json`, and the update comes all the same. Then it does not answer for a file
+  of another build, and the page says that the update has not started.
 - **A first install that is cut, a first install that finds another build.** A file is missing
   while the service worker installs. The page installs it later and starts offline, or offers the
   new build after a `426`.

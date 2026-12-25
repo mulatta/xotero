@@ -15,6 +15,7 @@ reports together.
 | Firefox | A browser that is killed while it deletes a file of a page can leave the file half deleted. If the page then opens it, no page of the origin can open a file for writing again, until the user clears the data of the site. | Firefox 157 and ESR 140 do this. The source of 158 and ESR 153 no longer opens such a file under an empty id. The client avoids it, see [below](#half-deleted-files-in-firefox). |
 | Firefox | A browser that is killed after a page held its files open for more than 5 minutes without a change of their size opens none of the files of the origin at the next starts. All accounts on the device stay closed until Firefox is killed again or updated. | [Bug 2076609](https://bugzilla.mozilla.org/show_bug.cgi?id=2076609), fixed in Firefox 163. By the source, 154 to 162 have it. It was reproduced in 157 and 158. The client avoids it, see [below](#files-that-firefox-does-not-open-after-a-kill). |
 | Firefox | The end of a complete HTTP/2 answer can get lost. If an answer of more than 786,432 bytes on the wire has arrived before the page read it, Firefox can close the stream with `NS_ERROR_ABORT` and drop the rest. The first install of the service worker then fails at the file that holds the worker of PDF.js. | [Bug 2089558](https://bugzilla.mozilla.org/show_bug.cgi?id=2089558), fixed in Firefox 162. It was reproduced in 157, the browser of Playwright 1.64.1. By the source, 160, 161, ESR 140 and ESR 153 have it too. The client [installs the worker again](DESIGN.md#starting-offline-and-updating) after 2 seconds. |
+| Chromium | An update of a service worker can hang although the new worker called `skipWaiting`. If a page sends a request while the old worker stops, Chromium starts the old one again and forgets that it has to go. The page then shows "Updating" for 30 seconds to 5 minutes. | [Bug 565375480](https://crbug.com/565375480) and [bug 586796535](https://crbug.com/586796535), [fixed](https://github.com/chromium/chromium/commit/1d9fb2baf7ff8daab659e0a2331f19f4fb955e89) in Chromium 161. It was reproduced in 156, the browser of Playwright 1.64.1, and in 159. By the source, 160 has it too. The client [reminds Chromium](#updates-that-chromium-forgets) every 2 seconds. |
 
 ## xotero compatibility findings
 
@@ -59,6 +60,35 @@ a copy that is in the state already.
 The workaround can go when the client no longer supports Firefox 162 and older. Then remove `pulse`,
 `hasRoom` and `losesFiles` from `client/src/host/disk.ts` and the scenario "a quiet copy that is
 killed" from `client/trial/accounts.ts`.
+
+### Updates that Chromium forgets
+
+When a new service worker calls `skipWaiting`, Chromium asks the old one to stop as soon as it has
+nothing to do. The new one takes over once the old one has stopped. An event that arrives in between
+makes Chromium [start the old worker again](https://github.com/chromium/chromium/blob/156.0.8078.4/content/browser/service_worker/service_worker_version.cc#L3245-L3248),
+and that start [clears the note](https://github.com/chromium/chromium/blob/156.0.8078.4/content/browser/service_worker/service_worker_version.cc#L2774)
+that it has to go. It then stops 30 seconds after its last event. Chromium ends the wait after
+[5 minutes](https://github.com/chromium/chromium/blob/156.0.8078.4/content/browser/service_worker/service_worker_registration.cc#L464-L468)
+in any case. While DevTools or Playwright is attached, the old worker does not stop on its own, and the
+wait always lasts 5 minutes.
+
+Every request of a page or of its workers is an event for the service worker, also one that it does not
+answer. The client asks the API at least every 30 seconds. In the two runs of the trial that hung under
+a trace, it was the outbox that asked at that moment.
+
+Chromium [repeats the order](https://github.com/chromium/chromium/blob/156.0.8078.4/content/browser/service_worker/service_worker_controllee_request_handler.cc#L360-L365)
+to the old worker when a page loads or a worker starts. So the page starts an empty worker every
+2 seconds until the new version is there. The new service worker cannot help itself: Chromium ignores a
+second `skipWaiting` while the first one waits.
+
+Static routes, `addRoutes` in the install event, do not help. They keep requests away from the service
+worker, but Chromium
+[does not apply them](https://github.com/chromium/chromium/blob/156.0.8078.4/content/renderer/renderer_blink_platform_impl.cc#L985-L988)
+to the requests of a dedicated worker, and `client/src/host/owner.ts`, which asks the API, is one.
+
+Firefox 157 does not have this fault. The workaround can go when the client no longer supports
+Chromium 160 and older. Then remove `remind` from `client/src/frame/update.ts` and
+`client/src/frame/reminder.ts`.
 
 ### Answers of RustFS to a refused form
 
