@@ -572,10 +572,14 @@ its listening socket as file descriptor 3 itself.
 - `POST /v1/convert` takes a RIS or BibTeX file of at most 1 MiB. The translation server
   sees the whole file and cannot reach the internet. Nothing is stored. The server passes
   the file on as it is, so other formats that the translation server reads work too and
-  are not promised. A file that the translation server cannot read gets `502`. A file
-  with a value above a limit of `item.create` is refused as a whole, with `502` too.
-- A lookup and a conversion answer with `{"items": [...]}`. Each item has `values` for
-  `item.create`, `tags` as names and `notes` as HTML texts for `note.create`.
+  are not promised. A file in a format that the translation server does not know gets
+  `422` with the code `file_unreadable`, and a service that fails gets `502`.
+  [API.md](API.md#conversion) says where the two cannot be told apart. A file with a value
+  above a limit of `item.create` is refused as a whole, with `502` too.
+- A lookup and a conversion answer with `{"items": [...], "dropped": {...}}`. Each item has
+  `values` for `item.create`, `tags` as names and `notes` as HTML texts for `note.create`.
+  `dropped` holds the names of the fields that xotero has no field for, and the number of
+  files that were left out.
 - `POST /v1/libraries/{library}/export` takes record ids and a format, RIS or BibTeX. The
   server sends only the fields of records that the account may read, and no credential. It
   takes at most 500 records and 4 MiB of values, and answers `413` above either. The

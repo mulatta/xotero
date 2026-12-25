@@ -211,13 +211,12 @@ in Node has a document, so the focus, the dialogs and the real service worker ar
 **The library.** The tests in `client/src/library` cover what needs no document: the text of a
 field from the first key until it is stored, the selection, the edits of many records, the fields of
 each type, and what is left of a text from somebody else. `search.test.ts` in `client/src/host`
-holds the four answers of a search in files. `translation.test.ts` beside it covers each reason why
+holds the five answers of a search in files. `translation.test.ts` beside it covers each reason why
 the translation service gave nothing, a session that was refreshed, and a device without a
 connection, which sends nothing. `adding.test.ts` has a test for each field, type and form of a
 creator that a [found item](API.md#items-of-an-answer) can have, the hostile parts of a note, the
-forms of an identifier, the lines that stay after an add, the files that the device refuses, and the
-layouts of BibTeX in which an entry names a file. `incoming.test.tsx` renders the names that the
-client does not know. `exporting.test.ts` covers an export of several requests. Lists and dialogs
+forms of an identifier, the lines that stay after an add, and the files that the device refuses.
+`incoming.test.tsx` renders what the preview says is left out. `exporting.test.ts` covers an export of several requests. Lists and dialogs
 are left to the [trial of the library](#the-library-in-a-browser). `styles.test.ts` in
 `client/trial` fails when the style sheets of the library and of the reader use one class for two
 things.
@@ -728,6 +727,9 @@ The tests cover these cases.
   value over a limit) and expects the name of the refusal in the answer of
   the route. The unit tests of `xotero/src/translation/zotero.rs` hold the
   other answers of each kind.
+- A file that no translator knows gets `422`. Another text with the status
+  `500`, a longer or a shorter one, one that breaks off and one without end
+  get `502`, and so does the same text to a lookup.
 - Slots. Two lookups that the fake holds take both slots. A third lookup
   does not reach the fake until one of them ends. With an acquire timeout
   of one second it gets `503` with `Retry-After`. A conversion is served
@@ -1323,7 +1325,8 @@ seconds for an answer.
   collection afterwards, and the five other lines are still in the field. One item is edited without
   a connection, and a second device has all of it.
 - **From a file.** 130 entries of RIS from a chosen file and one of BibTeX from a dropped one, with
-  creators, tags, a note and the name of an attached file.
+  creators, tags, a note, a field that xotero lacks and the name of an attached file. The preview
+  names both.
 - **An export.** The library, a collection and the selection, in both formats. The trash and a note
   are not in the file. A selection without an item makes no file, and a change that was not sent is
   named. An entry that is too large by itself is named too.
@@ -1335,7 +1338,9 @@ seconds for an answer.
   none is sent offline or afterwards by itself, and a service that is missing is asked once and not
   for each line. The connection is lost after the first of three lines, its item is added, and the
   other two lines stay. A file that is too large, empty, no UTF-8 or no RIS or BibTeX is not sent,
-  and neither are two files at once. The tab objects to being closed while a dialog holds work.
+  and neither are two files at once. A file that the service cannot read and one on which it fails
+  have different lines, and only the second offers "Try again". The tab objects to being closed
+  while a dialog holds work.
 - **While it adds.** 5,000 entries are added and the dialog is cancelled. The add goes on, and at its
   end the selection and the focus are still in the field where the user went. A line that is typed
   during an add stays.
@@ -1678,7 +1683,9 @@ The server VMs check:
 - `checks.x86_64-linux.nixos-translation`
   - xotero converts a RIS file and exports the item as RIS and as BibTeX
     through the real translation processes, which the module starts from
-    their sockets
+    their sockets. The answer names a dropped field and counts a file. A
+    file that no translator knows gets `422`, and one on which the
+    translator fails gets `502`
   - the sockets belong to the user of xotero with mode 0600, and another
     user cannot connect
   - a probe that runs with the service settings of the process for files
