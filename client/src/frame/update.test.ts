@@ -41,6 +41,7 @@ let workers: EventTarget;
 let reload: ReturnType<typeof vi.fn>;
 let shown: Updates;
 let stop: () => void;
+let started: number;
 
 const settled = () => vi.advanceTimersByTimeAsync(0);
 const says = (word: Word) =>
@@ -94,6 +95,15 @@ beforeEach(() => {
     Object.assign(new EventTarget(), { visibilityState: "visible" as const }),
   );
   vi.stubGlobal("location", { reload });
+  started = 0;
+  vi.stubGlobal(
+    "Worker",
+    class {
+      constructor() {
+        started += 1;
+      }
+    },
+  );
   shown = updates("this build", () => true);
   stop = shown.start();
 });
@@ -350,6 +360,45 @@ describe("a worker that takes over", () => {
     expect(shown.stage.get()).toBe("taking");
     says({ is: "active", build: "another build", isFirst: false });
     expect(reload).toHaveBeenCalledOnce();
+  });
+
+  test("too late is called again every 2 seconds, until it comes", async () => {
+    await stored();
+    await offered();
+    window.addEventListener("beforeunload", (event) => event.preventDefault());
+    shown.take();
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(started).toBe(0);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(started).toBe(2);
+    says({ is: "active", build: "another build", isFirst: false });
+    await vi.advanceTimersByTimeAsync(SOON);
+    expect(started).toBe(2);
+  });
+
+  test("too late is named, and the page still follows it", async () => {
+    await stored();
+    await offered();
+    shown.take();
+    await vi.advanceTimersByTimeAsync(SOON);
+    expect(shown.stage.get()).toBe("late");
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(shown.stage.get()).toBe("late");
+    says({ is: "active", build: "another build", isFirst: false });
+    expect(reload).toHaveBeenCalledOnce();
+  });
+
+  test("in time is not named as late while a tab objects", async () => {
+    await stored();
+    await offered();
+    window.addEventListener("beforeunload", (event) => event.preventDefault());
+    const seen = new Set<string | undefined>();
+    shown.stage.subscribe(() => seen.add(shown.stage.get()));
+    shown.take();
+    says({ is: "active", build: "another build", isFirst: false });
+    await vi.advanceTimersByTimeAsync(SOON);
+    expect([...seen]).toEqual(["taking"]);
+    expect(reload).not.toHaveBeenCalled();
   });
 
   test("with the build of the page ends the update, and the page looks again", async () => {

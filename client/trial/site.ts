@@ -30,6 +30,40 @@ export async function buildClient(
   });
 }
 
+interface Held {
+  readonly what: RegExp;
+  readonly caught: () => void;
+  readonly released: Promise<void>;
+}
+
+class Gate {
+  #held: Held | null = null;
+
+  hold(what: RegExp): { caught: Promise<void>; release: () => void } {
+    const [caught, released] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    this.#held = { what, caught: caught.resolve, released: released.promise };
+    return { caught: caught.promise, release: released.resolve };
+  }
+
+  async pass(what: string): Promise<void> {
+    const held = this.#held;
+    if (held?.what.test(what)) {
+      this.#held = null;
+      held.caught();
+      await held.released;
+    }
+  }
+}
+
+function asks(): void {
+  onmessage = async ({ data: address }) => {
+    for (let n = 0; n < 200; n += 1) {
+      fetch(address, { mode: "no-cors" }).catch(() => {});
+      await new Promise((done) => setTimeout(done, 2));
+    }
+  };
+}
+
 export interface Addresses {
   api: string;
   bucket: string;
@@ -56,6 +90,7 @@ export class Site {
   readonly referrers: string[] = [];
   sent = 0;
   readonly addresses: Addresses;
+  readonly #gate = new Gate();
   readonly #tls: https.ServerOptions;
   #server: https.Server | null = null;
   folder: string;
@@ -72,6 +107,10 @@ export class Site {
     this.#tls = tls;
   }
 
+  hold(what: RegExp): { caught: Promise<void>; release: () => void } {
+    return this.#gate.hold(what);
+  }
+
   #find(path: string): { name: string; file: Buffer } | null {
     if (path === "/config.json") {
       const text = this.settings?.(this.addresses.api);
@@ -82,6 +121,9 @@ export class Site {
     }
     if (path === "/text") {
       return { name: ".txt", file: Buffer.from("window.ran = ['a text']") };
+    }
+    if (path === "/asks.js") {
+      return { name: path, file: Buffer.from(`(${asks})();`) };
     }
     if (path === "/blank") {
       return { name: ".html", file: Buffer.from("<!doctype html><title>blank</title>") };
@@ -104,12 +146,13 @@ export class Site {
     if (this.#server !== null) {
       return;
     }
-    const server = https.createServer(this.#tls, ({ url = "/", headers }, response) => {
+    const server = https.createServer(this.#tls, async ({ url = "/", headers }, response) => {
       const path = new URL(url, this.origin).pathname;
       this.asked.push(path);
       if (headers.referer !== undefined) {
         this.referrers.push(headers.referer);
       }
+      await this.#gate.pass(path);
       const found = this.#find(path);
       if (found === null) {
         response.writeHead(404).end();
@@ -142,19 +185,13 @@ export class Site {
   }
 }
 
-interface Hold {
-  readonly what: RegExp;
-  readonly caught: () => void;
-  readonly released: Promise<void>;
-}
-
 export class Way {
   readonly origin: string;
   readonly asked: string[] = [];
   readonly answers: string[] = [];
+  readonly #gate = new Gate();
   readonly #upstream: string;
   #server: http.Server | null = null;
-  #hold: Hold | null = null;
   cut: RegExp | null = null;
   loses: RegExp | null = null;
   lowest = 1;
@@ -167,9 +204,7 @@ export class Way {
   }
 
   hold(what: RegExp): { caught: Promise<void>; release: () => void } {
-    const [caught, released] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
-    this.#hold = { what, caught: caught.resolve, released: released.promise };
-    return { caught: caught.promise, release: released.resolve };
+    return this.#gate.hold(what);
   }
 
   async #pass(request: http.IncomingMessage, response: http.ServerResponse): Promise<void> {
@@ -184,12 +219,7 @@ export class Way {
       request.socket.destroy();
       return;
     }
-    const hold = this.#hold;
-    if (hold?.what.test(what)) {
-      this.#hold = null;
-      hold.caught();
-      await hold.released;
-    }
+    await this.#gate.pass(what);
     if (method !== "OPTIONS" && Number(headers["xotero-client"] ?? 99) < this.lowest) {
       response.writeHead(426, {
         "Access-Control-Allow-Origin": "*",

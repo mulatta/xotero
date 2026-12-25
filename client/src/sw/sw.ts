@@ -8,6 +8,7 @@ const SETTINGS = "/config.json";
 const LASTING = "xotero:lasting";
 const POLICY = "Content-Security-Policy";
 const PATIENCE = 10_000;
+const LONGEST = 60_000;
 const nameOf = (which: string) => `xotero:build:${which}`;
 
 let isFirst = false;
@@ -25,7 +26,8 @@ async function fetched(path: string, more: RequestInit): Promise<Response> {
 }
 
 async function learnSettings(): Promise<void> {
-  const answer = await fetched(SETTINGS, { cache: "no-store" });
+  const signal = AbortSignal.timeout(PATIENCE);
+  const answer = await fetched(SETTINGS, { cache: "no-store", signal });
   await answer.clone().json();
   if (!answer.headers.has(POLICY)) {
     throw new Error(`${SETTINGS} came without a ${POLICY}`);
@@ -110,10 +112,20 @@ async function guarded(answer: Response): Promise<Response> {
   return new Response(answer.body, { status: answer.status, headers });
 }
 
+async function begun(request: Request): Promise<Response> {
+  const late = new AbortController();
+  const limit = setTimeout(() => late.abort(), LONGEST);
+  try {
+    return await fetch(request, { signal: late.signal });
+  } finally {
+    clearTimeout(limit);
+  }
+}
+
 async function served(request: Request, path: string): Promise<Response> {
   const cacheName = path === "/" ? nameOf(build) : path === SETTINGS ? LASTING : undefined;
   const known = await caches.match(path, cacheName === undefined ? {} : { cacheName });
-  return known === undefined ? fetch(request) : guarded(known);
+  return known === undefined ? begun(request) : guarded(known);
 }
 
 self.addEventListener("install", (event) => event.waitUntil(install()));

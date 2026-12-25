@@ -14,7 +14,7 @@ export interface Notice {
   readonly canHide?: boolean;
 }
 
-export type Stage = "none" | "looking" | "ready" | "taking";
+export type Stage = "none" | "looking" | "ready" | "taking" | "late";
 
 export interface Situation {
   readonly state: StateAnswer;
@@ -34,7 +34,7 @@ const rules: readonly Rule[] = [
   ({ isReplaced }) =>
     isReplaced ? { id: "replaced", tone: "danger", ...said.replaced, action: "reload" } : null,
   ({ state, isReplaced, update }) => {
-    if (!state.tooOld || isReplaced || update === "taking") {
+    if (!state.tooOld || isReplaced || update === "taking" || update === "late") {
       return null;
     }
     const { title, text, online, looking } = said.tooOld;
@@ -81,6 +81,10 @@ const rules: readonly Rule[] = [
     clockWrong ? { id: "clock", tone: "warning", ...said.clock } : null,
   ({ isReplaced, update }) =>
     update === "taking" && !isReplaced ? { id: "taking", tone: "plain", ...said.taking } : null,
+  ({ isReplaced, update }) =>
+    update === "late" && !isReplaced
+      ? { id: "late", tone: "warning", ...said.late, action: "reload" }
+      : null,
   ({ state, isReplaced, update }) =>
     update === "ready" && !state.tooOld && !isReplaced
       ? {

@@ -1,4 +1,4 @@
-import { beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { Word } from "./words.ts";
 
 const files = ["/", "/assets/quick.js", "/assets/slow.js"];
@@ -17,11 +17,16 @@ const cacheOf = (name: string) => {
   return found;
 };
 
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
+
 async function installs(): Promise<unknown> {
   return happens("install");
 }
 
-async function happens(type: "install" | "activate"): Promise<unknown> {
+async function happens(type: "install" | "activate" | "fetch", more = {}): Promise<unknown> {
   const heard = new Map<string, (event: object) => void>();
   vi.stubGlobal("self", {
     addEventListener: (type: string, listener: (event: object) => void) =>
@@ -35,13 +40,10 @@ async function happens(type: "install" | "activate"): Promise<unknown> {
   vi.resetModules();
   await vi.importActual("./sw.ts" as string);
   const { promise, resolve } = Promise.withResolvers<unknown>();
-  heard.get(type)?.({
-    waitUntil: (work: Promise<void>) =>
-      work.then(
-        () => resolve(null),
-        (failure) => resolve(failure),
-      ),
-  });
+  const works: Promise<unknown>[] = [];
+  const hold = (work: Promise<unknown>) => void works.push(work);
+  heard.get(type)?.({ waitUntil: hold, respondWith: hold, ...more });
+  Promise.all(works).then(() => resolve(null), resolve);
   return promise;
 }
 
@@ -109,4 +111,54 @@ test("a full disk that refuses the note of the build does not stop the worker", 
   isFull = true;
   expect(await happens("activate")).toBeNull();
   expect(told).toEqual([{ is: "active", build: "a build", isFirst: false }]);
+});
+
+test.each([
+  ["the settings", "navigate", "/"],
+  ["a file that is not stored", "no-cors", "/assets/of-another-build.js"],
+])("a server that never answers for %s does not hold the worker", async (_, mode, path) => {
+  cacheOf("xotero:build:a build").set("/", new Response("a page"));
+  vi.useFakeTimers();
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  vi.spyOn(AbortSignal, "timeout").mockImplementation((after) => {
+    const limit = new AbortController();
+    setTimeout(() => limit.abort(), after);
+    return limit.signal;
+  });
+  vi.stubGlobal("location", { origin: "https://xotero.test" });
+  vi.stubGlobal("fetch", (what: string, { signal }: RequestInit = {}) => {
+    asked.push(what);
+    const { promise, reject } = Promise.withResolvers();
+    signal?.addEventListener("abort", () => reject(signal.reason));
+    return promise;
+  });
+  let isOver = false;
+  const request = { url: `https://xotero.test${path}`, method: "GET", mode };
+  void happens("fetch", { request }).then(() => {
+    isOver = true;
+  });
+  await vi.waitFor(() => expect(asked).toHaveLength(1));
+  expect(isOver).toBe(false);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(isOver).toBe(true);
+});
+
+test("a file that is not stored may take longer than the limit once its answer began", async () => {
+  cacheOf("xotero:build:a build").set("/", new Response("a page"));
+  vi.useFakeTimers();
+  vi.spyOn(AbortSignal, "timeout").mockImplementation((after) => {
+    const limit = new AbortController();
+    setTimeout(() => limit.abort(), after);
+    return limit.signal;
+  });
+  vi.stubGlobal("location", { origin: "https://xotero.test" });
+  let limit: AbortSignal | null | undefined;
+  vi.stubGlobal("fetch", async (_: string, { signal }: RequestInit = {}) => {
+    limit = signal;
+    return new Response("the first bytes");
+  });
+  const request = { url: "https://xotero.test/assets/large.js", method: "GET", mode: "no-cors" };
+  await happens("fetch", { request });
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(limit?.aborted).toBe(false);
 });

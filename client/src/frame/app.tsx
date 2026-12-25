@@ -37,7 +37,7 @@ export function App({ frame, updates }: { frame: Frame; updates: Updates }) {
   if (place.at === "open") {
     return <Library place={place} frame={frame} updates={updates} />;
   }
-  const { title } = texts.notices.update;
+  const { update, late } = texts.notices;
   return (
     <>
       <Entry place={place} frame={frame} />
@@ -45,9 +45,20 @@ export function App({ frame, updates }: { frame: Frame; updates: Updates }) {
         <div className="offer">
           <Alert
             tone="plain"
-            title={title}
+            title={update.title}
             actions={<Button onClick={updates.take}>{texts.actions.update}</Button>}
           />
+        </div>
+      )}
+      {stage === "late" && (
+        <div className="offer">
+          <Alert
+            tone="warning"
+            title={late.title}
+            actions={<Button onClick={() => location.reload()}>{texts.actions.reload}</Button>}
+          >
+            <p>{late.text}</p>
+          </Alert>
         </div>
       )}
     </>

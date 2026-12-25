@@ -42,6 +42,8 @@ const names = [
   "a first install that is cut",
   "a first install that the server refuses for a while",
   "a first install that finds another build",
+  "an update beside requests to the server",
+  "an update beside an answer that never comes",
   "an update of the worker alone",
   "an update on a full disk",
   "a stored copy that stays",
@@ -1234,6 +1236,55 @@ async function lateInstall(at: Scenario): Promise<void> {
   await at.arrive("waits", 2);
 }
 
+async function besideRequests(at: Scenario): Promise<void> {
+  await at.launch();
+  const tab = await at.tab();
+  await at.signIn(tab);
+  await at.loaded(tab);
+  await at.kept(tab);
+  at.site.folder = folders.second;
+  await at.askForUpdate(tab);
+  await at.notice(tab, isReady);
+  await tab.evaluate((api) => {
+    const worker = new Worker("/asks.js");
+    window.addEventListener("click", () => worker.postMessage(api), { capture: true, once: true });
+  }, at.way.origin);
+  await press(tab, "Update now");
+  await onBuild(at, tab, folders.second);
+}
+
+async function besideNoAnswer(at: Scenario): Promise<void> {
+  await at.launch();
+  const tab = await at.tab();
+  await at.signIn(tab);
+  await at.loaded(tab);
+  await at.kept(tab);
+  at.site.folder = folders.second;
+  await at.askForUpdate(tab);
+  await at.notice(tab, isReady);
+  const settings = at.site.hold(/^\/config\.json$/);
+  await tab.reload();
+  await settings.caught;
+  await at.notice(tab, isReady);
+  await press(tab, "Update now");
+  await onBuild(at, tab, folders.second);
+
+  at.site.folder = folders.third;
+  await at.askForUpdate(tab);
+  await at.notice(tab, isReady);
+  const file = at.site.hold(/^\/assets\/of-another-build\.js$/);
+  await tab.evaluate(() => {
+    fetch("/assets/of-another-build.js").catch(() => {});
+  });
+  await file.caught;
+  await press(tab, "Update now");
+  await at.notice(tab, "The update has not started");
+  await tab.getByRole("button", { name: "Reload" }).waitFor();
+  await at.picture(tab, "an-update-that-is-late");
+  file.release();
+  await onBuild(at, tab, folders.third);
+}
+
 async function workerAlone(at: Scenario): Promise<void> {
   await at.launch();
   const tab = await at.tab();
@@ -1308,6 +1359,8 @@ const scenarios: Partial<Record<Name, (at: Scenario) => Promise<void>>> = {
   "a first install that is cut": cutInstall,
   "a first install that the server refuses for a while": refusedInstall,
   "a first install that finds another build": lateInstall,
+  "an update beside requests to the server": besideRequests,
+  "an update beside an answer that never comes": besideNoAnswer,
   "an update of the worker alone": workerAlone,
   "a stored copy that stays": copyThatStays,
   "a file that is being stored": fileBeingStored,

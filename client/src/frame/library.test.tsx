@@ -112,6 +112,12 @@ describe("a notice", () => {
     expect(titles({ tooOld: true }, { update: "taking" })).toEqual(["Updating"]);
   });
 
+  test("says what to do when an update does not start", () => {
+    const late = { title: "The update has not started", tone: "warning", action: "reload" };
+    expect(only({}, { update: "late" })).toMatchObject(late);
+    expect(only({ tooOld: true }, { update: "late" })).toMatchObject(late);
+  });
+
   test("says that the disk is full", () => {
     expect(only({ diskFull: true })).toMatchObject({ title: "The disk is full", tone: "danger" });
   });

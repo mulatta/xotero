@@ -5,6 +5,7 @@ import type { Stage } from "./notices.ts";
 const AGAIN = 3_600_000;
 const SOON = 2_000;
 const FREE_AGAIN = 250;
+const LATE = 10_000;
 
 // The browser asks these listeners before a tab closes. A tab in which one objects is not free to load again.
 export const isFree = () => window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
@@ -24,6 +25,7 @@ export function updates(build: string, mayReload: () => boolean): Updates {
   let isKept = false;
   let pause = SOON;
   let retry: ReturnType<typeof setTimeout> | undefined;
+  let waits: ReturnType<typeof setTimeout>[] = [];
   let stage: Stage = "none";
   let hasFiles: boolean | undefined;
   const changed = new Set<() => void>();
@@ -56,9 +58,16 @@ export function updates(build: string, mayReload: () => boolean): Updates {
   };
   const isHidden = () => document.visibilityState !== "visible";
   const order = (what: Order) => registration?.waiting?.postMessage(what);
+  // Chromium before 161 forgets the new worker when a request reaches the old one while it stops. The start of any worker reminds it.
+  const remind = () => new Worker(new URL("./reminder.ts", import.meta.url), { type: "module" });
+  const endWaits = () => {
+    for (const each of waits) {
+      clearTimeout(each);
+    }
+  };
   const offer = () => {
     if (registration?.waiting && registration.active) {
-      go(stage === "taking" ? stage : "ready");
+      go(stage === "taking" || stage === "late" ? stage : "ready");
       if (isHidden()) {
         order("take if nobody looks");
       }
@@ -112,6 +121,9 @@ export function updates(build: string, mayReload: () => boolean): Updates {
     offer();
   };
   const hear = ({ data: word, ports }: MessageEvent<Word>) => {
+    if (word.is === "active") {
+      endWaits();
+    }
     if (word.is === "who looks") {
       const looks: Looks = { visible: !isHidden() };
       ports[0]?.postMessage(looks);
@@ -177,6 +189,7 @@ export function updates(build: string, mayReload: () => boolean): Updates {
         window.removeEventListener("online", look);
         clearInterval(looking);
         clearTimeout(retry);
+        endWaits();
       };
     },
     store: async () => {
@@ -187,6 +200,8 @@ export function updates(build: string, mayReload: () => boolean): Updates {
     take: () => {
       if (registration?.waiting) {
         go("taking");
+        endWaits();
+        waits = [setInterval(remind, SOON), setTimeout(() => go("late"), LATE)];
         order("take");
       } else {
         location.reload();
