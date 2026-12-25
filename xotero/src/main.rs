@@ -396,10 +396,24 @@ async fn collect_garbage() {
     let store = store::Store::new(pool);
     let collector = store.on(store::Holder::Collector);
     let collected = store::collect_retired_blobs(collector, &storage, config.upload_timeout).await;
-    if let Err(error) = &collected {
-        tracing::error!(%error, "collect retired blobs");
-    }
-    let looked = store::queue_late_objects(collector, &storage).await;
+    let (complete, foreign) = match collected {
+        Ok(store::Collected { complete, foreign }) => (complete, foreign),
+        Err(store::Fault::Database(error)) => {
+            tracing::error!(%error, "collect retired blobs");
+            (false, None)
+        }
+        Err(store::Fault::Bucket(error)) => {
+            tracing::error!(
+                %error,
+                "the collector deletes nothing until it can read the mark in the bucket"
+            );
+            std::process::exit(1);
+        }
+    };
+    let looked = match foreign {
+        Some(foreign) => Ok(store::Looked::Foreign(foreign)),
+        None => store::queue_late_objects(collector, &storage).await,
+    };
     match &looked {
         Ok(store::Looked::Queued(0)) => {}
         Ok(store::Looked::Queued(objects)) => {
@@ -408,9 +422,13 @@ async fn collect_garbage() {
         Ok(store::Looked::Behind(behind)) => {
             tracing::warn!(%behind, "did not look for late uploads");
         }
-        Ok(store::Looked::Foreign(foreign)) => {
-            tracing::warn!("{}", foreign.at_the_collector());
-        }
+        Ok(store::Looked::Foreign(foreign)) => match collector.run(store::waiting_deletes).await {
+            Ok(waiting) => tracing::warn!("{}", foreign.at_the_collector(waiting)),
+            Err(error) => {
+                tracing::error!(%error, "count the keys that wait for their delete");
+                std::process::exit(1);
+            }
+        },
         Ok(store::Looked::Unmarked) => {
             tracing::warn!("{}", store::UNMARKED_FOR_THE_COLLECTOR);
         }
@@ -421,7 +439,7 @@ async fn collect_garbage() {
             tracing::error!(%error, "look for late uploads in the bucket");
         }
     }
-    if !matches!(collected, Ok(true)) || looked.is_err() {
+    if !complete || looked.is_err() {
         std::process::exit(1);
     }
 }

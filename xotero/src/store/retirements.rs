@@ -1,7 +1,8 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use sqlx::{AssertSqlSafe, PgConnection, Row};
 
+use super::bucket_mark::{foreign_mark, Fault, ForeignMark};
 use super::Db;
 
 use crate::s3::{
@@ -16,6 +17,7 @@ type Micros = i64;
 const SECOND: Micros = 1_000_000;
 const QUIET_AFTER_SIGNING: Micros = (DELETE_URL_SECONDS + DELETE_MARGIN_SECONDS) as Micros * SECOND;
 const REFUSED_RETRY: Micros = 60 * SECOND;
+const READING_LASTS: Duration = Duration::from_secs(DELETE_URL_SECONDS as u64);
 const PAGE: i64 = 32;
 
 fn micros(column: &str) -> String {
@@ -196,12 +198,18 @@ async fn referenced(conn: &mut PgConnection, key: &str) -> sqlx::Result<bool> {
 }
 
 enum Marking {
+    Unread,
     Skipped,
     Released,
     Marked(Sending),
 }
 
-async fn mark(db: Db<'_>, storage: &Storage, key: &str) -> sqlx::Result<Marking> {
+async fn mark(
+    db: Db<'_>,
+    storage: &Storage,
+    key: &str,
+    read_at: Option<Instant>,
+) -> sqlx::Result<Marking> {
     let mut tx = db.begin().await?;
     lock_blob_keys(&mut tx, &[key]).await?;
     let Some(current) = load(&mut tx, key).await? else {
@@ -210,7 +218,11 @@ async fn mark(db: Db<'_>, storage: &Storage, key: &str) -> sqlx::Result<Marking>
     if !current.due(clock(&mut tx).await?) {
         return Ok(Marking::Skipped);
     }
-    if referenced(&mut tx, key).await? {
+    let referenced = referenced(&mut tx, key).await?;
+    if read_at.is_none_or(|read_at| read_at.elapsed() >= READING_LASTS) {
+        return Ok(Marking::Unread);
+    }
+    if referenced {
         store(&mut tx, key, None).await?;
         tx.commit().await?;
         return Ok(Marking::Released);
@@ -254,13 +266,19 @@ async fn settle(
     Ok(settled)
 }
 
+pub struct Collected {
+    pub complete: bool,
+    pub foreign: Option<ForeignMark>,
+}
+
 pub async fn collect_retired_blobs(
     db: Db<'_>,
     storage: &Storage,
     timeout: Duration,
-) -> sqlx::Result<bool> {
+) -> Result<Collected, Fault> {
     let cutoff = clock(&mut *db.acquire().await?).await?;
     let mut after: Option<(Micros, String)> = None;
+    let mut read_at = None;
     let mut complete = true;
     loop {
         let rows = sqlx::query(AssertSqlSafe(format!(
@@ -278,14 +296,26 @@ pub async fn collect_retired_blobs(
         .fetch_all(&mut *db.acquire().await?)
         .await?;
         if rows.is_empty() {
-            return Ok(complete);
+            return Ok(Collected {
+                complete,
+                foreign: None,
+            });
         }
         for row in rows {
             let key: String = row.try_get("blob_key")?;
             after = Some((row.try_get("due")?, key.clone()));
-            let send = match mark(db, storage, &key).await? {
-                Marking::Skipped | Marking::Released => continue,
-                Marking::Marked(send) => send,
+            let marking = loop {
+                match mark(db, storage, &key, read_at).await? {
+                    Marking::Unread => read_at = Some(Instant::now()),
+                    marking => break marking,
+                }
+                let foreign = foreign_mark(db, storage).await?;
+                if foreign.is_some() {
+                    return Ok(Collected { complete, foreign });
+                }
+            };
+            let Marking::Marked(send) = marking else {
+                continue;
             };
             let answer = storage.send_delete(&key, &send.url, timeout).await;
             if settle(db, &key, &send, answer).await? != Settled::Cleared {

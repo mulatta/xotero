@@ -29,7 +29,7 @@ pub use auth::{
 #[cfg(test)]
 pub use auth::{CopyOrder, ListedSession};
 pub use bucket_mark::{
-    begin_epoch, position, unmarked_for_the_command, Fault, MarkKeeper, Whose,
+    begin_epoch, position, unmarked_for_the_command, waiting_deletes, Fault, MarkKeeper, Whose,
     UNMARKED_FOR_THE_COLLECTOR,
 };
 pub use caller::AdminDenial;
@@ -53,7 +53,7 @@ pub use listing::Listing;
 pub use restored::{
     end_access, forget_uploads, mark_files, queue_unnamed, roles, stored_files, Roles,
 };
-pub use retirements::{collect_retired_blobs, queue_abandoned_uploads};
+pub use retirements::{collect_retired_blobs, queue_abandoned_uploads, Collected};
 pub use sync::{decide_commands, epoch, read_items, read_note_text, read_page, Answer, Items};
 
 pub(crate) async fn lock_startup(url: &str) -> sqlx::Result<Option<PgConnection>> {

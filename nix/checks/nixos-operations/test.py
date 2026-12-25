@@ -1370,6 +1370,12 @@ with subtest("an operator restores a backup by following the documentation"):
     foreign = json.dumps({"database": "of another installation", "number": 1})
     machine.succeed(f"printf %s '{foreign}' | aws s3 cp - s3://xotero/xotero-mark")
     names = 'It names "of another installation".'
+    waits = "4" * 64
+    machine.succeed(f"printf 'waits' | aws s3 cp - s3://xotero/{waits}")
+    psql(
+        f"insert into blob_retirements (blob_key, not_before) values ('{waits}', now())"
+    )
+    waiting = psql("select count(*) from blob_retirements")
     cursor = journal_cursor()
     machine.succeed("systemctl start xotero.service")
     machine.wait_for_open_port(8189)
@@ -1380,6 +1386,8 @@ with subtest("an operator restores a backup by following the documentation"):
             f"journalctl -u {unit}.service -o cat --after-cursor {shlex.quote(cursor)}"
         )
         assert names in journal and "--take-over-bucket" in journal, journal
+        assert f"Keys that wait for their delete: {waiting}." in journal, journal
+    machine.succeed(f"aws s3api head-object --bucket xotero --key {waits}")
     status, output = machine.execute(f"xotero-restored {answers} 2>&1 < /dev/null")
     assert status == 1 and names in output, (status, output)
     output = machine.succeed(f"xotero-restored {answers} --take-over-bucket 2>&1")

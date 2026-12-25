@@ -60,6 +60,15 @@ pub fn warned_of(log: &str, ours: &str, theirs: Option<&str>) {
     }
 }
 
+pub fn deletes_nothing(log: &str, waiting: usize) {
+    for words in [
+        "deletes nothing from the bucket",
+        &format!("Keys that wait for their delete: {waiting}."),
+    ] {
+        assert!(log.contains(words), "{words}: {log}");
+    }
+}
+
 async fn logged(server: &Server<'_>, words: &str) {
     let deadline = Instant::now() + Duration::from_secs(75);
     while !server.log().contains(words) {

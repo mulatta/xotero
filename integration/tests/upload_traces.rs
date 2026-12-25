@@ -192,7 +192,7 @@ async fn asks_to_wait(stopped: &Stopped<'_>) {
     assert_eq!(stopped.sql("select epoch from instance"), before);
 }
 
-async fn ended(mut collector: Process, code: i32) -> String {
+pub async fn ended(mut collector: Process, code: i32) -> String {
     let status = collector
         .wait(GC_TIMEOUT)
         .await

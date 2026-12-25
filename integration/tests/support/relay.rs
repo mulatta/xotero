@@ -79,6 +79,7 @@ pub enum Act {
 #[derive(Default)]
 struct State {
     entered: HashMap<String, usize>,
+    read: HashMap<String, usize>,
     plan: HashMap<String, VecDeque<Act>>,
     held: HashSet<(String, usize)>,
     broken: HashSet<String>,
@@ -173,6 +174,11 @@ impl Relay {
         state.entered.get(key).copied().unwrap_or(0)
     }
 
+    pub fn reads(&self, key: &str) -> usize {
+        let state = self.shared.state.lock().expect("relay lock");
+        state.read.get(key).copied().unwrap_or(0)
+    }
+
     pub async fn wait_for(&self, key: &str, deletes: usize) {
         let deadline = Instant::now() + EVENT_TIMEOUT;
         while self.deletes(key) < deletes {
@@ -204,7 +210,10 @@ fn serve(mut stream: &TcpStream, relay: &Shared, backend: &str) {
     };
     let broken = {
         let silenced = (request.method.clone(), request.key());
-        let state = relay.state.lock().expect("relay lock");
+        let mut state = relay.state.lock().expect("relay lock");
+        if request.method == "GET" {
+            *state.read.entry(request.key()).or_default() += 1;
+        }
         let state = relay
             .changed
             .wait_while(state, |state| state.silent.contains(&silenced))
