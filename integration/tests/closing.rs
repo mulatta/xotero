@@ -257,3 +257,19 @@ async fn no_key_that_is_made_while_the_account_is_disabled_outlives_it() {
         );
     }
 }
+
+#[tokio::test]
+async fn a_code_from_before_a_disabling_is_refused_after_the_enabling() {
+    let scene = Scene::start().await;
+    let code = authorized_as(&scene.api, USERNAME, true).await;
+    let untouched = authorized_as(&scene.api, OWNER_USERNAME, true).await;
+
+    scene.disable(true).await;
+    scene.disable(false).await;
+
+    let refused = exchanged(&scene.api, &code).await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{refused:?}");
+    assert_eq!(refused.json()["error"], "invalid_grant");
+    let other = exchanged(&scene.api, &untouched).await;
+    assert_eq!(other.status, StatusCode::OK, "{other:?}");
+}

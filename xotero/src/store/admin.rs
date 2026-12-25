@@ -317,6 +317,10 @@ impl AdminGuard {
     // Key validity follows live user state, so without an explicit
     // revocation a later re-enable would revive them.
     async fn revoke_access(&mut self, target: UserId) -> sqlx::Result<()> {
+        sqlx::query("delete from authorization_codes where user_id=$1")
+            .bind(target)
+            .execute(&mut *self.tx)
+            .await?;
         sqlx::query(
             "update api_keys set revoked_at=clock_timestamp() \
              where user_id=$1 and revoked_at is null",
