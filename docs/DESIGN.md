@@ -1035,7 +1035,8 @@ cell is the id of the command that wrote it, so it is no number.
 ### A call
 
 `call` in `client/src/api/call.ts` takes the server, the name of a route, its
-parameters and its body. It sends the header `Xotero-Client`, and the access
+parameters, its body and, for a change of a group, the version of the group. It
+sends the version as `If-Match`, the header `Xotero-Client`, and the access
 token on the routes that need a credential. It sends no cookie, follows no
 redirect and reads no HTTP cache. It neither retries nor keeps state.
 
@@ -1087,6 +1088,7 @@ these functions in a browser.
 | `core/copy.ts`, `core/view.ts` | The copies of the libraries, and the lists that derive from them |
 | `core/upload.ts` | The files that the user chose, from the choice to the text on the server |
 | `core/file.ts` | Which bytes the device keeps, and for whom |
+| `core/rights.ts` | What the account may do in a library |
 | `core/read.ts` | The questions of the screens |
 | `core/sync.ts`, `core/session.ts` | The next request, what an answer changes, and the tokens |
 | `host/owner.ts`, `host/tab.ts` | The worker that owns the database, and the tab that asks it |
@@ -1243,6 +1245,7 @@ asks again when something that the answer depends on has changed.
 | `collections` | The collections in the order of their names |
 | `tags` | The tags with their colour and the number of their items |
 | `kept` | The edits and files that need a decision |
+| `account` | The id of the account, or nothing before the first list of the libraries |
 
 - A list holds items, and the notes and files without a parent. The server keeps the
   collections and tags for items only, so a list of either has only items. The trash has
@@ -1291,7 +1294,7 @@ In `core/sync.ts`, `next` chooses the next request of a lane, and `learn` stores
 answer changes. `next` records that an edit was sent before the request leaves. A lane has
 one request at a time. Each open library has four lanes: for the outbox, for edits put
 aside, for changes and for the texts of large notes. The list of the libraries, the
-uploads and the texts of the files have one lane each.
+[groups](#groups-and-rights), the uploads and the texts of the files have one lane each.
 
 | Answer | What the lane does |
 | --- | --- |
@@ -1629,6 +1632,7 @@ was. The linter checks the names and roles for screen readers.
 A button that works for a while has `aria-disabled` and not `disabled`, because a browser takes the
 focus from a disabled button. When the control that has the focus goes away in the entry beside the
 list or among the tags, `library/focus.ts` gives the focus to the part of the page that held it.
+When that part goes away too, as with a whole library, the heading of the page gets the focus.
 
 ### The library
 
@@ -1730,7 +1734,63 @@ file name cannot hide its ending. Only an address with `http` or `https` becomes
 a new tab without `opener`.
 
 **Rights.** Without the right to write, the screen has no field, button, menu or key that edits.
-Without the right to files it does not offer to add one or to download one.
+Without the right to files it does not offer to add one or to download one. A line above the list
+says [which right is missing](#groups-and-rights).
+
+### Groups and rights
+
+`rightsOf` in `core/rights.ts` says what the account may do in a library: read, read files, change
+records, change files, change the settings of the group, manage its members and delete it. It is a
+function without side effects, and it follows the
+[table of ADR 1005](adr/1005-accounts-and-devices.md#decision). Each row of the question
+`libraries` holds its answer in `rights`. The flags of the server are not in the row, so a screen
+cannot decide by itself.
+
+The rights to records and files are the flags of `GET /v1/libraries`. The other rights need the
+role, and no answer of the server names it. The client works it out:
+
+- The owner is the account in `ownerUserID` of the group.
+- Another account is an admin if its flags are those of an admin under the rules of the group and
+  not those of a member. It is a member in the opposite case.
+- If the rules give both the same flags, the role is not known. This is so when every member may
+  change records, and files are open to every member or closed to all. The client then says "Member
+  or admin" and does not offer the settings, although the server lets an admin change them. An admin
+  who saves such a pair of rules loses the settings in the client, and the owner has to change the
+  rules back.
+
+The flags and the rules come in two answers, and a rule can change between them. New flags beside
+old rules would make a member look like an admin. The device therefore keeps, for each library, the
+rules that its flags belong to. These are the rules of the groups that arrived between two lists
+with the same flags. The role is told when those rules and the newest ones give the same role. With
+new flags it is not known until the groups and one more list have arrived.
+
+**The groups on the device.** The row `groups` of the table `meta` holds the answer of
+`GET /v1/groups`, and the row `rules` holds the rules that the flags belong to. A list of the
+libraries that has a group sets the row `groups due`, and the lane of the groups asks while it is
+there. If a group has another version than the stored one, or its flags belong to no known rules,
+the device asks for the list of the libraries once more. A group that is missing from the answer
+keeps its record until the list lacks its library. A change of a role or a rule therefore reaches an
+open tab with the next list, which is at most 30 seconds away.
+
+**The dialog of a group.** `frame/group.tsx` creates a group, changes its name, its description and
+its two rules, adds, promotes and removes a member, hands the group over and deletes it. Each
+control is there only with its right. An open question goes away with the right to its answer. A
+text that the user types while a change is under way stays in its field. The server has no route
+that lists the members, so the owner types the account id of a person. A person finds their own id
+in this dialog and under "New group".
+
+`Client.group` in `host/tab.ts` sends such a change once and never puts it into the outbox. Without
+a connection the dialog says that the change needs the server. The client does not repeat a request
+without an answer, because the server may have made the change. A browser can repeat it by itself
+when the connection breaks before the answer begins. The version stops a second change of a group.
+Nothing stops a second creation, so one press can then make several groups. With or without an
+answer the worker asks for both lists. After an answer it answers the tab when the new groups are
+stored, or after 5 seconds. The next change then names the new version.
+
+**A group that is gone.** The page names each library that left the list and says that the group was
+deleted or the user was removed. The server does not tell the two apart. The line goes when the
+library is back in the list. What happens to the copy and to the edits is under
+[lost access](#an-ended-session-an-order-and-lost-access).
 
 ### Identifiers, files of references and export
 
@@ -2143,9 +2203,12 @@ session this way.
 - **A file that is being stored.** `losses` does not name a file that another tab is still storing, or
   one that its own tab has not stored after 5 seconds. The sign-out drops it, and `attach` answers
   `signing out`.
-- **The names of accounts and groups.** No answer of the server that the client reads holds
-  them. The page shows the last six digits of the id of the library, and of the account that added
-  an entry or made an annotation. For the account of the user it says "you".
+- **The names of accounts.** No answer of the server that the client reads holds them. The page
+  shows the last six digits of the id of the account that added an entry or made an annotation. For
+  the account of the user it says "you".
+- **Members of a group.** The client cannot list them, invite a person or let a member leave,
+  because the server has no route for it. An admin whose role is
+  [not known](#groups-and-rights) cannot change the settings of the group.
 - **References.** The client does not notice that a found item is in the library already. It reads
   and writes no other format than RIS and BibTeX, and it adds no file that a file of references
   names.
