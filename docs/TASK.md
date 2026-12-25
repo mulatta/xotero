@@ -160,6 +160,9 @@ answers, so they come before the candidate as well.
 | 1326 | Copies and sign-out: a disabled account, the stored copy that stays, a file that is being stored, a device that is not ready | 1205, 1313 | A trial plays each case in Chromium and Firefox, and the two device rules of ADR 1005 hold |
 | 1327 | Notes: one change to decide, images below their note, and the line about a deletion in parts | 1304, 1313 | No text that the user saw as saved is lost without a choice, and a note that is deleted for good takes its images |
 
+The server part of 1322 is done. [API.md](API.md#a-new-group) describes the id of a new group and the
+[members](API.md#members-of-a-group). The client does not use them yet.
+
 ## Phase 4: alpha candidate
 
 | Task | Work | Needs | Done when |

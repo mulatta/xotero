@@ -190,7 +190,14 @@ return an error and never fall back to a permissive default.
 Group roles are owner, admin, and member. Group lifecycle, membership, and
 ownership transitions live under `/v1/groups`. The row of each of these
 routes names the role that it needs, and the store compares it with the role
-of the session's user in the transaction that makes the change.
+of the session's user in the transaction that makes the change. A member may
+also remove their own membership.
+
+The client chooses the ID of a new group, so a request that is repeated makes one
+group. `group_creations` has a row for each ID, with the account that sent it and a
+fingerprint of the other values, as `outcomes` has for a command. Its primary key
+makes a second request with the ID wait for the first. The row stays when the group
+is deleted, so a late repeat does not make the group again.
 
 ## Data model
 
@@ -199,7 +206,8 @@ The tables `object`, `deletion`, `setting`, `fulltext`, `file` and
 rows from `files` and queues their keys for the collector.
 
 Every ID of an account, a library, a group, a key, a session, a remembered
-device, an invitation and an audit event is a random UUID.
+device, an invitation and an audit event is a random UUID. The client makes that
+of a group, and the server makes the others.
 
 Security and ownership data is relational, so constraints and transactions
 enforce it:
@@ -207,8 +215,8 @@ enforce it:
 - identity: `users`, `external_identities`, `instance_admins`,
   `invitations`, `bootstrap_state`
 - credentials: `api_keys`, `api_key_libraries`
-- libraries: `library`, `personal_libraries`, `groups`, `group_memberships`,
-  `storage_policy`
+- libraries: `library`, `personal_libraries`, `groups`, `group_creations`,
+  `group_memberships`, `storage_policy`
 - sessions: `sessions`, `refresh_tokens`, `authorization_codes`
 - audit: `audit_events`
 - content: `instance`, `cells`, `outcomes`, which
@@ -751,6 +759,16 @@ transaction that adds or removes a reference to a key, or changes its queue
 row, holds it. The cleanup reads its candidates without a lock, locks their
 keys and then deletes the rows that are still past their cutoff, so no
 transaction holds an upload row while it waits for a key.
+
+A deletion of a group holds one lock for each of its different files, at most
+5,000 (`MAX_FILES_DELETED`). All transactions of a PostgreSQL server share one table
+of locks. With default settings (`max_connections` 100 and
+`max_locks_per_transaction` 64) the table held 12,854 advisory locks in
+PostgreSQL 16, 13,007 in 17 and 14,874 in 18. Two deletions at the limit fit beside other
+requests, and a test runs them on a PostgreSQL with default settings. Three at
+the same moment do not fit. They fail with `500` and delete nothing, and another
+request that needs a lock at that moment can fail too. A larger
+`max_locks_per_transaction` makes room for more.
 
 ### The collector
 
@@ -1747,7 +1765,7 @@ function without side effects, and it follows the
 cannot decide by itself.
 
 The rights to records and files are the flags of `GET /v1/libraries`. The other rights need the
-role, and no answer of the server names it. The client works it out:
+role. The same answer has it in `role`, which the client does not read yet. The client works it out:
 
 - The owner is the account in `ownerUserID` of the group.
 - Another account is an admin if its flags are those of an admin under the rules of the group and
@@ -1775,16 +1793,17 @@ open tab with the next list, which is at most 30 seconds away.
 **The dialog of a group.** `frame/group.tsx` creates a group, changes its name, its description and
 its two rules, adds, promotes and removes a member, hands the group over and deletes it. Each
 control is there only with its right. An open question goes away with the right to its answer. A
-text that the user types while a change is under way stays in its field. The server has no route
-that lists the members, so the owner types the account id of a person. A person finds their own id
-in this dialog and under "New group".
+text that the user types while a change is under way stays in its field. The client does not ask for
+the list of the members yet, so the owner types the account id of a person. A person finds their own
+id in this dialog and under "New group".
 
 `Client.group` in `host/tab.ts` sends such a change once and never puts it into the outbox. Without
 a connection the dialog says that the change needs the server. The client does not repeat a request
 without an answer, because the server may have made the change. A browser can repeat it by itself
 when the connection breaks before the answer begins. The version stops a second change of a group.
-Nothing stops a second creation, so one press can then make several groups. With or without an
-answer the worker asks for both lists. After an answer it answers the tab when the new groups are
+The worker makes an id for each creation, and the server makes one group for one id. A user who
+presses the button again after no answer came can get a second group. With or without an answer the
+worker asks for both lists. After an answer it answers the tab when the new groups are
 stored, or after 5 seconds. The next change then names the new version.
 
 **A group that is gone.** The page names each library that left the list and says that the group was
@@ -2206,8 +2225,8 @@ session this way.
 - **The names of accounts.** No answer of the server that the client reads holds them. The page
   shows the last six digits of the id of the account that added an entry or made an annotation. For
   the account of the user it says "you".
-- **Members of a group.** The client cannot list them, invite a person or let a member leave,
-  because the server has no route for it. An admin whose role is
+- **Members of a group.** The client does not list them and does not let a member leave, although the
+  server has a route for both. Nobody can invite a person into a group. An admin whose role is
   [not known](#groups-and-rights) cannot change the settings of the group.
 - **References.** The client does not notice that a found item is in the library already. It reads
   and writes no other format than RIS and BibTeX, and it adds no file that a file of references
@@ -2383,7 +2402,7 @@ reserve. It is the memory of the worst request of that kind that was found,
 | `Search` | The search in the text of files | 1 MiB |
 | `Small` | The other requests of an account, a group or an administrator, an upload, a download | 2 MiB |
 | `Text` | The text of a file | 4 MiB |
-| `List` | The lists of libraries, groups, sessions, keys and users, and the deletion of a group | 6 MiB |
+| `List` | The lists of libraries, groups, members, sessions, keys and users, and the deletion of a group | 6 MiB |
 | `Password` | What checks or stores a password | 20 MiB |
 | `Lookup` | A lookup | 20 MiB |
 | `Page` | A page of changes | 24 MiB |

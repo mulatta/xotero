@@ -269,8 +269,13 @@ The test files under `integration/tests/` cover these API areas:
   revocation, the last use of a key and a key that revokes itself
 - `libraries.rs`: `GET /v1/libraries` under a session and under a key, the
   account that it names for each of them and for a member of a group, the
-  lower of a key's flags and of what its owner may do, and a key whose owner
-  left a group and came back
+  role that it names to a session and not to a key, the lower of a key's flags
+  and of what its owner may do, and a key whose owner left a group and came back
+- `groups.rs`: the list of the members for each of them and for nobody else, a
+  member who leaves compared with one who was removed, an owner who hands over
+  first, a creation that is repeated later, at the same time, by another account,
+  with another name and after the group was deleted, and two deletions at the
+  limit of files beside other requests, on a PostgreSQL with default settings
 - `routes.rs` and `permissions.rs`: every row of the
   [table of routes](#the-table-of-routes-and-the-permissions) and every cell
   of the permission table of ADR 1005
@@ -416,7 +421,7 @@ of the invitation page and fails when one names a protocol below the lowest
 accepted one.
 
 `permissions.rs` has one test for each cell of the table in
-[ADR 1005](adr/1005-accounts-and-devices.md#decision), 36 in all. Its table
+[ADR 1005](adr/1005-accounts-and-devices.md#decision), 46 in all. Its table
 `CELLS` names the row, the column and the text of each cell with its test. A
 test reads the table of the ADR when the crate is compiled. It fails when
 the ADR has a cell that `CELLS` lacks, when `CELLS` has one that the ADR
@@ -471,9 +476,7 @@ several MiB off when many processors take part.
 The worst requests of one kind of work run at once, each with a thread and a
 server of its own. No more of them run at one time than the test has
 processors, over all kinds of work, and the harness gives their servers the
-processors in turn. Two requests wait for each other: the deletions of a
-group with 20,000 files. Each takes 20,000 key locks, and the lock table of
-the PostgreSQL of the tests holds one such deletion and not two.
+processors in turn.
 
 Four tests let accounts send their worst requests at once. 24 accounts share
 256 MiB, and 8 share the least total. 16 accounts send only what fills the
