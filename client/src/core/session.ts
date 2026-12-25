@@ -1,6 +1,6 @@
 import type { AccessToken, CommandId, Problem, RefreshToken } from "../api/generated.ts";
 import type { Look, Tx } from "./db.ts";
-import { uuid } from "./ids.ts";
+import { type LocalLibrary, uuid } from "./ids.ts";
 import { continued } from "./log.ts";
 import type { DeviceMs } from "./time.ts";
 import { unsent } from "./upload.ts";
@@ -82,16 +82,22 @@ export function after401(
   return state === "live" ? "refresh" : "login";
 }
 
-export function losses(look: Look, storing: Iterable<string> = []): Losses {
+export function losses(
+  look: Look,
+  storing: Iterable<string> = [],
+  of: LocalLibrary | null = null,
+): Losses {
   const edits = look.all<{ id: Uint8Array }>(
     `select d.id from library l cross join edit d indexed by edit_state
        on d.library = l.id and d.state in ('waiting', 'aside', 'expired', 'refused')
      where not exists(select 1 from upload u where u.edit = d.id) and not ${continued}
+       and l.id = coalesce(?, l.id)
      order by d.seq`,
+    of,
   );
   return {
     edits: edits.map(({ id }) => uuid(id)),
-    files: [...new Set([...unsent(look), ...storing])],
+    files: [...new Set([...unsent(look, of), ...storing])],
   };
 }
 

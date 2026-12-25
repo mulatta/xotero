@@ -4,7 +4,7 @@ import type { LibraryRow } from "../core/read.ts";
 import { useKeptFocus } from "../library/focus.ts";
 import { Alert } from "../ui/alert.tsx";
 import { Button } from "../ui/button.tsx";
-import { useLive } from "../ui/live.ts";
+import { useAnswer, useLive } from "../ui/live.ts";
 import { afterPress } from "../ui/press.ts";
 import { Content } from "./content.tsx";
 import { Decide } from "./decide.tsx";
@@ -72,6 +72,7 @@ export function Library({
   const [isLeaving, setIsLeaving] = useState(false);
   const [group, setGroup] = useState<LibraryId | "new" | null>(null);
   const [gone, forget] = useGone(all);
+  const creation = useAnswer(client, { ask: "creation" }) ?? null;
   const whole = useRef<HTMLDivElement>(null);
   const title = useRef<HTMLHeadingElement>(null);
   useKeptFocus(whole, title);
@@ -270,6 +271,8 @@ export function Library({
         <NewGroup
           client={client}
           state={state}
+          rows={all}
+          kept={creation}
           onMade={(made) => {
             setPicked(made);
             setGroup(null);

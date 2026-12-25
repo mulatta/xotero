@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, test } from "vitest";
-import type { GroupId, LibraryId, UserId } from "../api/generated.ts";
+import type { GroupId, LibraryId } from "../api/generated.ts";
 import type { LibraryRow, StateAnswer } from "../core/read.ts";
 import { rightsOf, type Team } from "../core/rights.ts";
 import type { Client } from "../host/tab.ts";
@@ -164,8 +164,14 @@ describe("the state of the sync", () => {
 });
 
 const headingOf = (html: string) => /<h1[^>]*><bdi>(.*?)<\/bdi>/.exec(html)?.[1];
-const listed = { kind: "personal", write: true, files: true, writeFiles: true } as const;
-const readOnly = rightsOf({ ...listed, state: "open", write: false }, null, null);
+const listed = {
+  kind: "personal",
+  role: "owner",
+  write: true,
+  files: true,
+  writeFiles: true,
+} as const;
+const readOnly = rightsOf({ ...listed, state: "open", write: false });
 
 const row = (more: Partial<LibraryRow>) =>
   ({
@@ -173,7 +179,7 @@ const row = (more: Partial<LibraryRow>) =>
     kind: "personal",
     state: "open",
     team: null,
-    rights: rightsOf({ ...listed, state: more.state ?? "open" }, null, null),
+    rights: rightsOf({ ...listed, state: more.state ?? "open" }),
     shown: true,
     whole: true,
     loading: null,
@@ -238,19 +244,16 @@ describe("the libraries at the side", () => {
   });
 
   test("name a group as the server does, with the role of the user and a way to its settings", () => {
-    const me = "6f2a9c14-3b58-4e07-a1d6-9c4e2f7b5a83" as UserId;
-    const rules = { libraryEditing: "members", fileEditing: "members" } as const;
     const team: Team = {
       group: "b1e7c3a9-4f2d-4c68-8e0b-7a9d1c3e5f24" as GroupId,
       library: group,
-      owner: me,
       version: 1,
       name: "Rivers <b>",
       description: "",
-      rulesOfFlags: rules,
-      ...rules,
+      libraryEditing: "members",
+      fileEditing: "members",
     };
-    const rights = rightsOf({ ...listed, kind: "group", state: "open" }, me, team);
+    const rights = rightsOf({ ...listed, kind: "group", state: "open" });
     const html = shown({}, [row({ library: group, kind: "group", team, rights })]);
     expect(buttons(html).slice(0, 2)).toEqual(["Rivers &lt;b&gt; Owner", "New group"]);
     expect(buttons(html)).toContain("The group Rivers &lt;b&gt;");

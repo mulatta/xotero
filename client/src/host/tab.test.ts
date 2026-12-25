@@ -17,7 +17,7 @@ import {
   tokens,
   until,
 } from "../../test/tabs.ts";
-import type { LibraryId, RecordId, Sha256 } from "../api/generated.ts";
+import type { GroupId, LibraryId, RecordId, Sha256 } from "../api/generated.ts";
 import type { Draft, Many } from "../core/command.ts";
 import type { Losses } from "../core/session.ts";
 import type { ListQuestion, Question } from "../core/read.ts";
@@ -36,6 +36,7 @@ vi.mock("./disk.ts", async () => (await import("../../test/tabs.ts")).disk.modul
 
 const item = "01a28dbe-7900-7c1a-9e44-2b7d5f8a1c03" as RecordId;
 const other = "01a28dbe-7900-7c1a-9e44-2b7d5f8a1c04" as RecordId;
+const group = "b1e7c3a9-4f2d-4c68-8e0b-7a9d1c3e5f24" as GroupId;
 
 let tabs: Tab[] = [];
 const tab = async (setup?: Parameters<typeof openTab>[0]) => {
@@ -173,7 +174,8 @@ describe("a save", () => {
       [client.search(home, "river"), { attachments: null, why: "failed" }],
       [client.unpin(home, item), "failed"],
       [client.dismiss({ edits: [], files: [] }), "failed"],
-      [client.group({ do: "create", name: "Rivers" }), { done: false, why: "unanswered" }],
+      [client.group({ do: "delete", group, version: 1 }), { done: false, why: "unanswered" }],
+      [client.members(group), null],
     ] as const;
     for (const [answer, expected] of calls) {
       expect(await answer).toEqual(expected);

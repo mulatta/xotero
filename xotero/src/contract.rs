@@ -832,6 +832,7 @@ fn limits() -> String {
         ("searchBytes", limits::MAX_QUERY as i64),
         ("searchResults", limits::MAX_RESULTS as i64),
         ("exportRecords", limits::EXPORT_RECORDS as i64),
+        ("filesDeleted", limits::MAX_FILES_DELETED as i64),
     ];
     let mut out = String::from("export const limits = {\n");
     for (name, value) in values {

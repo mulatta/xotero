@@ -531,6 +531,7 @@ const refused: [string, RegExp, Work][] = [
   ],
   ["one library twice", /UNIQUE/, (tx) => library(tx)],
   ["a group without its id", /CHECK/, (tx) => tx.run("update library set kind = 'group'")],
+  ["an unknown role in a library", /CHECK/, (tx) => tx.run("update library set role = 'guest'")],
   ["an unknown state of a library", /CHECK/, (tx) => tx.run("update library set state = 'gone'")],
   [
     "a lost library that is shown",

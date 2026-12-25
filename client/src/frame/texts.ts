@@ -1,4 +1,4 @@
-import type { droppedFields } from "../api/generated.ts";
+import { type droppedFields, limits } from "../api/generated.ts";
 
 const count = (n: number, one: string, many = `${one}s`) =>
   `${n.toLocaleString("en")} ${n === 1 ? one : many}`;
@@ -108,8 +108,6 @@ export const texts = {
     waiting: "The details of this group have not arrived yet.",
     close: "Close",
     role: "Your role",
-    roleUnknown:
-      "Member or admin. The server does not tell this device which, so xotero does not offer what only an admin may do.",
     offline: "A change of a group needs the server, and this device does not reach it.",
     signedOut: "A change of a group needs the server, and you are signed out.",
     working: "Asking the server",
@@ -128,22 +126,34 @@ export const texts = {
     same: "Nothing differs from what the group has.",
     notYours: "Only the owner and the admins of a group change its name and its rules.",
     members: "Members",
-    noList:
-      "The server lists no members and takes no invitations. Ask the person for their account id, and add them with it. They find it under New group.",
+    noMembers: "The list of the members has not arrived.",
+    you: (role: string) => `${role}, you`,
+    nameless: "No name",
+    pick: "Pick a person to change their role, to remove them or to make them the owner.",
+    roleOf: (name: string) => `Role of ${name}`,
+    setRole: "Change the role",
+    addTitle: "Add a person",
+    addAbout: "Ask the person for their account id. They find it under New group.",
     yourId: "Your account id",
     user: "Account id of the person",
     memberRole: "Role",
-    set: "Add or change the role",
+    add: "Add to the group",
     remove: "Remove from the group",
     handOver: "Make the owner",
-    handOverAsk: (id: string) =>
-      `Make the account ${id} the owner? You stay in the group as an admin.`,
-    removeAsk: (id: string) =>
-      `Remove the account ${id}? The copies of this library on their devices are deleted at their next contact with the server.`,
+    handOverAsk: (name: string, id: string) =>
+      `Make ${name} with the account ${id} the owner? You stay in the group as an admin.`,
+    removeAsk: (name: string, id: string) =>
+      `Remove ${name} with the account ${id}? The copies of this library on their devices are deleted at their next contact with the server.`,
     confirm: "Yes",
     cancel: "Cancel",
-    onlyOwner:
-      "Only the owner adds, removes and promotes members. To leave the group, ask the owner to remove you.",
+    onlyOwner: "Only the owner adds, removes and promotes members.",
+    leave: "Leave the group",
+    leaveAbout: (name: string) =>
+      `Leave the group ${name}? The copies of its library on your devices are deleted at their next contact with the server. What you added stays in the library. Only the owner can add you again.`,
+    leaveClean: "No change in this library waits on this device.",
+    leaveWaiting: (waiting: Work, isStored: boolean) =>
+      `${work(waiting)} in this library ${verb(waiting, "waits", "wait")} on this device and will not reach the server. You find ${verb(waiting, "it", "them")} under Changes to decide${isStored ? "" : " until you close this tab"}.`,
+    leaveConfirm: "Leave",
     ownerStays: "The owner cannot leave. Make another member the owner first, or delete the group.",
     delete: "Delete the group",
     deleteAbout: (name: string) =>
@@ -155,10 +165,12 @@ export const texts = {
       about: "You become its owner. Its library starts empty.",
       join: "To join a group of somebody else, send its owner your account id.",
       confirm: "Create",
+      again:
+        "The server has not said whether it made this group. Create asks for the same group again, so there is no second one.",
     },
     gone: (name: string) => `You no longer reach ${name}`,
     goneText:
-      "The group was deleted, or you were removed from it. Its copy on this device is deleted. Changes that the server had not taken wait in Changes to decide.",
+      "The group was deleted, you left it, or you were removed from it. Its copy on this device is deleted. Changes that the server had not taken wait in Changes to decide.",
     wrong: {
       name: "A group needs a name.",
       nameLong: "The name is too long for the server.",
@@ -175,9 +187,10 @@ export const texts = {
       unknown: "The server knows no such account, or the group is gone.",
       conflict:
         "The server refused. The owner cannot be changed or removed here, a new owner has to be a member first, and a disabled account cannot join.",
+      "made before":
+        "An earlier press already made this group, with the name that it had then. Look for it in your libraries. Create now makes another group.",
       invalid: "The server does not take these values.",
-      tooLarge:
-        "The group has too many files to delete at once. Delete some of its files for good first.",
+      tooLarge: `The group has more than ${limits.filesDeleted.toLocaleString("en")} different files, and the server deletes no group with more. Delete some of its files for good first.`,
       failed: "The server failed. Try again later.",
       over: "This tab no longer works with the server. Load the page again.",
     },

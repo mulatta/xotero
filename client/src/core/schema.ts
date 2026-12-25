@@ -17,6 +17,7 @@ create table library(
   kind text not null check(kind in ('personal', 'group')),
   team blob check(length(team) = 16),
   state text not null default 'open' check(state in ('open', 'hidden', 'lost', 'halted')),
+  role text check(role in ('owner', 'admin', 'member')),
   can_write int not null check(can_write in (0, 1)),
   can_read_files int not null check(can_read_files in (0, 1)),
   can_write_files int not null check(can_write_files in (0, 1)),

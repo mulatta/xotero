@@ -13,6 +13,7 @@ CREATE TABLE library(
   kind text not null check(kind in ('personal', 'group')),
   team blob check(length(team) = 16),
   state text not null default 'open' check(state in ('open', 'hidden', 'lost', 'halted')),
+  role text check(role in ('owner', 'admin', 'member')),
   can_write int not null check(can_write in (0, 1)),
   can_read_files int not null check(can_read_files in (0, 1)),
   can_write_files int not null check(can_write_files in (0, 1)),
@@ -172,17 +173,19 @@ CREATE TABLE search(
   text text not null,
   primary key(copy, record)
 ) strict, without rowid;
+insert into meta values('account', X'E2F4A6B81C3D4E5F8A9B0C1D2E3F4A5B');
 insert into meta values('build', 'the build that made this');
+insert into meta values('groups due', 1);
 insert into meta values('life', '0123456789abcdef0123456789abcdef');
 insert into meta values('session', '{"state":"live","access":"xoa0000000000000000000000000000000000000000000000000000000000000000","refresh":"xor0000000000000000000000000000000000000000000000000000000000000000","until":1797675060072}');
 insert into meta values('term', 3);
 insert into epoch values(1, X'3C9E1F527A484D069B215E8F0A6C4D17');
 insert into epoch values(2, X'B7A2D9E41C634F858D0A6E3B5C7F9A21');
-insert into library values(1, X'8D4B6F0A2C1E4A39B7F51E3C5A7D9B02', 'personal', NULL, 'open', 1, 1, 1, 9, -5000, 6);
-insert into library values(2, X'5A0C8E2F9D6B4B17A3C4E6F8A0B2D4C6', 'group', X'5A0C8E2F9D6B4B17A3C4E6F8A0B2D4C6', 'open', 1, 1, 1, 9, -5000, 2);
-insert into library values(3, X'7B1D5F3A0C2E4D6F9A8B000000000001', 'group', X'7B1D5F3A0C2E4D6F9A8B000000000001', 'hidden', 1, 1, 1, 9, -5000, 3);
-insert into library values(4, X'7B1D5F3A0C2E4D6F9A8B000000000002', 'group', X'7B1D5F3A0C2E4D6F9A8B000000000002', 'halted', 1, 1, 1, 9, -5000, 4);
-insert into library values(5, X'7B1D5F3A0C2E4D6F9A8B000000000003', 'group', X'7B1D5F3A0C2E4D6F9A8B000000000003', 'lost', 1, 1, 1, 9, -5000, NULL);
+insert into library values(1, X'8D4B6F0A2C1E4A39B7F51E3C5A7D9B02', 'personal', NULL, 'open', 'owner', 1, 1, 1, 9, -5000, 6);
+insert into library values(2, X'5A0C8E2F9D6B4B17A3C4E6F8A0B2D4C6', 'group', X'5A0C8E2F9D6B4B17A3C4E6F8A0B2D4C6', 'open', 'owner', 1, 1, 1, 9, -5000, 2);
+insert into library values(3, X'7B1D5F3A0C2E4D6F9A8B000000000001', 'group', X'7B1D5F3A0C2E4D6F9A8B000000000001', 'hidden', 'owner', 1, 1, 1, 9, -5000, 3);
+insert into library values(4, X'7B1D5F3A0C2E4D6F9A8B000000000002', 'group', X'7B1D5F3A0C2E4D6F9A8B000000000002', 'halted', 'owner', 1, 1, 1, 9, -5000, 4);
+insert into library values(5, X'7B1D5F3A0C2E4D6F9A8B000000000003', 'group', X'7B1D5F3A0C2E4D6F9A8B000000000003', 'lost', 'owner', 1, 1, 1, 9, -5000, NULL);
 insert into record values(1, 1, X'01A28DBE79007C1A9E44000000000001', 'item');
 insert into record values(2, 1, X'01A28DBE79007C1A9E44000000000002', 'item');
 insert into record values(3, 1, X'01A28DBE79007C1A9E44000000000004', 'note');

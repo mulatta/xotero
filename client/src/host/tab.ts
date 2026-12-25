@@ -1,4 +1,13 @@
-import type { Calls, CommandId, LibraryId, RecordId, Sha256, Tokens } from "../api/generated.ts";
+import type {
+  Calls,
+  CommandId,
+  GroupId,
+  LibraryId,
+  Member,
+  RecordId,
+  Sha256,
+  Tokens,
+} from "../api/generated.ts";
 import type { Base, Draft, Drafted, Many } from "../core/command.ts";
 import type { Life } from "../core/db.ts";
 import type { Answer, LibraryRow, Question, StateAnswer } from "../core/read.ts";
@@ -62,6 +71,7 @@ export interface Client {
   search(library: LibraryId, words: string): Promise<Found>;
   translate<R extends Translation>(route: R, request: Calls[R]["request"]): Promise<Translated<R>>;
   group(change: GroupAsk): Promise<GroupDone>;
+  members(group: GroupId): Promise<readonly Member[] | null>;
   login(tokens: Tokens): Promise<Replies["login"]>;
   dismiss(kept: Kept): Promise<NotDone | null>;
   losses(): Promise<Parting>;
@@ -555,6 +565,11 @@ export async function open(
       request("group", { change }, true).catch((failure) => {
         const why = failure === unanswered ? "unanswered" : whyNot(failure);
         return { done: false, why: why === "failed" ? "unanswered" : why };
+      }),
+    members: (group) =>
+      request("members", { group }).catch((failure) => {
+        whyNot(failure);
+        return null;
       }),
     translate: <R extends Translation>(route: R, asked: Calls[R]["request"]) =>
       request("translate", { route, request: asked } as Asks["translate"]).catch((failure) => ({

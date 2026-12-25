@@ -29,6 +29,8 @@ import type {
 import type { Json, Many } from "./command.ts";
 import {
   begin,
+  creation,
+  holdCreation,
   keepTexts,
   learnLibraries,
   missingText,
@@ -830,14 +832,16 @@ describe("the list of libraries", () => {
   const learn = ({ db }: Home, ...libraries: Library[]) =>
     db.change((tx) => learnLibraries(tx, { epoch: first, account, libraries }));
 
-  test("brings each library with its rights and a copy, loaded in bulk while none is shown", () => {
+  test("brings each library with its role, its rights and a copy, loaded in bulk while none is shown", () => {
     const db = openDb(testDriver(), project);
     const at = { db } as Home;
-    expect(learn(at, home(3, { write: false }), team(0, { files: false })).notice.state).toBe(true);
+    expect(
+      learn(at, home(3, { write: false }), team(0, { role: "admin", files: false })).notice.state,
+    ).toBe(true);
     const libraries = () =>
       db.look((look) =>
         look.all(
-          `select l.uid, l.kind, l.team, l.state, l.can_write, l.can_read_files, l.can_write_files, l.head, c.bulk
+          `select l.uid, l.kind, l.team, l.state, l.role, l.can_write, l.can_read_files, l.can_write_files, l.head, c.bulk
            from library l join copy c on c.library = l.id order by c.id`,
         ),
       );
@@ -847,6 +851,7 @@ describe("the list of libraries", () => {
         kind: "personal",
         team: null,
         state: "open",
+        role: "owner",
         can_write: 0,
         can_read_files: 1,
         can_write_files: 1,
@@ -858,6 +863,7 @@ describe("the list of libraries", () => {
         kind: "group",
         team: bytes("b1e7c3a9-4f2d-4c68-8e0b-7a9d1c3e5f24"),
         state: "open",
+        role: "admin",
         can_write: 1,
         can_read_files: 0,
         can_write_files: 1,
@@ -866,11 +872,36 @@ describe("the list of libraries", () => {
       },
     ];
     expect(libraries()).toEqual(expected);
-    learn(at, home(4), team(2, { write: false, write_files: false }));
+    learn(at, home(4), team(2, { role: "member", write: false, write_files: false }));
     expect(libraries()).toEqual([
       { ...expected[0], can_write: 1, head: 4 },
-      { ...expected[1], can_write: 0, can_read_files: 1, can_write_files: 0, head: 2 },
+      {
+        ...expected[1],
+        role: "member",
+        can_write: 0,
+        can_read_files: 1,
+        can_write_files: 0,
+        head: 2,
+      },
     ]);
+  });
+
+  test("ends the wait for the answer to a new group that it has, and for no other", () => {
+    const at = opened();
+    const kept = () => at.db.look((look) => creation(look));
+    const [here, elsewhere] = [
+      "b1e7c3a9-4f2d-4c68-8e0b-7a9d1c3e5f24" as GroupId,
+      "c4d8e1f6-5a2b-4c97-8d30-1f6b9e7a2c54" as GroupId,
+    ];
+    at.db.change((tx) => holdCreation(tx, { group: elsewhere, name: "Lakes" }));
+    learn(at, home(0), team(0));
+    expect(kept()).toEqual({ group: elsewhere, name: "Lakes" });
+    const { notice } = at.db.change((tx) => holdCreation(tx, { group: here, name: "Rivers" }));
+    expect([kept(), notice.state]).toEqual([{ group: here, name: "Rivers" }, true]);
+    learn(at, home(0));
+    expect(kept()).toEqual({ group: here, name: "Rivers" });
+    learn(at, home(0), team(0));
+    expect(kept()).toBeNull();
   });
 
   test("loads a library beside a shown one page by page", () => {

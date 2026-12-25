@@ -1,13 +1,16 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { connect, online } from "../../test/online.ts";
 import { groupId } from "../../test/rows.ts";
-import { account, openTab, pass, refusal, reset, type Tab, until } from "../../test/tabs.ts";
-import type { Group, GroupId, UserId } from "../api/generated.ts";
+import { alice } from "../../test/server.ts";
+import { account, disk, openTab, pass, refusal, reset, type Tab, until } from "../../test/tabs.ts";
+import type { Group, GroupId, Member, UserId } from "../api/generated.ts";
+import type { Creation } from "../core/copy.ts";
 import type { GroupAsk, GroupDone } from "./owner.ts";
 
 vi.mock("./disk.ts", async () => (await import("../../test/tabs.ts")).disk.module);
 
 const group = "b1e7c3a9-4f2d-4c68-8e0b-7a9d1c3e5f24" as GroupId;
+const other = "c4d8e1f6-5a2b-4c97-8d30-1f6b9e7a2c54" as GroupId;
 const user = "9c4e7a02-6d1b-4f58-a3e9-0b7d5c2f8e14" as UserId;
 const done = () => new Response(null, { status: 204 });
 let one: Tab;
@@ -71,33 +74,31 @@ const sent = () => asked.map(({ token: _, ...rest }) => rest);
 describe("a change of a group", () => {
   test("goes to its route with the version that the user saw", async () => {
     const created = () => Response.json({ groupID: group, libraryID: groupId }, { status: 201 });
-    answers = [created, created];
+    answers = [created];
     const rules = { libraryEditing: "admins", fileEditing: "none" } as const;
     const all: GroupAsk[] = [
-      { do: "create", name: "Rivers" },
-      { do: "create", name: "Rivers" },
+      { do: "create", group: other, name: "Rivers" },
       { do: "change", group, version: 3, change: { description: "What flows", ...rules } },
       { do: "member", group, version: 4, user, role: "admin" },
       { do: "remove", group, version: 5, user },
       { do: "hand over", group, version: 6, user },
-      { do: "delete", group, version: 7 },
+      { do: "leave", group, version: 7, user },
+      { do: "delete", group, version: 8 },
     ];
     const made = [];
     for (const each of all) {
       made.push(await ask(each));
     }
     expect(made).toEqual(
-      [groupId, groupId, null, null, null, null, null].map((made) => ({ done: true, made })),
+      [groupId, null, null, null, null, null, null].map((made) => ({ done: true, made })),
     );
-    const uuid = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
-    const body = { groupID: expect.stringMatching(uuid), name: "Rivers" };
-    const [first, second] = asked
-      .slice(0, 2)
-      .map((each) => (each.body as { groupID?: string }).groupID);
-    expect(first).not.toBe(second);
     expect(sent()).toEqual([
-      { method: "POST", path: "/v1/groups", match: null, body },
-      { method: "POST", path: "/v1/groups", match: null, body },
+      {
+        method: "POST",
+        path: "/v1/groups",
+        match: null,
+        body: { groupID: other, name: "Rivers" },
+      },
       {
         method: "PATCH",
         path: `/v1/groups/${group}`,
@@ -122,7 +123,13 @@ describe("a change of a group", () => {
         match: '"6"',
         body: { ownerUserID: user },
       },
-      { method: "DELETE", path: `/v1/groups/${group}`, match: '"7"', body: null },
+      {
+        method: "DELETE",
+        path: `/v1/groups/${group}/members/${user}`,
+        match: '"7"',
+        body: null,
+      },
+      { method: "DELETE", path: `/v1/groups/${group}`, match: '"8"', body: null },
     ]);
   });
 
@@ -243,4 +250,116 @@ describe("a change of a group", () => {
     expect(asked).toHaveLength(1);
     two.client.close();
   });
+});
+
+describe("a new group", () => {
+  const create: GroupAsk = { do: "create", group: other, name: "Lakes" };
+  const made = () => Response.json({ groupID: other, libraryID: groupId }, { status: 201 });
+  const lost = () => {
+    throw new TypeError("the connection broke after the request");
+  };
+  const keptIn = async (tab: Tab): Promise<Creation | null> => {
+    const creation = tab.client.watch({ ask: "creation" });
+    const stop = creation.subscribe(() => {});
+    await until(() => creation.get() !== undefined);
+    await pass(500);
+    stop();
+    return creation.get() ?? null;
+  };
+
+  test("is kept until the server answers, and a second try sends the same request", async () => {
+    expect(await keptIn(one)).toBeNull();
+    answers = [lost, () => refusal(503), made];
+    expect(await ask(create)).toEqual({ done: false, why: "not reached" });
+    expect(await keptIn(one)).toEqual({ group: other, name: "Lakes" });
+    expect(await ask(create)).toEqual({ done: false, why: "failed" });
+    expect(await keptIn(one)).toEqual({ group: other, name: "Lakes" });
+    expect(await ask(create)).toEqual({ done: true, made: groupId });
+    expect(await keptIn(one)).toBeNull();
+    const body = { groupID: other, name: "Lakes" };
+    expect(asked.map((each) => each.body)).toEqual([body, body, body]);
+  });
+
+  test("is known to a page that opens after the first one ended before the answer", async () => {
+    answers = [() => new Promise<Response>(() => {})];
+    void one.client.group(create);
+    await until(() => asked.length === 1);
+    one.client.close();
+    await pass(5_000);
+    one = await openTab({ who: { account } });
+    expect(await keptIn(one)).toEqual({ group: other, name: "Lakes" });
+  });
+
+  test("whose id the server has used is told apart from other conflicts, and not kept", async () => {
+    answers = [lost, () => refusal(409), () => refusal(409)];
+    await ask(create);
+    expect(await ask({ ...create, name: "Seas" })).toEqual({ done: false, why: "made before" });
+    expect(await keptIn(one)).toBeNull();
+    expect(await ask(rename)).toEqual({ done: false, why: "conflict" });
+  });
+});
+
+describe("a new group on a full disk", () => {
+  test("is made, and a second try still names the same group", async () => {
+    const made = () => Response.json({ groupID: other, libraryID: groupId }, { status: 201 });
+    const create: GroupAsk = { do: "create", group: other, name: "Lakes" };
+    disk.full = true;
+    answers = [() => refusal(503), made];
+    expect(await ask(create)).toEqual({ done: false, why: "failed" });
+    expect(await ask(create)).toEqual({ done: true, made: groupId });
+    expect(asked.map(({ body }) => body)).toEqual([
+      { groupID: other, name: "Lakes" },
+      { groupID: other, name: "Lakes" },
+    ]);
+  });
+});
+
+describe("the people of a group", () => {
+  const people: Member[] = [
+    { userID: user, displayName: "Bob", role: "owner" },
+    { userID: "6f2a9c14-3b58-4e07-a1d6-9c4e2f7b5a83" as UserId, displayName: "Al", role: "member" },
+  ];
+  const listed = async (tab: Tab = one) => {
+    let found: readonly Member[] | null | undefined;
+    void tab.client.members(group).then((answer) => {
+      found = answer;
+    });
+    await until(() => found !== undefined, 120_000);
+    return found;
+  };
+
+  test("come from the server with their names and roles", async () => {
+    answers = [() => Response.json(people)];
+    expect(await listed()).toEqual(people);
+    expect(sent()).toEqual([
+      { method: "GET", path: `/v1/groups/${group}/members`, match: null, body: null },
+    ]);
+  });
+
+  test("are not told when the server refuses, does not answer or knows no session", async () => {
+    answers = [
+      () => refusal(404),
+      () => refusal(507),
+      () => {
+        throw new TypeError("no network");
+      },
+    ];
+    expect([await listed(), await listed(), await listed()]).toEqual([null, null, null]);
+    online.session(1).state = "ended";
+    answers = [() => refusal(401), () => refusal(401)];
+    expect(await listed()).toBeNull();
+    expect(asked).toHaveLength(5);
+  });
+});
+
+test("who leaves the only group gets the answer without a wait for a list of groups", async () => {
+  answers = [
+    () => {
+      online.server.admit(groupId, alice, null);
+      return done();
+    },
+  ];
+  const from = performance.now();
+  expect(await ask({ do: "leave", group, version: 3, user })).toEqual({ done: true, made: null });
+  expect(performance.now() - from).toBeLessThan(2_000);
 });

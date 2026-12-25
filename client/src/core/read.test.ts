@@ -1213,10 +1213,10 @@ test("a library is whole once the text of every note is on the device", () => {
 
 describe("a group", () => {
   const teamId = "b1e7c3a9-4f2d-4c68-8e0b-7a9d1c3e5f24";
-  const sent = (owner: string, more: object = {}) => ({
+  const sent = (more: object = {}) => ({
     groupID: teamId,
     libraryID: groupId,
-    ownerUserID: owner,
+    ownerUserID: alice,
     version: 4,
     name: "Rivers",
     description: "What flows",
@@ -1225,25 +1225,20 @@ describe("a group", () => {
     fileEditing: "none",
     ...more,
   });
-  const stored = (account: string | null, groups: object[]) =>
+  const stored = (role: string, groups: object[]) =>
     write((tx) => {
       group(tx);
-      if (account !== null) {
-        tx.run("insert into meta values('account', ?)", bytes(account));
-      }
+      tx.run("update library set role = ? where kind = 'group'", role);
       tx.run("insert into meta values('groups', ?)", JSON.stringify(groups));
-      const rules = { [groupId]: { libraryEditing: "admins", fileEditing: "none" } };
-      tx.run("insert into meta values('rules', ?)", JSON.stringify(rules));
     });
   const shared = () => known(ask({ ask: "libraries" }).find(({ kind }) => kind === "group"));
 
-  test("has the record that the server sent, and the user's rights by it", () => {
-    stored(alice, [sent(alice)]);
+  test("has the record that the server sent, and the rights of the role that the list named", () => {
+    stored("owner", [sent()]);
     expect(shared()).toMatchObject({
       team: {
         group: teamId,
         library: groupId,
-        owner: alice,
         version: 4,
         name: "Rivers",
         description: "What flows",
@@ -1252,39 +1247,43 @@ describe("a group", () => {
       },
       rights: { role: "owner", settings: true, members: true, remove: true, records: true },
     });
-  });
-
-  test("of another owner gives the user what the flags of the list tell", () => {
-    stored(alice, [sent(bob)]);
-    const flags = (canWrite: number) =>
-      write((tx) =>
-        tx.run(
-          "update library set can_write = ?, can_write_files = 0 where kind = 'group'",
-          canWrite,
-        ),
-      );
-    flags(1);
+    write((tx) => tx.run("update library set role = 'admin' where kind = 'group'"));
     expect(shared().rights).toMatchObject({ role: "admin", settings: true, members: false });
-    flags(0);
-    expect(shared().rights).toMatchObject({ role: "member", settings: false, records: false });
-    write((tx) => tx.run("delete from meta where key = 'rules'"));
-    expect(shared().rights).toMatchObject({ role: null, settings: false, records: false });
+    write((tx) => tx.run("update library set role = 'member' where kind = 'group'"));
+    expect(shared().rights).toMatchObject({ role: "member", settings: false, members: false });
   });
 
-  test("without a record, or without the account, has no role", () => {
-    stored(alice, [sent(alice, { libraryID: homeId })]);
-    expect(shared()).toMatchObject({ team: null, rights: { role: null, members: false } });
-    write((tx) => tx.run("delete from meta where key = 'account'"));
-    write((tx) =>
-      tx.run("update meta set value = ? where key = 'groups'", JSON.stringify([sent(alice)])),
-    );
-    expect(shared()).toMatchObject({ team: { name: "Rivers" }, rights: { role: null } });
+  test("has its role before its record has arrived", () => {
+    stored("admin", [sent({ libraryID: homeId })]);
+    expect(shared()).toMatchObject({ team: null, rights: { role: "admin", settings: true } });
   });
 
   test("the account is the one that the list named", () => {
     expect(ask({ ask: "account" })).toBeNull();
-    stored(alice, []);
+    write((tx) => tx.run("insert into meta values('account', ?)", bytes(alice)));
     expect(ask({ ask: "account" })).toBe(alice);
+  });
+});
+
+describe("what a user who leaves a library has not sent", () => {
+  test("is counted for that library alone", () => {
+    const ids: CommandId[] = [];
+    write((tx) => {
+      const team = group(tx);
+      const [mine, theirs] = [record(tx, home), record(tx, team)];
+      own(tx, mine, "title", "At home");
+      const waiting = own(tx, theirs, "title", "Waiting", { library: team });
+      const refused = own(tx, theirs, "url", "Refused", { library: team });
+      step(tx, refused.seq, "refused");
+      step(tx, own(tx, theirs, "DOI", "Applied", { library: team }).seq, "applied");
+      upload(tx, home, 1, "waiting");
+      upload(tx, team, 2, "waiting");
+      ids.push(waiting.id, refused.id);
+    });
+    const found = ask({ ask: "losses", library: groupId });
+    expect(found.edits).toEqual(ids);
+    expect(found.files).toHaveLength(1);
+    expect(ask({ ask: "losses", library: homeId })).toMatchObject({ edits: [expect.anything()] });
   });
 });
 
@@ -1463,6 +1462,8 @@ describe("a question is asked again", () => {
     tags: { ask: "tags", library: homeId, scope: "all" },
     kept: { ask: "kept" },
     account: { ask: "account" },
+    creation: { ask: "creation" },
+    losses: { ask: "losses", library: homeId },
   };
   const asked = (changes: [LibraryId, "all" | RecordId[]][], state = false) => {
     const notice: Notice = { commit: 1, changes: new Map(changes), state };
@@ -1473,7 +1474,14 @@ describe("a question is asked again", () => {
 
   test("when something that it reads has changed", () => {
     expect(asked([])).toEqual([]);
-    expect(asked([], true)).toEqual(["state", "libraries", "kept", "account"]);
+    expect(asked([], true)).toEqual([
+      "state",
+      "libraries",
+      "kept",
+      "account",
+      "creation",
+      "losses",
+    ]);
     expect(asked([[homeId, [recordId(1)]]])).toEqual([
       "list",
       "ids",
@@ -1485,6 +1493,7 @@ describe("a question is asked again", () => {
       "collections",
       "tags",
       "kept",
+      "losses",
     ]);
     expect(asked([[homeId, "all"]])).toEqual([
       "libraries",
@@ -1498,6 +1507,7 @@ describe("a question is asked again", () => {
       "collections",
       "tags",
       "kept",
+      "losses",
     ]);
     expect(asked([[groupId, "all"]])).toEqual(["libraries", "kept"]);
   });
