@@ -342,8 +342,31 @@
       pkgs.postgresql
     ];
     XOTERO_BIN = pkgs.lib.getExe xotero;
+    XOTERO_TICKET_TRACES =
+      pkgs.runCommand "xotero-ticket-traces"
+        {
+          nativeBuildInputs = [
+            pkgs.jq
+            pkgs.quint
+          ];
+        }
+        ''
+          export HOME=$TMPDIR
+          mkdir -p "$out" traces
+          quint run ${../../spec/tickets.qnt} --main=ticketsServer --init=start --step=play \
+            --invariants exactlyOnce noLie accepted --seed=1 \
+            --max-samples=100 --n-traces=100 --max-steps=25 --out-itf="traces/{seq}.itf.json"
+          # quint writes the time of the run into #meta.
+          for trace in traces/*; do
+            jq --compact-output 'del(."#meta")' "$trace" > "$out/''${trace#traces/}"
+          done
+        '';
+    checkFlags = [ "--include-ignored" ];
     checkPhase = ''
       cargoCheckHook 2>&1 | tee test.log
+      if grep '^test .* \.\.\. ignored' test.log; then
+        exit 1
+      fi
       sed -n 's/^test \(.*\) \.\.\. ok$/\1/p' test.log | LC_ALL=C sort > passed.txt
     '';
     installPhase = ''

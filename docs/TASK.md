@@ -175,6 +175,9 @@ The server part of 1322 is done. [API.md](API.md#a-new-group) describes the id o
 
 1403 is done. [GATE.md](GATE.md#1403-the-s3-client-and-sqlx-09) has the measurements and both decisions.
 
+1405 is done. [TESTING.md](TESTING.md#the-ticket-model-against-the-server) describes the replayer, what
+its sample has to reach and the planted faults.
+
 1404 is done. The [README](../README.md#try-the-demo) has the command, and
 [TESTING.md](TESTING.md#the-demo) says what the check does with it.
 
