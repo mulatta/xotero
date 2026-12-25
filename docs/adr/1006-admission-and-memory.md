@@ -39,8 +39,8 @@ Kept:
 Changed:
 
 - Memory is bounded by the shape of a message. Each message has a limit on bytes
-  and a limit on counts, and is read into types. [API-NEXT.md](../API-NEXT.md#limits)
-  proposes the numbers.
+  and a limit on counts, and is read into types. [API.md](../API.md#limits)
+  has the numbers.
 - The operator sets one total for working memory. Writes, pages, searches and exports
   all take their reserve from it. The server refuses to start if the total is smaller
   than the largest single reserve.

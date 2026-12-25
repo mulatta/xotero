@@ -6,12 +6,11 @@ in `adr/`.
 
 ## Purpose
 
-xotero is a self-hosted, multi-user reference manager. Task 1110 deleted the
-first generation, which served the public Zotero Web API. This file describes
-what is left: accounts, sessions, API keys, groups, the pool, the queues and the
-collector of the bucket. It also describes the first routes of the second
-generation, which store and read [library content](#library-content) and its
-[files](#attachments) and use the [translation server](#translation).
+xotero is a self-hosted, multi-user reference manager. The server keeps
+accounts, sessions, API keys and groups. Its routes store and read
+[library content](#library-content) and its [files](#attachments) and use the
+[translation server](#translation). The [client](#client) keeps a copy of the
+libraries in a browser and works on it with and without a connection.
 
 ## Deployment model
 
@@ -57,8 +56,10 @@ has signed in from the login lock.
 ## Identity and authentication
 
 xotero stores accounts and authenticates them itself. See
-[ADR 0008](adr/0008-account-login-and-header-credentials.md) for the
-reasons and [API.md](API.md#authentication) for the wire contract.
+[ADR 1005](adr/1005-accounts-and-devices.md) for the reasons,
+[ADR 0008](adr/0008-account-login-and-header-credentials.md) for the choice
+of accounts and header credentials that it keeps, and
+[API.md](API.md#authentication) for the wire contract.
 
 An account is a row in `users` with a username that is unique without
 regard to case, a display name and a personal library. Its password is an
@@ -78,9 +79,9 @@ Accounts come from two places, and both give the account a password.
   password on xotero's invitation page, and that request creates the
   account.
 
-No administration route creates an account. An account that an earlier
-version created with an external identity and no password
-stays in the database, and `xotero user set-password` gives it a password.
+No administration route creates an account. After
+`xotero restored --passwords reset` no account has a password, and
+`xotero user set-password` gives an account one.
 
 `xotero user set-password` replaces a password. It clears the login lock,
 deletes the account's trusted devices and ends the account's sessions.
@@ -205,9 +206,8 @@ is deleted, so a late repeat does not make the group again.
 
 ## Data model
 
-The tables `object`, `deletion`, `setting`, `fulltext`, `file` and
-`pending_uploads` of the Zotero API are gone. Deleting a group removes its
-rows from `files` and queues their keys for the collector.
+Deleting a group removes its rows from `files` and queues their keys for the
+collector.
 
 Every ID of an account, a library, a group, a key, a session, a remembered
 device, an invitation and an audit event is a random UUID. The client makes that
@@ -258,9 +258,10 @@ The account page shows four more facts, and each costs as little as it can:
 
 ## Library content
 
-Commands, the change feed and the text of a note are the first routes of the
-second generation. [ADR 1002](adr/1002-commands-and-change-feed.md) gives the
-reasons, and [API.md](API.md#records-of-a-library) holds the wire contract.
+Three routes store and read the content of a library: commands, the change
+feed and the text of a note. [ADR 1002](adr/1002-commands-and-change-feed.md)
+gives the reasons, and [API.md](API.md#records-of-a-library) holds the wire
+contract.
 
 ### Tables
 
@@ -511,7 +512,8 @@ Each process listens on a Unix socket that a systemd socket unit owns:
 xotero with mode 0600, so no other user and neither translation process can
 connect to it. systemd passes the socket as file descriptor 3, and the
 translation server takes it from `NODE_CONFIG` as `{"port": {"fd": 3}}`. A
-process starts at the first connection. A Unix socket is the transport
+deployment without systemd passes each process its listening socket as file
+descriptor 3 itself. A process starts at the first connection. A Unix socket is the transport
 because the process for files has no network at all, loopback included.
 
 `pkgs.translation-server` changes two places of the pinned source. The limit
@@ -1242,7 +1244,7 @@ second one that no build has.
 
 ### The log of edits
 
-[API-NEXT.md](API-NEXT.md#what-the-client-keeps) says what a client may do with an edit.
+[API.md](API.md#the-outbox) says what a client may do with an edit.
 `core/log.ts` does it, and each edit is in one of these states:
 
 | State | Meaning | Its text |
@@ -2513,16 +2515,14 @@ session this way.
 - **The names of accounts.** No answer of the server that the client reads holds them. The page
   shows the last six digits of the id of the account that added an entry or made an annotation. For
   the account of the user it says "you".
-- **Members of a group.** The client does not list them and does not let a member leave, although the
-  server has a route for both. Nobody can invite a person into a group. An admin whose role is
-  [not known](#groups-and-rights) cannot change the settings of the group.
+- **Members of a group.** Nobody can invite a person into a group. The owner adds a member by the
+  id of the account.
 - **References.** The client does not notice that a found item is in the library already. It reads
   and writes no other format than RIS and BibTeX, and it adds no file that a file of references
   names.
 - **Notes.** The editor has no tables, rules or colours. A note that has them is shown, and an
   edit removes them. Two people cannot write one note at once, and the client merges no texts.
-- **Images of a note.** The item of the note lists each image as a file, and a note that is deleted
-  leaves its images. An image is not resized, and its bytes are fetched whole.
+- **Images of a note.** An image is not resized, and its bytes are fetched whole.
 - **Moving a file.** A file or a note cannot be moved from one item to another.
 - **Dragging out of a collection.** An item goes into a collection by dragging, and leaves it by the
   menu, the button or the keys only.
@@ -2538,7 +2538,7 @@ session this way.
 - **A login beside unsaved work.** Without "Remember this device" the login page takes the
   place of the client in the tab. The browser warns first, and what waited in the tab is lost.
 
-[TASK.md](TASK.md#phase-2-client-core) has the order of these tasks. The
+The [roadmap](ROADMAP.md#alpha-scope) says which of these are planned. The
 [tests of the client](TESTING.md#the-client-without-a-browser) say what proves the rest.
 
 ## Migrations
@@ -2556,8 +2556,9 @@ session this way.
   superuser can run `CREATE EXTENSION btree_gin` in the database first. A
   database that holds only the functions of an extension still counts as
   empty.
-- A database whose migration ledger holds a version below 1000 is a database
-  of the first generation. `migrate`, `init`, `serve` and
+- A database whose migration ledger holds a version below 1000 comes from a
+  revision up to the tag `pre-0.0.1`, the first generation, which served the
+  Zotero Web API. `migrate`, `init`, `serve` and
   `maintenance gc --once` exit with status 1 and a message that names the
   first generation, before any write and before the listener opens.
   [ADR 1009](adr/1009-hard-break-before-alpha.md) decides that xotero neither
@@ -2599,7 +2600,7 @@ NixOS module option.
 | Startup connects and tries the advisory lock | 30 s, then exit 1 | Fixed |
 | Ping of the locked startup connection, once a second | 5 s, then exit 1 | Fixed |
 | Connection acquire from the server pool. The bound covers the wait for a place in the rotation by account and the wait for the connection | 30 s | `XOTERO_DB_POOL_ACQUIRE_TIMEOUT_SECONDS` (`databasePoolAcquireTimeoutSeconds`) |
-| A data API write waits to be admitted: for one account and one library one write runs and one more may read its body | The acquire timeout, then 503 with `Retry-After: 1` | Follows `XOTERO_DB_POOL_ACQUIRE_TIMEOUT_SECONDS` |
+| A write to a library waits to be admitted: for one account and one library one write runs and one more may read its body | The acquire timeout, then 503 with `Retry-After: 1` | Follows `XOTERO_DB_POOL_ACQUIRE_TIMEOUT_SECONDS` |
 | Writes waiting to be admitted, answered with 503 and `Retry-After: 1` past either | 256 of one account, 4096 in all | Fixed |
 | A write or a group change waits for its library's turn before it opens a transaction | The acquire timeout, then 503 with `Retry-After: 1` | Follows `XOTERO_DB_POOL_ACQUIRE_TIMEOUT_SECONDS` |
 | Server pool size | 10 connections | `XOTERO_DB_POOL_MAX_CONNECTIONS` (`databasePoolMaxConnections`) |
@@ -2629,7 +2630,7 @@ A response has a deadline on its total time only while another request waits for
 Behind a proxy that buffers responses the wait never starts, because the
 proxy takes the whole response.
 
-Request header reads and request body reads have no deadline. A data API write is
+Request header reads and request body reads have no deadline. A write to a library is
 admitted after authorization and before its body is read, so a write that
 waits for admission holds neither body bytes nor a connection. Library turns
 rotate by account, in arrival order within an account, and a turn is held
@@ -2639,9 +2640,9 @@ credential before it is authenticated, or a class for anonymous pages,
 readiness and the collector. At most as many checkouts as the
 pool has connections are out, and a place is given back once its connection
 is back in the pool. The memory of requests goes round in the same way. All
-these queues live in the serving process. [ADR 0009](adr/0009-writes-wait-before-they-hold.md),
-[ADR 0010](adr/0010-pool-connections-by-account.md) and
-[ADR 0011](adr/0011-write-work-in-turns.md) give the reasons. PostgreSQL enforces the
+these queues live in the serving process. [ADR 1006](adr/1006-admission-and-memory.md)
+gives the reasons. It keeps the queues of [ADR 0009](adr/0009-writes-wait-before-they-hold.md)
+and [ADR 0010](adr/0010-pool-connections-by-account.md), which hold the measurements. PostgreSQL enforces the
 statement and lock timeouts on server pool connections. It cancels the
 statement, and xotero rolls back the transaction. xotero sets both timeouts
 with `SET` when the pool opens a connection, after the URL's `options` and the

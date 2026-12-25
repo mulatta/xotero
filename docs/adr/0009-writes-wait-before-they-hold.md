@@ -1,8 +1,8 @@
 # ADR 0009: Writes wait before they hold a body or a connection
 
 - Status: Accepted
-- Replaced by: [ADR 1006](1006-admission-and-memory.md). The code still follows this record, and
-  no route writes to a library since task 1110
+- Replaced by: [ADR 1006](1006-admission-and-memory.md), which keeps the admission of a
+  write and the turns by account
 - Date: 2026-12-17
 - Supersedes: [ADR 0006](0006-no-request-in-flight-limit.md)
 - Extended by: [ADR 0010](0010-pool-connections-by-account.md) and

@@ -230,7 +230,7 @@ expiry, an outcome kept only as long as the command is valid, no check for a tim
 of the clock, the expiry checked before the remembered outcome, a server that trusts a
 clock that went back, and no day of tolerance.
 
-Writing the model down found three gaps, which [the API](../API-NEXT.md) closes. A
+Writing the model down found three gaps, which [the API](../API.md) closes. A
 command that builds on one put aside has to go with it. An edit of a text that the
 server never received is a conflict on the device. An answer that arrives after the
 purge of its record must not bring a value back.
@@ -286,7 +286,7 @@ to test these points.
 - Deletions take space forever. Removing them needs a rule for clients that
   return after it.
 - A purge deletes a record with every record below it, and its digest names
-  the cells of all of them. [API-NEXT.md](../API-NEXT.md#commands) has the
+  the cells of all of them. [API.md](../API.md#digest-of-a-purge) has the
   rule.
 - Every cell carries a version of 16 bytes. 100,000 items give millions of
   cells. The size and the write cost have to be measured in the prototype.

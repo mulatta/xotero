@@ -13,7 +13,7 @@ The signature includes the signing time, so each URL differed. The browser
 caches by URL, so it downloaded the whole file again on every reopen. RustFS
 sent an `ETag` and `Last-Modified` but no `Cache-Control`.
 
-The [large PDF measurement](../TESTING.md#large-pdf-open) put the download at
+The large PDF measurement, in `docs/TESTING.md` of the revision `pre-0.0.1`, put the download at
 about 270 ms of a 3 s reopen of a 21 MB file on loopback. Over a 50 Mbit/s
 link the same download takes about 3.4 s.
 
@@ -48,7 +48,7 @@ has issued, plus 60 seconds, before deletion.
 - A reopen within the reuse window can read the PDF from the browser cache.
   The binary defaults to 300 seconds, giving about 3 minutes of reuse.
   The NixOS module defaults to 120 seconds, which disables reuse.
-- The [packaged Web Library](../UPSTREAM.md#opening-a-stored-attachment)
+- The packaged Web Library, as `docs/UPSTREAM.md` of the revision `pre-0.0.1` records,
   now requests a URL when the user opens an attachment. It shares only
   pending requests. The server keeps the same 120-second margin.
 - The browser decides what it caches. Chromium stores one response only up

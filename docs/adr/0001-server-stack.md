@@ -1,7 +1,7 @@
 # ADR 0001: Server stack and protocol boundaries
 
 - Status: Accepted
-- Replaced by: [ADR 1001](1001-server-stack-and-boundaries.md). The code still follows this record
+- Replaced by: [ADR 1001](1001-server-stack-and-boundaries.md), which keeps the stack
 - Date: 2026-07-24
 
 ## Context

@@ -1,12 +1,11 @@
 # ADR 0008: xotero accounts and a header credential on every request
 
-- Status: Accepted. The alpha scope is in the code. The code differs from
-  this record in two places. The boot page keeps its delete version
-  adapter. The stream also accepts the origin
-  that `XOTERO_WEB_LIBRARY_ORIGIN` names, or the API origin without it. The
+- Status: Accepted. The
   [roadmap](../ROADMAP.md#what-happens-to-the-earlier-plan) lists what
-  remains.
-- Replaced by: [ADR 1005](1005-accounts-and-devices.md). The code still follows this record
+  became of the parts that were not built.
+- Replaced by: [ADR 1005](1005-accounts-and-devices.md), which keeps the accounts, the
+  sessions and the header credentials. Task 1110 deleted the boot page and the stream that
+  this record names
 - Date: 2026-12-14
 - Supersedes: the session, identity proxy and login session decisions of
   [ADR 0002](0002-web-library-client.md), and the sign-in and CSRF decisions

@@ -15,7 +15,7 @@ Buffered request bodies share a byte budget. A JSON list page holds at most
 Nothing bounds how many requests wait at once.
 
 Task 35 left open whether alpha needs that bound and asked for the
-[browser journey baselines](../TESTING.md#browser-journey-baselines) to
+browser journey baselines, in `docs/TESTING.md` of the revision `pre-0.0.1`, to
 decide it. Before measuring, the decision was written down: keep no limit if
 one browser stays well under the pool size, and revisit if one browser holds
 10 or more requests to xotero for longer than a brief burst.

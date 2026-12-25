@@ -101,9 +101,8 @@ Firefox.
 1306 is built except where the server has no route or no answer for it.
 [DESIGN.md](DESIGN.md#groups-and-rights) describes it, and a
 [trial](TESTING.md#groups-and-roles-in-a-browser) compares the screens and the server with the
-permission table in Chromium and Firefox. No answer names the role of the user, so the client
-does not offer an admin the settings of a group under two of the six pairs of editing rules.
-The members of a group cannot be listed or invited, and a member cannot leave.
+permission table in Chromium and Firefox. Task 1322 added the role, the list of the members and
+leaving. A person still cannot be invited into a group.
 
 1307 is done. [DESIGN.md](DESIGN.md#identifiers-files-of-references-and-export) describes the
 dialogs and what each says when the service or the connection is missing. A
@@ -168,7 +167,7 @@ Tasks of one stage that need nothing from each other run at the same time. 1311,
 ### Decisions of 2026-12-25
 
 The owner decided the points that the tasks before had left open. The
-[roadmap](ROADMAP.md#decisions-the-owner-has-to-make) lists them. They change what the server
+[roadmap](ROADMAP.md#decisions-of-the-owner) lists them. They change what the server
 answers, so they come before the candidate as well.
 
 | Task | Work | Needs | Done when |
@@ -247,4 +246,4 @@ its sample has to reach and the planted faults.
 
 ## The old code
 
-Task 1110 deleted it, after task 1120. [DESIGN.md](DESIGN.md) describes what is left.
+Task 1110 deleted it, after task 1120.

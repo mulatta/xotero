@@ -1,8 +1,8 @@
 # ADR 0011: Writes take turns for working memory
 
 - Status: Accepted
-- Replaced by: [ADR 1006](1006-admission-and-memory.md). The code still follows this record, and
-  no route writes to a library since task 1110
+- Replaced by: [ADR 1006](1006-admission-and-memory.md), which keeps the turns and
+  replaces the reserve of four times the body
 - Date: 2026-12-17
 - Extends: [ADR 0009](0009-writes-wait-before-they-hold.md)
 

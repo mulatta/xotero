@@ -4,16 +4,15 @@ A self-hosted, multi-user reference manager. One deployment holds many users
 and their groups, with no third-party cloud. Metadata lives in PostgreSQL and
 attachment bytes live in S3-compatible storage.
 
-The first generation served the Zotero Web API and is deleted. Its last
-revision has the tag `pre-0.0.1`. What is left is the part that the second
-generation is built on: accounts, sessions, API keys, groups and the collector
-of the bucket. The server keeps records and files behind a [new API](docs/API.md).
-The client in `client/` finds, adds, changes and deletes the items of a library,
-with and without a connection.
+The server keeps records and files behind an [API](docs/API.md) of its own.
+The client in `client/` runs in Chromium and Firefox. It keeps a copy of each
+library on the device, so a user finds, adds, changes and deletes items with
+and without a connection.
 
-> **Status: in active development (pre-1.0).** Interfaces, the schema, and the
-> deployment surface may still change without notice. This pre-alpha server has
-> not received a security audit.
+> **Status: alpha candidate.** No release exists yet. The API, the schema and
+> the options of the NixOS module can still change, and the server has not
+> received a security audit. [Status](#status) says what works and what does
+> not.
 >
 > See [`docs/ROADMAP.md`](docs/ROADMAP.md) for the release plan and debt list, and
 > [`docs/DESIGN.md`](docs/DESIGN.md) for how the system works.
@@ -50,6 +49,17 @@ follow [Deployment](#deployment).
 ## How it works
 
 - **Server.** A Rust/axum service backed by PostgreSQL.
+- **Client.** Static files that any web server can serve. With "Remember this
+  device" the client keeps the libraries in the browser and starts without a
+  connection. Without it nothing stays on the device.
+- **Sync.** The client sends each edit as a command that names the version
+  the user saw. The server applies the command, or refuses it and the client
+  keeps the text for the user to decide.
+- **Files.** The browser sends the bytes of a file to the bucket and reads
+  them from there, with requests that the server signs.
+- **Lookup, import and export.** Zotero's translation server finds an item by
+  DOI, ISBN, PMID or arXiv id and converts RIS and BibTeX. It runs as two
+  sandboxed processes, and a deployment can leave it out.
 - **Accounts.** xotero stores accounts with Argon2id password hashes and
   serves its own login page. A server command registers the first
   administrator, and further users join through invitations. Email is never
@@ -64,7 +74,7 @@ follow [Deployment](#deployment).
   after 7 days unless its user chooses another expiry. A revoked key stops
   working on the next request.
 
-The [API contract](docs/API.md) describes current behavior.
+[API.md](docs/API.md) holds the wire contract and the rules for a client.
 
 ## Flake outputs
 
@@ -122,6 +132,8 @@ the client and the API on two host names. You bring these things:
          origin = "https://library.example.test";
        };
 
+       translationServer.enable = true; # lookup, import and export
+
        s3 = {
          endpoint = "https://s3.example.test";
          region = "us-east-1";
@@ -167,6 +179,10 @@ the client and the API on two host names. You bring these things:
    The module sets the body limit and the buffering for the API. If you already
    have a location `/` on that virtual host, the evaluation names the lines that
    you have to remove from it.
+
+   `translationServer.enable` starts the two translation processes. A lookup
+   sends the identifier to public catalogues. Without the option the client
+   says that lookup, import and export are not available.
 3. Switch to the configuration. The switch reports that `xotero.service` failed,
    because the service ends with status 78 until the next step is done.
 4. [Register the first administrator](#register-the-first-administrator).
@@ -177,9 +193,6 @@ for the three origins. The module writes them into the settings of the client,
 into its content security policy and into the list of origins that may receive a
 session. An evaluation fails for an origin that no browser could use, and for a
 port on which nginx does not listen.
-
-An update of the flake input brings the new client too. An open page keeps
-running and offers the update.
 
 Without `client.enable` the module configures no nginx.
 [Use another proxy](#use-another-proxy) says what the proxy has to do then.
@@ -258,9 +271,10 @@ To serve the client with another web server, list its origin in
 
 ### Register the first administrator
 
-The database of the service user and the bucket must be empty. Databases of
-the first generation and from earlier development versions are unsupported.
-xotero rejects them before changing the database or bucket.
+The database of the service user and the bucket must be empty. xotero does
+not take the database of an earlier development version. That includes every
+revision up to the tag `pre-0.0.1`, which served the Zotero Web API. xotero
+refuses such a database before it changes the database or the bucket.
 
 The database needs the PostgreSQL extension `btree_gin`, which ships with
 PostgreSQL. Some distributions put it in a separate contrib package. `init`
@@ -270,9 +284,9 @@ module needs no step. For a role that does not own its database, run
 `CREATE EXTENSION btree_gin` in the database as a superuser first. Otherwise
 `init` exits with status 1 and a message that names the extension.
 
-Run the following with the `xotero` binary from the configured package. Put
-the administrator's password in a file that the service user can read.
-`init` drops one trailing newline from the file.
+Run `init` with the `xotero` binary of the configured package. Put the
+administrator's password in a file that the service user can read. `init`
+drops one trailing newline from the file.
 
 ```sh
 sudo -u xotero env XOTERO_DATABASE_URL='postgres:///xotero?host=/run/postgresql' \
@@ -281,7 +295,9 @@ sudo -u xotero env XOTERO_DATABASE_URL='postgres:///xotero?host=/run/postgresql'
 sudo systemctl start xotero.service
 ```
 
-The administrator then signs in at `/v1/account` on the public URL.
+The administrator then signs in to the client at `client.origin`. The account
+page at `/v1/account` on the public URL lists the sessions and the API keys
+of an account and changes its password.
 
 `init` applies the database baseline and then registers the first administrator
 in an account transaction. It prints the allocated user ID. Run it once per
@@ -340,6 +356,8 @@ write a new password to a file and run
 `xotero user set-password --username bob --password-file <path>`. The
 command also ends the account's sessions and forgets its devices.
 
+### Memory and health probes
+
 `memoryBytes` is the resident memory that the server stays below, 512 MiB by
 default. Requests wait for each other when it is taken, and one that waits
 for 30 seconds gets `503` with `Retry-After`. A larger total lets more
@@ -356,33 +374,75 @@ the server's credentials. It returns `204` when both checks succeed within two
 seconds, or `503` when either fails. Grant `s3:ListBucket` for that bucket to use
 the readiness probe.
 
+### Update
+
+Update the flake input and switch to the configuration:
+
+```sh
+nix flake update xotero
+```
+
+- The switch restarts the server. Requests in flight get up to 20 seconds to
+  finish.
+- nginx serves the new client at once. A page that is open keeps running. It
+  looks for a new client at each start and once an hour. When it has found
+  one, it says "An update is ready". The user presses "Update now", or the
+  page updates when none of its tabs is visible. Edits that wait for the
+  server stay on the device through the update.
+- A client that is too old for the server gets `426`. It stops syncing, keeps
+  its edits and asks for the update.
+- The database has one schema so far, so an update has no migration step.
+
 ### Back up and restore
 
-These instructions apply to installations initialized with
-`1000_baseline.sql`.
+A backup is a dump of the database and a copy of the bucket, both taken while
+the server and the collector are stopped.
 
-Stop the serving process and pause scheduled blob collection before taking a
-backup. Wait for any running collector to exit. The NixOS module runs the
-collector from `xotero-gc.timer`, hourly by default.
-`systemctl stop xotero-gc.timer xotero-gc.service` pauses the schedule and ends
-a running collector. A blob that collector claimed is deleted by the next run.
-Each run also lists the whole bucket and queues the uploads of this database
-that arrived too late to be used.
+1. Stop the server and the collector. The command also ends a collector that
+   runs. The next run deletes a blob that this collector had claimed.
 
-The collector deletes nothing from a bucket that has the mark of another database, or
-a mark that cannot be read. A new database beside a bucket that is in use therefore
-gets no space back. Each run then warns in the journal and says how many keys wait. Check
-the name of the bucket. If no other installation uses it, stop the server and the
-collector and run [`xotero restored`](#restore-a-backup) with `--take-over-bucket`. The
-command also ends every session and API key.
+   ```sh
+   systemctl stop xotero.service xotero-gc.timer xotero-gc.service
+   ```
 
-Start the timer again after the backup. Set
-`services.xotero.blobCollection.schedule` to change the schedule, or set
-`services.xotero.blobCollection.enable` to false and run
-`xotero maintenance gc --once` yourself. Keep the database dump and
-bucket copy from the same maintenance window. The database dump holds the
-accounts and their password hashes. Back up the deployment configuration
+2. Dump the database in the custom format of PostgreSQL.
+
+   ```sh
+   sudo -u xotero pg_dump --format=custom xotero > xotero.dump
+   ```
+
+3. Copy every object of the bucket with the client of your bucket, for
+   example:
+
+   ```sh
+   aws s3 sync --endpoint-url https://s3.example.test \
+     s3://xotero /var/backup/xotero-bucket
+   ```
+
+4. Start the server and the timer again.
+
+   ```sh
+   systemctl start xotero.service xotero-gc.timer
+   ```
+
+Keep the dump and the copy of the bucket from the same stop. The dump holds
+the accounts and their password hashes. Back up the deployment configuration
 and its secrets separately in the secret manager.
+
+The NixOS module runs the collector from `xotero-gc.timer`, hourly by
+default. Each run deletes the files that nothing uses any more. It also lists
+the whole bucket and queues the uploads of this database that arrived too
+late to be used. Set `services.xotero.blobCollection.schedule` to change the
+schedule, or set `services.xotero.blobCollection.enable` to false and run
+`xotero maintenance gc --once` yourself.
+
+The collector deletes nothing from a bucket that has the mark of another
+database, or a mark that cannot be read. A new database beside a bucket that
+is in use therefore gets no space back. Each run then warns in the journal
+and says how many keys wait. Check the name of the bucket. If no other
+installation uses it, stop the server and the collector and run
+[`xotero restored`](#restore-a-backup) with `--take-over-bucket`. The command
+also ends every session and API key.
 
 #### Restore a backup
 
@@ -404,12 +464,25 @@ gives the reasons.
    before the switch. A server that starts with the bucket of another
    installation warns in its journal and leaves the mark of that installation
    alone, so `xotero restored` still notices the mistake.
-3. Restore the dump into an empty database owned by the server role with
-   `pg_restore --exit-on-error`. The dump creates the extension `btree_gin`,
-   which the owner of the database may do.
+3. Restore the dump into an empty database that the server role owns. The
+   dump creates the extension `btree_gin`, which the owner of the database
+   may do. With the local database of the NixOS module, the first command
+   below deletes the present database:
+
+   ```sh
+   sudo -u postgres dropdb xotero
+   sudo -u postgres createdb -O xotero xotero
+   sudo -u xotero pg_restore --exit-on-error --dbname=xotero < xotero.dump
+   ```
+
 4. If the bucket lost objects, copy the saved objects into it under their
    original keys. Into a new bucket, copy all of them. Leave out the object
-   `xotero-mark`.
+   `xotero-mark`, for example:
+
+   ```sh
+   aws s3 sync --endpoint-url https://s3.example.test --exclude xotero-mark \
+     /var/backup/xotero-bucket s3://xotero
+   ```
 5. Check that the bucket belongs to this database alone. The command queues
    every object that the database does not name, and the collector deletes it
    about an hour later. On NixOS, run `sudo xotero-restored`. It runs
@@ -436,7 +509,7 @@ gives the reasons.
 | The command asks | When | Answer in advance |
 | --- | --- | --- |
 | Whether to go on although a delete or an upload of the old server can still reach the bucket | A server worked with this bucket in the last 62 minutes. Wait until the time that the command prints. Go on at once only if the bucket is a copy that no server has used | `--accept-late-uploads` |
-| Whether everyone has to set a new password | Always. Answer yes if someone changed a password after the backup because another person knew it | `--passwords keep` or `--passwords reset` |
+| Whether everyone has to set a new password | Always. Answer yes if someone changed a password after the backup because another person knew it. After a yes no account has a password, and you set one for each account with `xotero user set-password` | `--passwords keep` or `--passwords reset` |
 | Whether to go on without the missing files | The bucket lacks a file that the database names, or holds other bytes under its key. The command lists each file. If you have the objects, copy them into the bucket and run the command again | `--accept-missing-files` |
 
 You can run the command again at any time while the server is stopped. If it
@@ -465,8 +538,9 @@ server cannot notice.
   are stored as SHA-256 digests.
 - **Short tokens.** An access token lasts 10 minutes. A refresh token works
   once, and a refresh token that is replayed later ends its session.
-- **User-owned keys.** Each key belongs to one user and has explicit scopes
-  and an expiry. A key cannot list, issue or revoke keys.
+- **User-owned keys.** Each key belongs to one user, names the libraries
+  that it reaches and has an expiry. A key cannot list or issue keys, and it
+  revokes no key but itself.
 - **Secrets at rest.** S3 keys are provisioned out of band
   and loaded as systemd credentials. They never enter the Nix store or the
   unit's environment.
@@ -474,30 +548,68 @@ server cannot notice.
 
 ## Status
 
-The sandbox integration tests and NixOS VM checks cover these features.
+This revision is the candidate for the alpha release. It has:
 
-- accounts with passwords, invitations, login sessions, the login and
-  account pages, and API keys with expiry
-- private groups with roles
+- personal libraries and private groups, with the roles owner, admin and
+  member and two editing rules for each group
+- items, collections, tags with colours, notes with images, links between
+  items, the trash and permanent deletion
+- files in the bucket, opened in the browser and pinned for use without a
+  connection
+- a PDF reader with annotations
+- adding an item by DOI, ISBN, PMID or arXiv id, and RIS and BibTeX in both
+  directions
+- search over metadata without a connection, and over the text of PDF files
+  with one
+- a place where the user decides each edit that the server refused, with
+  both versions
+- accounts with passwords, invitations, sessions by device, and API keys with
+  an expiry
+- a backup and a restore across the database, the bucket and the clients
+- Chromium and Firefox on a computer
 
-The operations VM checks database-only migration, single-server startup,
-SIGTERM with requests in flight, and health probes.
-No earlier schema version has a supported upgrade path.
+It does not have:
 
-The [roadmap](docs/ROADMAP.md) plans a second generation with an API and an
-offline client of its own, which the owner accepted on conditions. The
-[list of tasks](docs/TASK.md) says what of it is built.
-A future [MCP endpoint](docs/ROADMAP.md#mcp-integration) will accept the
-same login sessions.
+- citations and bibliographies, copying between libraries, the import of a
+  Zotero library, and formats other than RIS and BibTeX
+- a desktop client, Safari and phones
+- login through an identity provider, self-registration, two-factor login and
+  mail. An operator invites each user
+- invitations into a group. The owner adds a member by the ID of the account
+- public groups, saved searches, EPUB files, a browser extension and tools
+  for agents
+- an upgrade from the schema of an earlier revision
+- a security review by someone who did not write the code
+- a test with a bucket other than the pinned RustFS
+
+The [roadmap](docs/ROADMAP.md#alpha-scope) says when each of these comes, and
+[DESIGN.md](docs/DESIGN.md#what-the-client-does-not-do-yet) lists the smaller
+gaps of the client.
+
+The sandbox integration tests, the browser trials and the NixOS VM checks
+cover the first list, and [TESTING.md](docs/TESTING.md) says which test covers
+what. The operations VM checks database-only migration, single-server
+startup, SIGTERM with requests in flight, health probes and a restore.
 
 ## Development
 
 ```sh
-nix develop            # postgres + sqlx-cli + rust toolchain + clippy
+nix develop            # postgres + sqlx-cli + rust toolchain + clippy + node
 cargo fmt
 cargo clippy --all-targets --all-features
 cargo test
 nix build .#xotero
+```
+
+The client has its own checks. `nix build .#xotero-client` builds it without
+network.
+
+```sh
+cd client
+npm ci
+npm run lint
+npm test
+npm run build
 ```
 
 Register the first administrator with `result/bin/xotero init` as above. Then

@@ -4,10 +4,9 @@
   [roadmap](../ROADMAP.md#conditions-of-the-acceptance) lists them
 - Date: 2026-12-17
 
-The ADRs from 1000 on describe the second generation of xotero. They are one
-series and were accepted together. If a condition of the acceptance fails, the owner
-decides again about the ADR that it belongs to. For what task 1110 left of the old code,
-the ADRs below 1000 hold.
+The ADRs from 1000 on are one series and were accepted together. If a condition of the
+acceptance fails, the owner decides again about the ADR that it belongs to. Each ADR below
+1000 names the record that replaced it.
 
 ## Context
 
@@ -56,7 +55,7 @@ first release.
 
 When this series is accepted, each ADR named in the last column gets the status
 `Superseded` with a link. ADR 0003 and ADR 0006 were superseded before and keep
-their links. [API-NEXT.md](../API-NEXT.md) drafts the wire contract.
+their links. [API.md](../API.md) holds the wire contract.
 
 ## Consequences
 

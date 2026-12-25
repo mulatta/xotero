@@ -11,16 +11,14 @@
 ## Documentation layout
 
 - `docs/DESIGN.md` describes what exists. Keep plans out of it.
-- `docs/API.md` holds the wire contract.
-- `docs/API-NEXT.md` drafts the API that the ADRs from 1000 on propose. No code
-  serves it.
+- `docs/API.md` holds the wire contract and the rules for a client.
 - `docs/ROADMAP.md` holds plans, current work, and technical debt.
 - `docs/TASK.md` holds the order and dependencies of open tasks.
 - `docs/TESTING.md` holds verification tiers.
 - `docs/UPSTREAM.md` tracks upstream bugs and xotero compatibility findings.
-- `docs/adr/` holds the reasons for decisions. The ADRs from 1000 on describe the
-  second generation and are proposals until their status says otherwise. Until
-  then the ADRs below 1000 hold.
+- `docs/adr/` holds the reasons for decisions. The ADRs from 1000 on are in
+  force. Each ADR below 1000 names the record that replaced it and stays as
+  history.
 
 ## Upstream compatibility
 
@@ -81,13 +79,13 @@
   `npm run build`. After a change of the API, write its types again with
   `cargo test -p xotero write_the_types_of_the_client -- --ignored`.
 - Use a NixOS VM check only for behavior that a deployment shows: the NixOS
-  module, systemd units, the Web Library in a browser, several hosts, restore,
+  module, systemd units, the client in a browser, several hosts, restore,
   and latency to the visible result of a browser journey. See
   `docs/TESTING.md` for the tiers.
 - Use real PostgreSQL and RustFS. Attachment downloads follow RustFS pre-signed
   URLs.
-- Web Library is the only supported client. Never launch or modify an installed
-  Zotero app or a normal profile or data directory.
+- Never launch or modify an installed Zotero app or a normal profile or data
+  directory.
 - Build temporary runtimes from a `git+file://` flake so ignored Cargo targets
   and other scratch files never enter the Nix source closure.
 - Cleanup requires confirmed results and exact recorded pueue task IDs. Never use

@@ -1,13 +1,12 @@
 # xotero roadmap
 
 This file holds what comes next. [DESIGN.md](DESIGN.md) describes what exists
-today, which is what task 1110 left of the first generation. This roadmap is the
-plan for the second, with the [ADRs from 1000 on](adr/1000-own-offline-client.md),
-and [TASK.md](TASK.md) holds the order of the work.
+today. The [ADRs from 1000 on](adr/1000-own-offline-client.md) hold the decisions
+behind this plan, and [TASK.md](TASK.md) holds the order of the work.
 
 The owner accepted the series on 2026-12-18, after the [gate](#gate-prototype), on the
-[conditions](#conditions-of-the-acceptance) below. The work on the first generation has
-ended. Task 1110 deleted its code.
+[conditions](#conditions-of-the-acceptance) below. Phases 1 to 3 are built, and the
+[alpha candidate](#phase-4-alpha-candidate) is the current work.
 
 ## Direction
 
@@ -15,13 +14,11 @@ ended. Task 1110 deleted its code.
    offline.
 2. The API comes first, then a client core without screens, then the screens.
 3. The web client comes before the desktop client.
-4. Nothing is kept compatible before alpha. The old API and Web Library are deleted
-   after the gate, as [ADR 1009](adr/1009-hard-break-before-alpha.md) decides.
+4. Nothing is kept compatible before alpha. Task 1110 deleted the Zotero API and Web
+   Library after the gate, as [ADR 1009](adr/1009-hard-break-before-alpha.md) decides.
 5. Agents get tools that run inside the server.
 
 ## What xotero promises
-
-This takes the place of the promise of a complete public Zotero API.
 
 - An edit that the client reported as saved is never lost silently. It is applied, or
   the user sees why not and still has the text. Three exceptions are stated: a
@@ -70,11 +67,13 @@ Why the beta column is not alpha:
 
 ### Gate: prototype
 
-The prototype answers whether the ADRs can be accepted. It is thrown away. It runs on
+Done in tasks 1101 to 1109. Every row has a result in [GATE.md](GATE.md), and the owner
+accepted the series on conditions.
+
+The prototype answered whether the ADRs can be accepted, and was thrown away. It ran on
 generated data only. No real library exists yet whose
 longest note or most tags could shape the generated data, so the import of task 1508 reports
-what the limits refuse. The questions about the browser come first, because they can stop the
-plan and need no server.
+what the limits refuse.
 
 | Question | Proposed limit | If it is missed |
 | --- | --- | --- |
@@ -91,14 +90,10 @@ plan and need no server.
 | Database size for 100,000 items | 5 times the values, for the cells with their indexes. The outcomes do not count | One row for each item |
 | Faults: loss, repetition and reordering, two tabs, server and client killed at random | No lost edit, equal copies at the end | Back to the model |
 
-The owner confirms limits and devices before the runs. Each figure comes from at least
-three runs and is recorded with its spread, the kind of device and the major version of
-the browser. [GATE.md](GATE.md) holds the results.
-
-A row passes within its limit. If it misses, the fallback is built and the row runs again,
-or the owner changes the scope or the limit in writing. The gate is passed when every row
-has passed. The owner then accepts or rejects the series as a whole. Every row has a
-result in [GATE.md](GATE.md), and the owner accepted on conditions.
+Each figure comes from at least three runs and is recorded with its spread, the kind of
+device and the major version of the browser. The rule of the gate was this. A row passes
+within its limit. If it misses, the fallback is built and the row runs again, or the owner
+changes the scope or the limit in writing.
 
 ### Conditions of the acceptance
 
@@ -164,16 +159,17 @@ Due later, and open until then:
 | The phone ran once, in Firefox, without persistent storage and without a figure for memory | 1601 | Safari on a phone, the copy with its memory, and what the browser does to storage that it did not promise to keep |
 
 One risk has no task, and the owner took it with the acceptance. A condition can fail
-after task 1110 has deleted the first generation. The owner then chooses between going on
-from the tagged revision of the first generation and changing the ADR. An installation of
-that revision keeps its own database and bucket, but the main branch has no client until
-phase 3.
+after task 1110 has deleted the Zotero API. The owner then chooses between going on
+from the tagged revision before the deletion and changing the ADR. An installation of
+that revision keeps its own database and bucket.
 
-The revision before the deletion gets the tag `pre-0.0.1`. Each later checkpoint gets the
+The revision before the deletion has the tag `pre-0.0.1`. Each later checkpoint gets the
 next number: the end of each phase, and any revision that the owner wants to be able to
 return to.
 
 ### Phase 1: server
+
+Done in tasks 1110 to 1120.
 
 - Deletion of the old API, its client, contracts and tests.
 - A new baseline schema with accounts and groups.
@@ -188,14 +184,19 @@ PostgreSQL and RustFS. Every cell of the permission table in ADR 1005 has a test
 
 ### Phase 2: client core
 
+Done in tasks 1201 to 1207.
+
 - The local database, the outbox, the sync, uploads and refused edits.
 - Accounts on a device, sign-out, lost access, a new epoch, an update of the local
   schema with a full outbox.
 
 Exit: the core runs in Chromium and Firefox against the real server under the faults of
-the gate. No screen exists yet except a test page.
+the gate, with a test page as its only screen.
 
 ### Phase 3: client screens
+
+Done in tasks 1301 to 1307, 1311 to 1320 and 1322 to 1327. Task 1321, the last of the
+repairs, is open.
 
 - The library, the item pane, notes, the trash, groups and conflicts.
 - The PDF reader with annotations.
@@ -222,18 +223,19 @@ before the candidate, because its evidence has to hold for the code that is rele
 
 ### Phase 4: alpha candidate
 
-- README, DESIGN.md, API.md, TESTING.md and UPSTREAM.md describe the new generation only. The
-  content of API-NEXT.md becomes API.md.
+In progress. Tasks 1403, 1404 and 1405 are done, and tasks 1401 and 1402 are open.
+
+- README, DESIGN.md, API.md, TESTING.md and UPSTREAM.md describe what is built and nothing
+  else. API.md is the one reference of the API and holds the rules for a client.
 - The [security work](#security-work) and a restore are checked by following the
   documentation.
 - A demo: one command starts the server, its database, a bucket and the client on one
-  machine, with made-up data, so that a person can try the client in a browser. The demo
-  of the first generation went with its client. The new one comes when the screens of
-  phase 3 are stable.
+  machine, with made-up data, so that a person can try the client in a browser. Done in
+  task 1404.
 - A replayer of our own reads sampled traces of the [ticket model](../spec/tickets.qnt) as ITF
   files and plays them against the server, beside the traces that are translated by hand.
   It plays 100 traces in the integration check and catches a planted fault for each rule that a
-  variant of the model drops. The sync model
+  variant of the model drops. Done in task 1405. The sync model
   and the upload model follow only after a new decision, when the ticket model has run in
   the checks for a while.
 
@@ -313,7 +315,7 @@ library with what may be done in it. This is decided with the tools.
 
 ## What happens to the earlier plan
 
-The earlier roadmap is in the history of this file. "Dropped" takes effect when the series is
+The earlier roadmap is in the history of this file. "Dropped" took effect when the series was
 accepted.
 
 | Earlier item | Now |
@@ -355,123 +357,30 @@ accepted.
 
 ## Decisions the owner has to make
 
-Decided on 2026-12-17:
+- The alpha review of task 1402. The owner decides whether the candidate is released, and
+  what happens to an ADR whose [condition](#conditions-of-the-acceptance) failed.
+- Whether the [item types and fields](API.md#fields-and-values) of today are those of
+  alpha. From alpha on a name is never renamed or removed, as
+  [ADR 1003](adr/1003-own-item-schema.md) decides.
+- Whether the replayer also plays traces of the sync model and of the upload model. The
+  question is due when the ticket model has run in the checks for a while.
+- The citation processor, before task 1507. It needs a suitable license.
+- The reach of a session of an agent, with the [tools for agents](#mcp-integration). A key
+  that reads a library reads its notes today.
+- Whether the feed gets a filter for phones, in task 1601.
 
-- Nothing is kept compatible before alpha.
-- The server is written in Rust.
-- The client is written in TypeScript with React and shadcn/ui, and uses PDF.js. It stays
-  under the MIT license.
-
-Decided on 2026-12-18:
-
-- The gate ran with the limits of its table, on the owner's laptop and phone.
-- The series is accepted on the [conditions](#conditions-of-the-acceptance), and with it
-  the deletion of the old code.
-- When a condition fails after the deletion, the owner chooses then between the tagged
-  revision of the first generation and a changed ADR.
-- The feed gets no filter for phones now. The copy of 100,000 items fitted the owner's
-  phone.
-- Files are named and checked by SHA-256.
-- A cell whose text was refused or put aside shows the value of the server with a mark.
-- What comes in alpha, in beta and later is the table of the [alpha scope](#alpha-scope).
-- A command is valid for 90 days from the time in its id, and the server keeps its outcome a
-  day longer. A device that was away longer gets its waiting edits back as texts.
-
-Decided on 2026-12-19:
-
-- A key that may read a library also reads its notes. The question comes back with the
-  tools for agents, whose sessions may need a narrower reach than their user has.
-- Recovery keys go.
-- A key that asks for more than its owner may do is lowered at each use and not refused
-  when it is made.
-- A device that is told to delete its copy gets `401` with the code `delete_copy`. The
-  server keeps the order until the account is deleted, and the user can withdraw it until
-  the device has received it.
-
-Decided on 2026-12-23:
-
-- The size limit of the gate counts the table `cells` with its indexes and not the
-  table `outcomes`. The outcomes follow the commands of the last 91 days and not the
-  size of the library, and at a steady rate they stop growing, which
-  [GATE.md](GATE.md#the-table-of-outcomes-over-91-days) measured. The cells alone were at
-  4.11 times their values in the run that only edits. Task 1113 is done with this.
-- File bytes are shared across a deployment, as
-  [ADR 1004](adr/1004-files-in-the-bucket.md#security) states.
-- The process for lookups must not reach private address ranges.
-- The points that tasks 1113 and 1115 left open are accepted as the server has them.
-  [API-NEXT.md](API-NEXT.md), ADR 1002, 1003 and 1006 and [TESTING.md](TESTING.md) state
-  them. Two are left to task 1117: who may look up and convert, and the header
-  `Xotero-Client` with the answer `426`.
-
-Decided on 2026-12-24:
-
-- A request of a client without the header `Xotero-Client` gets `426` like one of a client
-  that is too old.
-- A credential that reaches a library and lacks the right of a route gets `403` with the
-  code `denied`.
-- A member who may not change records changes no files either.
-- A refused credential gets one answer on every route: `401` when the request carries no
-  live credential, and `403` when it carries a live one of a kind that the route does not
-  take.
-- A restore revokes every API key.
-- The statement that indexes the text of a file has 5 seconds. A text that takes longer
-  gets `422` with the code `text_too_slow`.
-- The other points that tasks 1114 and 1117 left open are accepted as the server has them.
-  [API-NEXT.md](API-NEXT.md), ADR 1004 and ADR 1005 state them. Two are left to task 1118:
-  the size limits of the bodies, and the smallest budget for bodies that an operator can
-  set. One is left to task 1119: whether a command with an equal value replaces a file that
-  a restore lost.
-- Without "Remember this device" there is no offline use, and each start loads the whole
-  library.
-
-Decided on 2026-12-25:
-
-- The server names the role of the user in each library, lists the members of a group with
-  their names to its members, and lets a member leave. Invitations into a group come after
-  alpha.
-- The client chooses the id of a new group, so a request that is repeated makes one group.
-- A group with more than 5,000 different files is not deleted as a whole. More key locks than
-  that do not fit every PostgreSQL with default settings.
-- The answer of a lookup or a conversion names the fields and the number of files that were left
-  out, and a file that cannot be read has another code than a service that fails.
-- The client does not look for duplicates before alpha.
-- The permanent deletion of an item with more than 10,000 cells stays in parts, and the screen
-  says that a part can remain.
-- `xotero restored` stops when the mark in the bucket names another database, unless the
-  operator confirms it.
-- The default name of the bucket is `xotero`.
-- After a delete of the bucket without an answer, an upload of the same bytes is refused only
-  until that delete can no longer take effect.
-- Disabling an account deletes its copies on the devices.
-- A sign-out in a tab without "Remember this device" keeps the stored copy of the account, and
-  the screen says so. A sign-out warns of a file that is still being stored. The screen says so
-  while the device cannot start offline yet.
-- A refused note that the user goes on writing stays one change to decide, with its latest text.
-- An image of a note belongs to the note and is deleted with it.
+[Decisions of the owner](#decisions-of-the-owner) has what is decided, by date.
 
 ## Technical debt
 
 - **P0** can lose data or break isolation. **P1** blocks alpha. **P2** comes before
   1.0.
-- P0. The memory weakness of the old server, as stated under
-  [Security work](#security-work). Its routes went in task 1110, and its last revision
-  keeps it.
-- P1. [ADR 0011](adr/0011-write-work-in-turns.md) claims a bound that does not hold.
-  ADR 1006 says so and replaces it.
-- P1. The models leave out what
-  [ADR 1002](adr/1002-commands-and-change-feed.md#verification) and
-  [ADR 1004](adr/1004-files-in-the-bucket.md#consequences) list. Tasks 1113, 1114 and 1117
-  test the rest.
-- P1. A failure that nobody sees: a first install of the service worker that is not tried again
-  for an hour, and a `500` of a management route without its cause in the log. Tasks 1311 to
-  1313.
-- P2. A comment in one browser trial runs all browser checks. Task 1318.
-- P2. The Quint check took 24 minutes in one run on a busy machine, after the model of
-  versions went with the old API in task 1110.
+- P2. The Quint check of all models takes about 25 minutes. A change of one model checks
+  that model alone.
 
 ## Decision log
 
-Decisions below that are not listed as replaced stay in force for both generations.
+Decisions below that are not listed as replaced stay in force.
 
 | Decision | Status | Record |
 | --- | --- | --- |
@@ -498,3 +407,99 @@ Decisions below that are not listed as replaced stay in force for both generatio
 | `quint-connect` for the replay | Rejected | It replays neither a given ITF file nor a named `run`, and adds 63 packages |
 | gRPC, and WebAssembly in the server | Rejected | ADR 1001 |
 | Zotero.org's internal infrastructure | Rejected | Not needed |
+
+### Decisions of the owner
+
+#### Decided on 2026-12-17
+
+- Nothing is kept compatible before alpha.
+- The server is written in Rust.
+- The client is written in TypeScript with React and shadcn/ui, and uses PDF.js. It stays
+  under the MIT license.
+
+#### Decided on 2026-12-18
+
+- The gate ran with the limits of its table, on the owner's laptop and phone.
+- The series is accepted on the [conditions](#conditions-of-the-acceptance), and with it
+  the deletion of the old code.
+- When a condition fails after the deletion, the owner chooses then between the tagged
+  revision `pre-0.0.1` and a changed ADR.
+- The feed gets no filter for phones now. The copy of 100,000 items fitted the owner's
+  phone.
+- Files are named and checked by SHA-256.
+- A cell whose text was refused or put aside shows the value of the server with a mark.
+- What comes in alpha, in beta and later is the table of the [alpha scope](#alpha-scope).
+- A command is valid for 90 days from the time in its id, and the server keeps its outcome a
+  day longer. A device that was away longer gets its waiting edits back as texts.
+
+#### Decided on 2026-12-19
+
+- A key that may read a library also reads its notes. The question comes back with the
+  tools for agents, whose sessions may need a narrower reach than their user has.
+- Recovery keys go.
+- A key that asks for more than its owner may do is lowered at each use and not refused
+  when it is made.
+- A device that is told to delete its copy gets `401` with the code `delete_copy`. The
+  server keeps the order until the account is deleted, and the user can withdraw it until
+  the device has received it.
+
+#### Decided on 2026-12-23
+
+- The size limit of the gate counts the table `cells` with its indexes and not the
+  table `outcomes`. The outcomes follow the commands of the last 91 days and not the
+  size of the library, and at a steady rate they stop growing, which
+  [GATE.md](GATE.md#the-table-of-outcomes-over-91-days) measured. The cells alone were at
+  4.11 times their values in the run that only edits. Task 1113 is done with this.
+- File bytes are shared across a deployment, as
+  [ADR 1004](adr/1004-files-in-the-bucket.md#security) states.
+- The process for lookups must not reach private address ranges.
+- The points that tasks 1113 and 1115 left open are accepted as the server has them.
+  [API.md](API.md), ADR 1002, 1003 and 1006 and [TESTING.md](TESTING.md) state
+  them. Two are left to task 1117: who may look up and convert, and the header
+  `Xotero-Client` with the answer `426`.
+
+#### Decided on 2026-12-24
+
+- A request of a client without the header `Xotero-Client` gets `426` like one of a client
+  that is too old.
+- A credential that reaches a library and lacks the right of a route gets `403` with the
+  code `denied`.
+- A member who may not change records changes no files either.
+- A refused credential gets one answer on every route: `401` when the request carries no
+  live credential, and `403` when it carries a live one of a kind that the route does not
+  take.
+- A restore revokes every API key.
+- The statement that indexes the text of a file has 5 seconds. A text that takes longer
+  gets `422` with the code `text_too_slow`.
+- The other points that tasks 1114 and 1117 left open are accepted as the server has them.
+  [API.md](API.md), ADR 1004 and ADR 1005 state them. Two are left to task 1118:
+  the size limits of the bodies, and the smallest budget for bodies that an operator can
+  set. One is left to task 1119: whether a command with an equal value replaces a file that
+  a restore lost.
+- Without "Remember this device" there is no offline use, and each start loads the whole
+  library.
+
+#### Decided on 2026-12-25
+
+- The server names the role of the user in each library, lists the members of a group with
+  their names to its members, and lets a member leave. Invitations into a group come after
+  alpha.
+- The client chooses the id of a new group, so a request that is repeated makes one group.
+- A group with more than 5,000 different files is not deleted as a whole. More key locks than
+  that do not fit every PostgreSQL with default settings.
+- The answer of a lookup or a conversion names the fields and the number of files that were left
+  out, and a file that cannot be read has another code than a service that fails.
+- The client does not look for duplicates before alpha.
+- The permanent deletion of an item with more than 10,000 cells stays in parts, and the screen
+  says that a part can remain.
+- `xotero restored` stops when the mark in the bucket names another database, unless the
+  operator confirms it.
+- The default name of the bucket is `xotero`.
+- After a delete of the bucket without an answer, an upload of the same bytes is refused only
+  until that delete can no longer take effect.
+- Disabling an account deletes its copies on the devices.
+- A sign-out in a tab without "Remember this device" keeps the stored copy of the account, and
+  the screen says so. A sign-out warns of a file that is still being stored. The screen says so
+  while the device cannot start offline yet.
+- A refused note that the user goes on writing stays one change to decide, with its latest text.
+- An image of a note belongs to the note and is deleted with it.

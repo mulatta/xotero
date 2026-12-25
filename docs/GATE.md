@@ -138,7 +138,7 @@ PostgreSQL bounds the time, and the server's own work is a tenth of a millisecon
 several clients the wait for the lock of the library row is most of it, so the time grows
 with the number of requests that write to one library at once.
 
-Memory of the server with the limits of [API-NEXT.md](API-NEXT.md#limits) in force, one
+Memory of the server with the limits of [API.md](API.md#limits) in force, one
 request at a time, five runs each:
 
 | Work | Worst shape found | Memory in use | Resident memory |
@@ -198,7 +198,7 @@ about 4 seconds.
 
 ## 1108: faults
 
-The sync code of the client was written as [API-NEXT.md](API-NEXT.md#what-the-client-keeps)
+The sync code of the client was written as [API.md](API.md#the-outbox)
 has it and ran in Chromium 156 and Firefox 157 against the server of task 1107, on the
 workstation. Two devices with two tabs each edited the same 20 cells for 90 seconds. A
 proxy between them dropped requests and answers, sent requests twice, delayed answers

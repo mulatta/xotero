@@ -138,8 +138,8 @@ xotero does not patch them, for three reasons.
 - Nothing in xotero reads these answers. The client sends the form to the
   bucket, and the server learns the result from its own `HEAD`, as
   [ADR 1004](adr/1004-files-in-the-bucket.md#decision) decides.
-  [API-NEXT.md](API-NEXT.md#files) gives the client no rule that depends on the
-  code or the text of a refusal. A person who reads the answer of a failed
+  [API.md](API.md#asking-for-an-upload) gives the client no rule that depends on
+  the code or the text of a refusal. A person who reads the answer of a failed
   upload is the only one misled.
 - The first defect has no small fix. The gateway checks the conditions before it
   has verified the signature, so an honest `AccessDenied` there would tell a

@@ -1,29 +1,91 @@
 # xotero API
 
-This reference describes the HTTP API that the server has. Every route is
-under `/v1`, except the two health probes, and [Routes](#routes) lists them
-all. [API-NEXT.md](API-NEXT.md) is the design that the routes follow. Of it
-the server has [`GET /v1/libraries`](#libraries-of-a-credential), the three
-routes for the [records of a library](#records-of-a-library), the five routes
-for the [files of a library](#files-of-a-library), the three routes for
-[lookup, conversion and export](#lookup-conversion-and-export), the
-[protocol number of a client](#protocol-number-of-a-client) and the
-[permissions](#permissions). Login sessions, the account routes, group
-management and instance administration come from the first generation and
-moved under `/v1` in task 1117. No path of the first generation answers.
+This reference describes the HTTP API of the server. Every route is under
+`/v1`, except the two health probes, and [Routes](#routes) lists them all.
+[A client that keeps a copy](#a-client-that-keeps-a-copy) has the rules that
+a client follows so that no edit is lost. The
+[ADRs from 1000 on](adr/1000-own-offline-client.md) hold the reasons, and
+[DESIGN.md](DESIGN.md) describes how the server and the client in `client/`
+are built.
 
 Every ID of a user, a library, a group, an API key and a session is a random
 UUID. The client chooses the ID of a [new group](#a-new-group), and the server
 makes the others. JSON carries an ID as a string and a path as one segment, in
 lowercase with hyphens, as in `8d4b6f0a-2c1e-4a39-b7f5-1e3c5a7d9b02`.
 
+## Who talks to whom
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Client and its copy
+    participant X as xotero
+    participant D as PostgreSQL
+    participant S as S3 bucket
+
+    Note over C: Edit, online or offline
+    C->>C: show the edit and add a command to the outbox
+
+    rect rgba(128, 128, 128, 0.12)
+    Note over C,D: Send commands
+    C->>X: POST …/commands<br/>epoch, commands
+    X->>D: lock library, look up known outcomes,<br/>compare bases, write cells and outcomes
+    D-->>X: commit
+    X-->>C: outcome and number of each command
+    end
+
+    rect rgba(128, 128, 128, 0.12)
+    Note over C,D: Read changes
+    C->>X: GET …/changes?epoch&after
+    X->>D: cells with a higher number, in order
+    D-->>X: cells
+    X-->>C: page of cells, through, head
+    C->>C: update the copy, drop delivered writes
+    end
+
+    rect rgba(128, 128, 128, 0.12)
+    Note over C,S: Add a file
+    C->>X: POST …/uploads<br/>sha256, size
+    X->>D: is the file stored? else add an upload row
+    X-->>C: signed form, or already present
+    C->>S: POST file with the signed form
+    C->>X: POST …/uploads/{upload}/finish
+    X->>S: HEAD, compare size and SHA-256
+    X->>D: mark the upload finished
+    X-->>C: finished
+    C->>X: command attachment.set_file, sent as above
+    X->>D: check the upload row, add the file row
+    X-->>C: applied
+    end
+
+    rect rgba(128, 128, 128, 0.12)
+    Note over C,S: Open a file
+    C->>X: GET …/files/{attachment}
+    X->>D: may this account read it?
+    X-->>C: signed URL
+    C->>S: GET file, whole or in ranges
+    S-->>C: bytes
+    end
+```
+
+Each path of the diagram begins with `/v1/libraries/<library>`, and a name
+in braces is the ID of an upload or of an attachment. The client never
+reaches PostgreSQL. File bytes never pass through xotero.
+
+| From | To | What crosses | Who decides |
+| --- | --- | --- | --- |
+| Client | xotero | Commands, changes, search, signed requests | xotero checks the credential and the permission on every request |
+| xotero | PostgreSQL | Cells, outcomes, upload rows | One transaction for each request for commands and for each page |
+| Client | Bucket | File bytes | The signature: one key, one size, one SHA-256, a short time |
+| xotero | Bucket | `HEAD`, listings, deletes and the mark of the database | xotero's own credentials |
+
 ## Authentication
 
 Every request carries its credential in a header. No cookie is a
 credential: the one cookie xotero sets, `xotero_device`, only marks a
-browser that has signed in for the [login lock](#login-lock). It checks each credential in PostgreSQL on every request, so a
-revoked key, an ended session or a disabled account is refused on the next
-request.
+browser that has signed in for the [login lock](#login-lock). xotero checks
+each credential in PostgreSQL on every request, so a revoked key, an ended
+session or a disabled account is refused on the next request.
 
 | Credential | Shape | Source |
 | --- | --- | --- |
@@ -274,8 +336,12 @@ Content-Type: application/json
 
 `lowest` is the lowest number that the server accepts. A proxy may drop
 `Upgrade`, so a client reads the body. A client that gets `426` stops
-syncing, keeps its outbox and asks the user for an update, as
-[API-NEXT.md](API-NEXT.md#versions-of-client-and-server) says.
+syncing, keeps its outbox and asks the user for an update. A script with an
+API key sends the header too.
+
+The `426` comes before the server reads the credential. A device that has to
+[delete its copy](#sessions-and-password) therefore learns of the order only
+after its update.
 
 The lowest accepted number is the constant `OLDEST_CLIENT` beside the table
 of routes. A release that breaks older clients raises it. A deployer cannot
@@ -339,6 +405,12 @@ a record and has a name and a value. A command creates a record with its
 first cells, sets one cell or purges a record. The ID of the command that
 last wrote a cell is the version of that cell. Each command that writes
 takes the next number of the library, and `head` is the last number taken.
+[Changes](#changes) lists the names of the cells and the forms of their
+values.
+
+The server takes any UUID in lowercase as the ID of a record. It does not
+check the version of the UUID, because nothing on the server reads the time
+of a record ID.
 
 The epoch is a random UUID that names one history of the database. The
 migration that creates the database writes it, and `xotero restored` writes
@@ -351,8 +423,6 @@ routes, as an unknown library does. A credential that reaches the library
 reads its changes and the text of its notes. A command needs `write` too,
 which [`GET /v1/libraries`](#libraries-of-a-credential) reports.
 [Permissions](#permissions) has the whole table.
-[What is missing](#what-is-missing) lists what these routes lack against
-[API-NEXT.md](API-NEXT.md).
 
 ### Commands
 
@@ -418,7 +488,8 @@ outcome repeats the `id` as the request wrote it.
   first values. It can be empty. A creation writes the cell `purged` with
   `false`, the cell `parent` for every kind but an item, and one cell for
   each entry of `values`. All of them get the number of the command and
-  its ID as their version.
+  its ID as their version. A tag, a collection or a link of the new record
+  is a command of its own.
 - `parent` is the ID of a record or `null`. A note goes under an item, an
   attachment under an item or a note, a collection under a collection, and
   an annotation under an attachment. An annotation needs a parent.
@@ -444,8 +515,11 @@ outcome repeats the `id` as the request wrote it.
 - `item.link` writes one cell for both directions. The cell is on the item
   with the lower ID and has the name `link:<ID of the other item>`. IDs
   compare as their lowercase text.
-- `item.collect` and `item.link` with `present` set to `true` need the
-  collection or the other item to exist. With `false` they do not.
+- `item.tag`, `item.collect` and `item.link` change an item only.
+  `item.collect` and `item.link` with `present` set to `true` need the
+  collection or the other item to exist. With `false` the server checks only
+  the item that holds the cell. For a link that is the item with the lower
+  ID.
 - A purge is the only command that removes cells. The cell `purged` stays,
   and no later command can create a record with that ID.
 - A purge takes a record with every record below it, or nothing. A record is
@@ -460,9 +534,8 @@ outcome repeats the `id` as the request wrote it.
 
 #### Fields and values
 
-The server checks a field against a list for the kind of the record. This
-is a first list, written by hand in
-[`schema.rs`](../xotero/src/sync/schema.rs).
+The server checks a field against a list for the kind of the record. The
+list is written by hand in [`schema.rs`](../xotero/src/sync/schema.rs).
 [ADR 1003](adr/1003-own-item-schema.md) says how it may grow.
 
 | Kind | Fields |
@@ -478,7 +551,8 @@ A value is a JSON string, except the value of `creators`.
 - `type` of an item is one of `article`, `book`, `chapter`, `conference`,
   `dataset`, `document`, `manuscript`, `patent`, `preprint`,
   `presentation`, `report`, `software`, `thesis` and `webpage`. The server
-  does not check that a field suits the type.
+  does not check that a field suits the type. A change of the type removes
+  no cell, so a field that the new type does not use stays stored.
 - `creators` is an array of objects, and its order is kept. Each object
   has `role`, which is `author`, `contributor`, `editor` or `translator`.
   It also has either `name`, or `family` with an optional `given`. `name`
@@ -496,7 +570,7 @@ Every outcome has `id` and `result`.
 | --- | --- |
 | `applied` | The cell holds the value of the command. The outcome also has `number` and `version`. |
 | `conflict` | The cell has another version than `base` and another value, or `base` names a version and no such cell exists. For a creation, the record exists. For a purge, the digest differs, and the purge deletes no record. |
-| `gone` | The record does not exist in this library or was purged. The same holds for a parent, a collection or another item that the command names. |
+| `gone` | The record does not exist in this library or was purged. The same holds for a parent, a collection or another item that the command names. A creation is `gone` when a record with its ID was purged. |
 | `denied` | The credential may not write to the library, or the command is `attachment.set_file` and the credential may not change the files of the library. [Permissions](#permissions) has the rules. |
 | `file_missing` | The command is `attachment.set_file`, and the server holds neither a file with that SHA-256 nor a finished upload of it by this account in this library. |
 | `invalid` | The command breaks a rule. The outcome also has `rule`. |
@@ -663,7 +737,9 @@ is refused.
 | `filename` and `content_type` | 1,024 bytes and 255 bytes | `invalid` with the rule `limit` |
 
 The limits on values count the bytes of the decoded text in UTF-8, not the
-bytes of its JSON form.
+bytes of its JSON form. One byte can take six in JSON, so a command within
+its limits always fits a request. The limits on purged cells and on records
+above bound what the server reads from its database for a small request.
 
 The records below a purged record include a record that another command of
 the request creates or moves below it, with the records below that one. The
@@ -681,7 +757,7 @@ after `409` with the new epoch, after `413` in smaller requests and after
 | Status | Body | Cause |
 | --- | --- | --- |
 | `400` | `{"code":"malformed"}` | The body is not JSON, lacks `epoch` or `commands`, or has another key. The epoch is not a UUID in lowercase. A command lacks `id`, `type` or a key of its type, has a key that its type does not take, has a value of a JSON type that the key never takes, such as a number in `value`, or has a type that the table above does not list. |
-| `404` | Empty | The library is unknown, or the credential does not reach it. The server decides this before it reads the body. |
+| `404` | Empty | The library is unknown, or the credential does not reach it. The server decides this before it reads the body and before it compares the epoch. |
 | `409` | `{"code":"epoch_changed"}` | The request names another epoch than the server has. |
 | `413` | Empty | The request is over one of the first five [limits](#limits). |
 | `503` | Empty | The server could not reach its database, with `Retry-After: 1`. The [common cases](#responses-common-to-every-request) apply too. |
@@ -769,6 +845,7 @@ The values in `cells` have these forms.
 | A [field](#fields-and-values) | A string, or the array of creators. A creator has `role` and then `family`, `given` and `name` where they were sent. |
 | `purged`, `trashed`, `tag:<tag>`, `collection:<ID>`, `link:<ID>` | `true` or `false`. |
 | `parent` | The ID of the parent or `null`. |
+| `file` | The [file of an attachment](#the-command-that-attaches-a-file), as an object. |
 | `color:<tag>` | The colour or `null`. |
 
 The page leaves out the text of a note that is above 64 KiB in decoded
@@ -807,13 +884,6 @@ entry that named the text as `large`, and asks again when its copy holds
 another version of the cell by then. `404` means that the library holds no
 note with this ID that has a text. The ID is unknown or of another kind,
 the note was created without a text, or the note was purged.
-
-### What is missing
-
-This part of [API-NEXT.md](API-NEXT.md) does not exist yet.
-
-- A settled list of item types and fields. The
-  [lists above](#fields-and-values) are a first list.
 
 ## Files of a library
 
@@ -862,7 +932,7 @@ other key.
 
 | Status | Body | Meaning |
 | --- | --- | --- |
-| `200` | `{"present": true}` | A file of some library has this SHA-256. The client sends the command without an upload. The answer reserves nothing, so the command can still be `file_missing` when the last such file goes first. |
+| `200` | `{"present": true}` | A file of some library has this SHA-256. The client sends the command without an upload. The answer reserves nothing, so the command can still be `file_missing` when the last such file goes first. The server does not compare `size` here, which the command does. An upload that is not attached yet makes no file present, and neither does a file whose bytes a [restore lost](#download). |
 | `200` | `{"upload", "form", "expires"}` | The server made an upload. |
 | `400` | `{"code":"malformed"}` | The body has another form, or `size` is 0. |
 | `403` | `{"code":"denied"}` | The credential may not change files. |
@@ -929,6 +999,15 @@ the account has a finished upload of it in this library. The second case
 uses the upload up. Otherwise the result is `file_missing`. The client then
 uploads again and sends a new command with the same `base`.
 
+The server compares `base` before it looks for the file. A stale `base`
+with another file is therefore `conflict`, also when the bytes are missing.
+
+A file whose bytes a restore lost does not count as a file with this
+SHA-256. A command that sets the lost file again on its attachment, with
+the version of the cell as `base`, is decided like the command of a new
+file. With another `base` it is `conflict`, and never `applied` for an equal
+value.
+
 Two commands that set different files on one attachment with the same
 `base` get `applied` and `conflict`, as two edits of any cell do. The
 upload of the refused one stays, and a later command can use it.
@@ -969,11 +1048,13 @@ file whose `content_type` is not in this list is sent as
 PUT /v1/libraries/<library>/files/<attachment>/text?sha256=9f2c…
 ```
 
-The body is the text that the client took from the file, in UTF-8. The
-server never reads a file. It keeps the words of the text for the
-[search](#search) and returns the text on no route. A second request
-replaces the first. The text goes when the attachment gets a file with
-another SHA-256 and when the attachment is purged.
+The body is the text that the client took from the file, in UTF-8. Of a
+longer text the client sends the first 1 MiB. The server never reads a
+file. It keeps the words of the text for the [search](#search) and returns
+the text on no route, so a client that shows the passage around a match
+keeps the text itself. A second request replaces the first. The text goes
+when the attachment gets a file with another SHA-256 and when the
+attachment is purged.
 
 | Status | Body | Meaning |
 | --- | --- | --- |
@@ -1245,6 +1326,222 @@ can change the 30 seconds for an answer.
 | `type` | Names an item type or a creator type that the mapping does not know. |
 | `limit` | Holds a value above a [limit](#limits) of a command. |
 
+## A client that keeps a copy
+
+A client that works without a connection keeps a copy of each library and an
+outbox of commands. The rules of this section keep an edit from being lost
+and from being applied twice. The client in `client/` follows them, and
+[DESIGN.md](DESIGN.md#the-log-of-edits) describes how.
+
+### The outbox
+
+- The client writes a command to its local database before it shows the
+  edit.
+- `base` is the version that was on the screen when the user began to edit.
+  An editor that has been open for an hour sends the version from an hour
+  ago. If the user was looking at an edit of their own that is still in the
+  outbox, the base is the ID of that command. Each tab keeps the base of its
+  own editors.
+- An edit of a value of one's own that was applied, and that the feed has
+  not delivered yet, has the `version` of the outcome as its base. An editor
+  that was open before keeps the base it had.
+- A new edit replaces a command that was never sent if both set the same
+  cell and its base is that command. It takes over the base of the replaced
+  one and nothing else, so it has an ID and a time of its own. A creation is
+  never replaced. Saving a note every few seconds while offline leaves one
+  command.
+- An edit with another base, for example from a second tab, is not merged.
+  The client treats it as a conflict at once and keeps both texts. It does
+  the same when the base is a command that was replaced or put aside,
+  because the server does not have that version. For the text of a note it
+  also does the same when the base is a text that was refused.
+- A later save of the same open editor takes the place of its own refused
+  save. So a refused note that the user goes on writing stays one change to
+  decide, with its latest text. The text that the user saw as saved before
+  the refusal stays in that change until the user decides. A refused save of
+  another editor is never replaced.
+- The outbox belongs to one library and one account. It is never sent with
+  the session of another account. One tab sends at a time, and a request
+  begins with the oldest command in the outbox.
+- A command counts as sent once the client has recorded that locally, before
+  the request leaves.
+- The client stores an answer in one local transaction. It removes the
+  commands from the outbox, and keeps applied values and refused texts.
+- The client ignores an answer with another epoch than its own, as it
+  ignores such a page. It also ignores an outcome for a command that is
+  neither in the outbox nor put aside nor expired. It stores a late answer of
+  its own epoch like any other.
+- A tab that asked the owning tab repeats its request after a handover. The
+  new owner recognises a command ID that is already written.
+- The client asks the browser for persistent storage, and shows how many
+  edits are not sent yet.
+
+Two devices that hold a copy of one local database need no rule. Both may
+send the commands they share, and the server applies each once. New commands
+have new IDs.
+
+A command builds on another when it names it as its base or in the digest of
+a purge, or when the other one creates the record that it changes or the
+parent that it names.
+
+### What a client does with a result
+
+| Result | What the client does |
+| --- | --- |
+| `applied` | Shows the value until the feed delivers the cell. |
+| `conflict` | Keeps the text and shows both versions. |
+| `gone` | Keeps the text and offers a new record. A restore can have removed the record. |
+| `denied` | Keeps the text and says so. |
+| `invalid` | Keeps the text and says which rule. |
+| `file_missing` | Uploads the file again and sends a new command with the same base, while the first command is still valid. |
+| `expired` | Keeps the text and offers to apply it as a new edit. |
+| `early` | Keeps the command, tells the user that the clock of the device is wrong, and sends the command again. |
+
+A refused text goes to a local list until the user decides. The screen then
+shows the value of the server for that cell, with a mark that a text of
+one's own is kept. It does the same for a text that was put aside. Keeping
+one's own version is a new command whose base is the version that was shown
+beside it.
+
+An `expired` command may have been applied long ago, if its answer was lost.
+Two things tell. The feed delivers the cell that the command sets, with the
+ID of the command as its version. Or a later command of the same client that
+names it as its base is `applied` and has written, which its own ID as the
+`version` of the outcome shows. An `applied` for an equal value shows
+nothing. In both cases the client treats the command as `applied`, also when
+the `expired` came first. So it keeps the ID of an expired command and still
+stores a late answer for it. If someone changed the cell again since, the
+client cannot know, and shows the text as expired.
+
+An expired text goes to the list of refused texts. The commands that build
+on it are sent and decided on their own. They apply if the expired one had
+been applied, and are refused with their texts if not.
+
+### A request that fails as a whole
+
+Each route lists its statuses in a table of its own. A client does the same
+with a status on every route.
+
+| Status | Code | What the client does |
+| --- | --- | --- |
+| `400` | `malformed` | The client has a defect. It sends its commands one at a time, as below. |
+| `401` | None | It refreshes the session once and repeats the request. If the server refuses the refresh, the session has ended, and the outbox stays until the user logs in again. |
+| `401` | `delete_copy` | It deletes everything on the device, unsent edits too. |
+| `403` | `denied` | It keeps its texts and says so. It does not treat this as lost access. |
+| `404` | None | It hides the copy of the [library](#a-library-out-of-reach). |
+| `409` | `epoch_changed` | It follows the steps of [a new epoch](#a-new-epoch). |
+| `413` | None | It sends fewer commands. |
+| `426` | `client_too_old` | It stops syncing, keeps its outbox and asks for an update. |
+| `502`, `503`, `504`, or no answer | None | It waits, for `Retry-After` if the answer has one, and sends the same commands again. |
+
+An outcome is final, and the server stores the outcomes with the cells. So
+sending the same commands again is safe. A request whose connection to the
+database broke at the commit may have applied, and its repeat gets the
+stored outcomes. The server answers a lost database with `503` and never
+with `500` on the routes of a library, because the client takes a repeated
+`500` for a defect in a command.
+
+When a request for commands fails with `400`, `413` or three times in a row
+with `500`, the client sends its commands one at a time. A command that
+fails alone with `400` or `413`, or with `500` three times more, is put
+aside with its text, and the commands that build on it go with it. The
+others go on.
+
+A command that was put aside may still have been applied, or the server may
+only have been ill. So the client sends it again, alone:
+
+- After `500`, at an interval.
+- After `400` or `413`, once a day.
+- After an update of the client, at once.
+
+It sends such a command only after every command that it builds on has its
+outcome or has expired, whether that one was put aside or is in the outbox.
+It stores the outcome when it comes. It no longer sends a command that has
+expired.
+
+### The time of a command
+
+The client makes the ID of a command from its clock, corrected by the
+difference to the [time of the library](#time-of-the-library-and-the-ticket-of-a-command)
+that it saw at its last contact. It takes that time from the `Date` of a
+`200` of the routes for commands, for changes and for the text of a note.
+`Date` on another answer is not that time.
+
+The client shows the age of the oldest edit that has no outcome yet, sent or
+not, and warns the user before one expires. A client that is closed cannot
+warn.
+
+### Pages of changes
+
+- The client applies a page and moves its cursor to `through` in one local
+  transaction. It ignores a page with another epoch, or whose `after` is not
+  its cursor.
+- A first load reads from `after=0`. The client shows the library when it
+  has reached the `head` of the first page.
+- An applied value of its own stays visible until the copy holds the cell
+  with that number or a higher one. The cursor alone does not tell, because
+  a page leaves out a cell that changed again later.
+- When a page delivers a record as purged, the client drops the other cells
+  of the record, its own applied values among them. It shows no waiting edit
+  of the record, which stays in the outbox until its answer. An answer that
+  arrives later for another cell of that record adds no value, also when it
+  answers the creation of the record.
+- The client asks for a text that a page lists under `large`. It stores the
+  text only if the copy still holds that version of the cell in that epoch,
+  and asks again otherwise. The note cannot be edited until its text has
+  arrived. When the entry names a command of this client as the version and
+  the client still has its text, it stores that text and does not ask.
+- A client that meets a kind of record or cell that it does not know keeps
+  it unread. After an update of the client it loads the library again.
+
+Nothing but [`GET /v1/libraries`](#libraries-of-a-credential) tells a client
+of a change that another device made. The client asks when it starts, when
+it comes online and 30 seconds after the last answer. It does not learn an
+answer to a request that it gave up. Such an answer can name the epoch from
+before a restore, and a device that never saw that epoch cannot tell it from
+a new one.
+
+### A new epoch
+
+A restore ends with a new epoch. All sessions end, so a client first logs in
+again. Every API key is revoked, so a script needs a new one.
+[ADR 1008](adr/1008-restore-across-database-bucket-and-clients.md) has the
+reasons. The answer `409` does not name the new epoch, and the client reads
+it from `GET /v1/libraries`. Then it does this:
+
+1. It keeps its outbox as it is. The IDs and the bases stay valid, because a
+   version is never given twice.
+2. It loads the library from 0 into a second copy. It shows the first copy
+   with its own edits until a page of the second copy ends at the `head`
+   that the page names. A page leaves out a cell that changed again later,
+   so a second copy that ends below that `head` can lack a value that the
+   first copy shows. A page that arrives late can name a lower `head` than
+   an earlier one, so the highest one counts.
+3. It sends its outbox. The user can edit during all of this.
+
+A command that the server applied after the backup is lost with the restore,
+and so is its outcome. When the client sends such a command again in the new
+epoch, the server decides it anew.
+
+A client whose cursor is above `head` in the same epoch has met a restore
+without a new epoch. It stops syncing and reports it.
+
+### A file that the user chose
+
+- The client stores the chosen file and the base at the moment of the
+  choice. It adds the command to the outbox after the upload.
+- Choosing another file cancels an upload that still waits.
+- The client keeps the bytes until the command is applied, and shows the
+  file from them.
+
+### A library out of reach
+
+When a library answers `404`, the client hides its copy and deletes it once
+`GET /v1/libraries` no longer lists the library. It keeps the texts of all
+commands without an outcome, sent or not, all refused texts and all files
+that were not attached yet, until the user dismisses them. A `404` for the
+text of a note hides nothing, because it can mean that the note was purged.
+
 ## Login sessions
 
 A login opens a session and returns two opaque tokens. The access token
@@ -1291,7 +1588,7 @@ the whole seconds that remain of the session.
 
 Send JSON bodies with `Content-Type: application/json`. A JSON body with a
 missing, unknown or mistyped field returns `400` with
-`{"error":"Invalid request body"}`. A body over 1 MiB returns `413`. Every
+`{"error":"Invalid request body"}`. A body over 64 KiB returns `413`. Every
 response under `/v1/auth` and from `/v1/account` carries
 `Cache-Control: no-store`.
 
@@ -1304,7 +1601,7 @@ disabled account and a locked account. A successful login also sets the
 `xotero_device` cookie of the [login lock](#login-lock).
 
 ```sh
-curl --fail-with-body -H 'Content-Type: application/json' \
+curl --fail-with-body -H 'Xotero-Client: 1' -H 'Content-Type: application/json' \
   -d "{\"username\":\"alice\",\"password\":\"${XOTERO_PASSWORD}\"}" \
   "${XOTERO_URL}/v1/auth/login"
 ```
