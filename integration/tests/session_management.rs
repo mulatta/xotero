@@ -605,3 +605,24 @@ async fn the_management_routes_answer_any_origin_without_credentials() {
         "{refused:?}"
     );
 }
+
+#[tokio::test]
+async fn a_row_that_the_server_cannot_read_is_an_error_and_not_a_closed_connection() {
+    let listing = listing_server().await;
+    let api = listing.server.api();
+    let alice = password_session(&listing.server, "alice").await.access;
+    listing.server.sql(
+        "alter table groups drop constraint groups_version_positive, \
+         alter column version drop default, alter column version type text",
+    );
+    let change = call(Method::PATCH, &format!("/v1/groups/{GROUP}"))
+        .at(1)
+        .json(json!({"name": "Unread"}));
+    let answered = change.request(&api).bearer(&alice).try_send().await;
+    let answered = answered.expect("an answer");
+    assert_eq!(
+        answered.status,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "{answered:?}"
+    );
+}

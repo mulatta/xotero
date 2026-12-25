@@ -60,6 +60,7 @@ impl Deref for Dedicated {
 }
 
 pub struct Tenant {
+    pub number: usize,
     pub name: String,
     pub bucket: String,
     pub dir: PathBuf,
@@ -132,19 +133,26 @@ impl Services {
     }
 
     pub async fn tenant(&self) -> Tenant {
-        let name = format!("tenant{}", NEXT.fetch_add(1, Ordering::Relaxed));
+        let number = NEXT.fetch_add(1, Ordering::Relaxed);
+        let name = format!("tenant{number}");
         let dir = self.root.0.join(&name);
         std::fs::create_dir(&dir).unwrap_or_else(|e| panic!("create {}: {e}", dir.display()));
-        let _admin = self.admin.lock().await;
+        let admin = self.admin.lock().await;
         self.psql("postgres", "postgres", &format!("create role {name} login"));
         self.psql(
             "postgres",
             "postgres",
             &format!("create database {name} owner {name}"),
         );
+        drop(admin);
         let bucket = bucket_name(&name);
         Bucket::new(&self.s3_endpoint, &bucket).create().await;
-        Tenant { name, bucket, dir }
+        Tenant {
+            number,
+            name,
+            bucket,
+            dir,
+        }
     }
 
     pub fn dump(&self, database: &str, file: &Path) {

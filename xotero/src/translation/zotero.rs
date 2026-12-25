@@ -1136,6 +1136,7 @@ mod tests {
             json!([{"itemType": "book", "title": 7}]),
             json!([{"itemType": "book", "title": ["A"]}]),
             json!([{"itemType": "book", "title": null}]),
+            json!([{"itemType": "book", "title": {"en": "A"}}]),
             json!([{"itemType": "book", "creators": {"lastName": "Doe"}}]),
             json!([{"itemType": "book", "creators": [{"lastName": "Doe"}]}]),
             json!([{"itemType": "book",

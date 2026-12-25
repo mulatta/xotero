@@ -1094,6 +1094,32 @@ pub async fn commands_on_one_library_take_their_numbers_in_turn() {
 }
 
 #[tokio::test]
+pub async fn a_command_waits_for_the_row_of_its_library_and_decides_on_what_it_reads_then() {
+    let (server, desk) = alone().await;
+    let (item, _) = with_item(&desk, json!({})).await;
+    let library = &desk.library;
+    let mut holder = Holder::begin(
+        &server,
+        &format!("select id from library where id = '{library}' for share"),
+    );
+    let edit = id();
+    let late = {
+        let (desk, command) = (desk.clone(), set(&edit, &item, "title", "late", None));
+        tokio::spawn(async move { desk.post(&[command]).await })
+    };
+    blocked_by(&server, holder.pid, &[&late]).await;
+    holder.run(&format!(
+        "update cells set value = 'true', number = 2, command_id = '{}' \
+         where library_id = '{library}' and record_id = '{item}' and field = 'purged'; \
+         update library set head = 2 where id = '{library}'; commit",
+        id()
+    ));
+    let late = late.await.unwrap().json();
+    assert_eq!(late["outcomes"], json!([refused(&edit, "gone")]));
+    assert_eq!(desk.head().await, 2);
+}
+
+#[tokio::test]
 pub async fn a_database_that_goes_away_is_busy_and_the_command_is_decided_later() {
     let (server, desk) = alone().await;
     let (item, _) = with_item(&desk, json!({})).await;

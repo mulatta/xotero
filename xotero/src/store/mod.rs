@@ -15,6 +15,7 @@ mod keys;
 mod late;
 mod libraries;
 mod listing;
+mod lock_plan;
 mod restored;
 mod retirements;
 mod sync;

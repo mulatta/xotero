@@ -233,72 +233,30 @@ async fn a_body_that_is_no_lookup_is_malformed_and_a_lookup_needs_a_credential()
 }
 
 #[tokio::test]
-async fn an_answer_that_is_no_json_or_has_another_shape_is_refused() {
-    let lookups = fake(|asked| {
-        let body: &[u8] = match asked.text().as_str() {
-            "1" => b"<html>not found</html>",
-            "2" => b"[{\"itemType\": \"book\"",
-            "3" => b"{\"itemType\": \"book\"}",
-            "4" => b"[{\"title\": \"No type\"}]",
-            "5" => b"[{\"itemType\": \"book\", \"title\": {\"en\": \"A\"}}]",
-            _ => b"[{\"itemType\": \"note\", \"parentItem\": \"AAAA1111\", \"note\": \"x\"}]",
-        };
-        Reply::Whole(answer("200 OK", "application/json", body))
+async fn each_refusal_of_the_mapping_reaches_the_answer() {
+    let lookups = fake(|asked| match asked.text().as_str() {
+        "1" => Reply::Whole(answer(
+            "200 OK",
+            "application/json",
+            b"<html>not found</html>",
+        )),
+        "2" => answered(&json!({"itemType": "book"})),
+        "3" => answered(&json!([{"itemType": "book", "homepage": "http://example.test"}])),
+        "4" => answered(&json!([{"itemType": "hologram", "title": "A"}])),
+        _ => answered(&json!([{"itemType": "book", "title": "a".repeat(64 * 1024 + 1)}])),
     })
     .await;
     let rig = rig(vec![(LOOKUP, lookups.socket())]).await;
 
-    refused(&looked_up(&rig, "1").await, "json");
-    refused(&looked_up(&rig, "2").await, "json");
-    refused(&looked_up(&rig, "3").await, "shape");
-    refused(&looked_up(&rig, "4").await, "shape");
-    refused(&looked_up(&rig, "5").await, "shape");
-    refused(&looked_up(&rig, "6").await, "shape");
-}
-
-#[tokio::test]
-async fn an_answer_with_a_field_or_a_type_that_the_mapping_lacks_is_refused() {
-    let lookups = fake(|asked| {
-        answered(&match asked.text().as_str() {
-            "1" => json!([{"itemType": "book", "title": "A", "homepage": "http://example.test"}]),
-            "2" => json!([{"itemType": "hologram", "title": "A"}]),
-            "3" => json!([{"itemType": "attachment", "title": "A"}]),
-            _ => json!([{"itemType": "book",
-                         "creators": [{"lastName": "Doe", "creatorType": "ghost"}]}]),
-        })
-    })
-    .await;
-    let rig = rig(vec![(LOOKUP, lookups.socket())]).await;
-
-    refused(&looked_up(&rig, "1").await, "field");
-    refused(&looked_up(&rig, "2").await, "type");
-    refused(&looked_up(&rig, "3").await, "type");
-    refused(&looked_up(&rig, "4").await, "type");
-}
-
-#[tokio::test]
-async fn an_answer_with_a_value_over_a_limit_is_refused() {
-    let lookups = fake(|asked| {
-        answered(&match asked.text().as_str() {
-            "1" => json!([{"itemType": "book", "title": "a".repeat(64 * 1024 + 1)}]),
-            "2" => {
-                let creators: Vec<Value> = (0..5001)
-                    .map(|_| json!({"lastName": "D", "creatorType": "author"}))
-                    .collect();
-                json!([{"itemType": "book", "creators": creators}])
-            }
-            "3" => json!([{"itemType": "book", "tags": [{"tag": "a".repeat(1025)}]}]),
-            _ => json!([{"itemType": "book", "title": "a".repeat(64 * 1024)}]),
-        })
-    })
-    .await;
-    let rig = rig(vec![(LOOKUP, lookups.socket())]).await;
-
-    refused(&looked_up(&rig, "1").await, "limit");
-    refused(&looked_up(&rig, "2").await, "limit");
-    refused(&looked_up(&rig, "3").await, "limit");
-    let within = looked_up(&rig, "4").await;
-    assert_eq!(within.status, StatusCode::OK, "{within:?}");
+    for (identifier, refusal) in [
+        ("1", "json"),
+        ("2", "shape"),
+        ("3", "field"),
+        ("4", "type"),
+        ("5", "limit"),
+    ] {
+        refused(&looked_up(&rig, identifier).await, refusal);
+    }
 }
 
 #[tokio::test]

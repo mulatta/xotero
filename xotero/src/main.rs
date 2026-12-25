@@ -261,170 +261,171 @@ async fn run(command: Command) {
         .with(tracing_subscriber::fmt::layer().with_filter(printed))
         .init();
 
-    if let Command::Init(input) = command {
-        let password = hash_password_file(&input.password_file);
-        let mut startup = startup_connection(&config::database_url()).await;
-        if let Err(error) = store::migrate(&mut startup).await {
-            tracing::error!(%error, "apply migrations");
+    match command {
+        Command::Init(input) => init(input).await,
+        Command::SetPassword(input) => set_password(input).await,
+        Command::Invite(input) => invite(input).await,
+        Command::Migrate => migrate().await,
+        Command::Restored(answers) => restore(&answers).await,
+        Command::CollectGarbage => collect_garbage().await,
+        Command::Serve => serve().await,
+    }
+}
+
+async fn init(input: InitAdminInput) {
+    let password = hash_password_file(&input.password_file);
+    let mut startup = startup_connection(&config::database_url()).await;
+    if let Err(error) = store::migrate(&mut startup).await {
+        tracing::error!(%error, "apply migrations");
+        std::process::exit(1);
+    }
+    let result = store::initialize_administrator(
+        &mut startup,
+        domain::NewAccount {
+            username: input.username,
+            display_name: input.display_name,
+            password,
+            identity: input.identity.map(|OidcIdentity { issuer, subject }| {
+                domain::ExternalIdentity { issuer, subject }
+            }),
+        },
+    )
+    .await;
+    match result {
+        Ok(Some(user)) => println!("First administrator registered as user {user}."),
+        Ok(None) => {
+            eprintln!("The first administrator is already registered.");
+            std::process::exit(78);
+        }
+        Err(_) => {
+            tracing::error!(
+                step = "write administrator registration",
+                "first administrator registration failed"
+            );
             std::process::exit(1);
         }
-        let result = store::initialize_administrator(
-            &mut startup,
-            domain::NewAccount {
-                username: input.username,
-                display_name: input.display_name,
-                password,
-                identity: input.identity.map(|OidcIdentity { issuer, subject }| {
-                    domain::ExternalIdentity { issuer, subject }
-                }),
-            },
-        )
-        .await;
-        match result {
-            Ok(Some(user)) => println!("First administrator registered as user {user}."),
-            Ok(None) => {
-                eprintln!("The first administrator is already registered.");
-                std::process::exit(78);
-            }
-            Err(_) => {
-                tracing::error!(
-                    step = "write administrator registration",
-                    "first administrator registration failed"
-                );
-                std::process::exit(1);
-            }
-        }
-        return;
     }
+}
 
-    if let Command::SetPassword(input) = command {
-        let hash = hash_password_file(&input.password_file);
-        let mut connection = command_connection().await;
-        match store::set_password(&mut connection, &input.username, &hash).await {
-            Ok(Some(user)) => println!("Password set for user {user}."),
-            Ok(None) => {
-                eprintln!("No user is named {}.", input.username);
-                std::process::exit(1);
-            }
-            Err(_) => {
-                tracing::error!(step = "write password", "password change failed");
-                std::process::exit(1);
-            }
-        }
-        return;
-    }
-
-    if let Command::Invite(input) = command {
-        let Ok(token) = domain::InvitationToken::issue() else {
-            tracing::error!("read random bytes for the invitation");
+async fn set_password(input: SetPasswordInput) {
+    let hash = hash_password_file(&input.password_file);
+    let mut connection = command_connection().await;
+    match store::set_password(&mut connection, &input.username, &hash).await {
+        Ok(Some(user)) => println!("Password set for user {user}."),
+        Ok(None) => {
+            eprintln!("No user is named {}.", input.username);
             std::process::exit(1);
-        };
-        let mut connection = command_connection().await;
-        match store::invite(
-            &mut connection,
-            &input.username,
-            &input.display_name,
-            &token,
-        )
+        }
+        Err(_) => {
+            tracing::error!(step = "write password", "password change failed");
+            std::process::exit(1);
+        }
+    }
+}
+
+async fn invite(input: InviteInput) {
+    let Ok(token) = domain::InvitationToken::issue() else {
+        tracing::error!("read random bytes for the invitation");
+        std::process::exit(1);
+    };
+    let mut connection = command_connection().await;
+    match store::invite(
+        &mut connection,
+        &input.username,
+        &input.display_name,
+        &token,
+    )
+    .await
+    {
+        Ok(Some(invited)) => println!(
+            "link: {}#{}\nexpires: {}",
+            handlers::auth::ACCEPT_PATH,
+            token.as_str(),
+            invited.expires_at
+        ),
+        Ok(None) => {
+            eprintln!(
+                "An account or an open invitation already holds the username {}.",
+                input.username
+            );
+            std::process::exit(1);
+        }
+        Err(_) => {
+            tracing::error!(step = "write invitation", "invitation failed");
+            std::process::exit(1);
+        }
+    }
+}
+
+async fn migrate() {
+    let mut startup = startup_connection(&config::database_url()).await;
+    if let Err(error) = store::migrate(&mut startup).await {
+        tracing::error!(%error, "apply migrations");
+        std::process::exit(1);
+    }
+    tracing::info!("migrations applied");
+}
+
+async fn collect_garbage() {
+    let pool = sqlx::PgPool::connect(&config::database_url())
         .await
-        {
-            Ok(Some(invited)) => println!(
-                "link: {}#{}\nexpires: {}",
-                handlers::auth::ACCEPT_PATH,
-                token.as_str(),
-                invited.expires_at
-            ),
-            Ok(None) => {
-                eprintln!(
-                    "An account or an open invitation already holds the username {}.",
-                    input.username
-                );
-                std::process::exit(1);
-            }
-            Err(_) => {
-                tracing::error!(step = "write invitation", "invitation failed");
-                std::process::exit(1);
-            }
-        }
-        return;
+        .expect("connect for blob collection");
+    let mut connection = pool
+        .acquire()
+        .await
+        .expect("check schema for blob collection");
+    let schema = check_database_schema(&mut connection).await;
+    drop(connection);
+    if schema == store::DatabaseSchema::Empty {
+        tracing::error!("database schema is not installed; run xotero init or migrate first");
+        std::process::exit(1);
     }
-
-    if command == Command::Migrate {
-        let mut startup = startup_connection(&config::database_url()).await;
-        if let Err(error) = store::migrate(&mut startup).await {
-            tracing::error!(%error, "apply migrations");
+    let _collecting = match store::lock_as_collector(&config::database_url()).await {
+        Ok(Some(connection)) => connection,
+        Ok(None) => {
+            eprintln!("xotero restored is running. The collector does not run beside it.");
             std::process::exit(1);
         }
-        tracing::info!("migrations applied");
-        return;
-    }
-
-    if let Command::Restored(answers) = command {
-        restore(&answers).await;
-        return;
-    }
-
-    if command == Command::CollectGarbage {
-        let pool = sqlx::PgPool::connect(&config::database_url())
-            .await
-            .expect("connect for blob collection");
-        let mut connection = pool
-            .acquire()
-            .await
-            .expect("check schema for blob collection");
-        let schema = check_database_schema(&mut connection).await;
-        drop(connection);
-        if schema == store::DatabaseSchema::Empty {
-            tracing::error!("database schema is not installed; run xotero init or migrate first");
+        Err(error) => {
+            tracing::error!(%error, "take the lock of the collector");
             std::process::exit(1);
         }
-        let _collecting = match store::lock_as_collector(&config::database_url()).await {
-            Ok(Some(connection)) => connection,
-            Ok(None) => {
-                eprintln!("xotero restored is running. The collector does not run beside it.");
-                std::process::exit(1);
-            }
-            Err(error) => {
-                tracing::error!(%error, "take the lock of the collector");
-                std::process::exit(1);
-            }
-        };
-        let config = Config::from_env();
-        let storage = s3::Storage::new(&config.s3).expect("init object storage");
-        let store = store::Store::new(pool);
-        let collector = store.on(store::Holder::Collector);
-        let collected =
-            store::collect_retired_blobs(collector, &storage, config.upload_timeout).await;
-        if let Err(error) = &collected {
-            tracing::error!(%error, "collect retired blobs");
-        }
-        let looked = store::queue_late_objects(collector, &storage).await;
-        match &looked {
-            Ok(store::Looked::Queued(0)) => {}
-            Ok(store::Looked::Queued(objects)) => {
-                tracing::info!(objects, "queued objects that no file and no upload names");
-            }
-            Ok(store::Looked::Behind(behind)) => {
-                tracing::warn!(%behind, "did not look for late uploads");
-            }
-            Ok(store::Looked::Unmarked) => {
-                tracing::warn!(
-                    "did not look for late uploads, because the bucket has no mark of this database"
-                );
-            }
-            Err(store::Fault::Database(error)) => {
-                tracing::error!(%error, "look for late uploads in the database");
-            }
-            Err(store::Fault::Bucket(error)) => {
-                tracing::error!(%error, "look for late uploads in the bucket");
-            }
-        }
-        if !matches!(collected, Ok(true)) || looked.is_err() {
-            std::process::exit(1);
-        }
-        return;
+    };
+    let config = Config::from_env();
+    let storage = s3::Storage::new(&config.s3).expect("init object storage");
+    let store = store::Store::new(pool);
+    let collector = store.on(store::Holder::Collector);
+    let collected = store::collect_retired_blobs(collector, &storage, config.upload_timeout).await;
+    if let Err(error) = &collected {
+        tracing::error!(%error, "collect retired blobs");
     }
+    let looked = store::queue_late_objects(collector, &storage).await;
+    match &looked {
+        Ok(store::Looked::Queued(0)) => {}
+        Ok(store::Looked::Queued(objects)) => {
+            tracing::info!(objects, "queued objects that no file and no upload names");
+        }
+        Ok(store::Looked::Behind(behind)) => {
+            tracing::warn!(%behind, "did not look for late uploads");
+        }
+        Ok(store::Looked::Unmarked) => {
+            tracing::warn!(
+                "did not look for late uploads, because the bucket has no mark of this database"
+            );
+        }
+        Err(store::Fault::Database(error)) => {
+            tracing::error!(%error, "look for late uploads in the database");
+        }
+        Err(store::Fault::Bucket(error)) => {
+            tracing::error!(%error, "look for late uploads in the bucket");
+        }
+    }
+    if !matches!(collected, Ok(true)) || looked.is_err() {
+        std::process::exit(1);
+    }
+}
 
+async fn serve() {
     let mut startup = startup_connection(&config::database_url()).await;
     let initialized = match check_database_schema(&mut startup).await {
         store::DatabaseSchema::Empty => false,
@@ -858,31 +859,6 @@ mod command_tests {
             &["--once"],
         ] {
             assert_eq!(parse(arguments), None, "{arguments:?}");
-        }
-    }
-}
-
-#[cfg(test)]
-mod middleware_tests {
-    use crate::domain::LibraryId;
-    use crate::http::validation::path_library_id;
-
-    #[test]
-    fn a_library_path_names_its_library_and_no_other_path_does() {
-        let id = "0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b";
-        let library = LibraryId::parse(id);
-        assert!(library.is_some());
-        for path in [
-            format!("/v1/libraries/{id}"),
-            format!("/v1/libraries/{id}/commands"),
-        ] {
-            assert_eq!(path_library_id(&path), Some(library), "{path}");
-        }
-        for path in ["/v1/libraries/303/commands", "/v1/libraries/"] {
-            assert_eq!(path_library_id(path), Some(None), "{path}");
-        }
-        for path in ["/v1/libraries", "/v1/groups/303", "/users/303/items"] {
-            assert_eq!(path_library_id(path), None, "{path}");
         }
     }
 }

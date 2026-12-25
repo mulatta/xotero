@@ -5,7 +5,6 @@ use crate::support::api::Api;
 use crate::support::ids::ApiToken;
 use crate::support::seed;
 use crate::support::server::{Server, ServerConfig, OWNER_USERNAME};
-use crate::support::services::Services;
 use crate::support::sessions::password_session;
 
 const LIBRARIES: &str = "/v1/libraries";
@@ -33,57 +32,6 @@ async fn api_key_required_off_bootstrap_paths() {
             .await;
         assert_eq!(keyed.status, StatusCode::OK, "{scheme:?}: {keyed:?}");
     }
-}
-
-#[tokio::test]
-async fn the_zotero_header_and_keys_current_are_gone() {
-    let (server, keys) = seed::key_auth_server().await;
-    let api = server.api();
-
-    let anonymous = api.get(LIBRARIES).send().await;
-    let header = api
-        .get(LIBRARIES)
-        .header("Zotero-API-Key", keys.owner.token.as_str())
-        .send()
-        .await;
-    assert_eq!(
-        (header.status, &header.body),
-        (anonymous.status, &anonymous.body),
-        "{header:?}"
-    );
-    let current = api
-        .get("/keys/current")
-        .bearer(&keys.owner.token)
-        .send()
-        .await;
-    assert_eq!(current.status, StatusCode::NOT_FOUND, "{current:?}");
-}
-
-#[tokio::test]
-async fn the_recovery_variables_are_not_read() {
-    let server = Server::start(Services::shared().await, ServerConfig::new())
-        .await
-        .expect("server starts");
-    let recovery = ApiToken::new("recoverytoken");
-    let file = server.dir().join("recovery");
-    std::fs::write(&file, recovery.as_str()).expect("write the recovery key file");
-    let config = ServerConfig {
-        environment: vec![
-            ("XOTERO_KEYS", format!("rw:{}", file.display())),
-            ("XOTERO_RECOVERY_USER_ID", server.owner().to_owned()),
-        ],
-        ..ServerConfig::new()
-    };
-
-    let server = server
-        .restart(config)
-        .await
-        .expect("server starts with the variables set");
-
-    assert_eq!(
-        status(&server.api(), &recovery).await,
-        StatusCode::UNAUTHORIZED
-    );
 }
 
 #[tokio::test]

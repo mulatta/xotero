@@ -105,7 +105,10 @@ pub const RULES: &[(&str, Side)] = &[
     ),
     (
         "numberUnderLock",
-        Side::Server(&[commands::commands_on_one_library_take_their_numbers_in_turn]),
+        Side::Server(&[
+            commands::commands_on_one_library_take_their_numbers_in_turn,
+            commands::a_command_waits_for_the_row_of_its_library_and_decides_on_what_it_reads_then,
+        ]),
     ),
     (
         "expires",

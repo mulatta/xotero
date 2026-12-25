@@ -6,6 +6,7 @@ use super::{Db, Listing, Tx};
 use super::admin::admin_guard_with_key;
 use super::audit::{append_key, AuditOutcome};
 use super::caller::{AdminDenial, Candidate};
+use super::lock_plan::{LockPlan, Mode};
 use crate::domain::{
     AccessToken, AdminAudit, ApiKeyId, CreateKey, GroupId, KeyAction, KeyLibrary, LibraryId, UserId,
 };
@@ -112,17 +113,9 @@ async fn guard(
     libraries.push(library);
     libraries.sort_unstable();
     libraries.dedup();
-    sqlx::query("select id from library where id=any($1) order by id for share")
-        .bind(&libraries)
-        .fetch_all(&mut *tx)
-        .await?;
-    let locked_groups: Vec<Binding> = sqlx::query_as(
-        "select id,library_id,owner_user_id from groups where library_id=any($1) \
-         order by id for share",
-    )
-    .bind(&requested)
-    .fetch_all(&mut *tx)
-    .await?;
+    let mut plan = LockPlan::new();
+    plan.libraries(&mut tx, &libraries).await?;
+    let locked_groups: Vec<Binding> = plan.groups_of(&mut tx, &requested).await?;
     if groups != locked_groups {
         return Ok(Err(AdminDenial::Unauthorized));
     }
@@ -130,24 +123,12 @@ async fn guard(
     users.extend(groups.iter().map(|(_, _, owner)| *owner));
     users.sort_unstable();
     users.dedup();
-    sqlx::query("select id from users where id=any($1) order by id for share")
-        .bind(&users)
-        .fetch_all(&mut *tx)
-        .await?;
-    let ownership = sqlx::query(
-        "select user_id from personal_libraries \
-         where user_id=$1 and library_id=$2 for share",
-    )
-    .bind(user)
-    .bind(library)
-    .fetch_optional(&mut *tx)
-    .await?
-    .is_some();
-    if !ownership {
+    plan.users(&mut tx, &users).await?;
+    if !plan.ownership(&mut tx, user, library).await? {
         return Ok(Err(AdminDenial::Unauthenticated));
     }
     let identified = match &issuer {
-        Issuer::Caller(candidate, _) => candidate.lock_identity(&mut tx).await?,
+        Issuer::Caller(candidate, _) => plan.session(&mut tx, candidate).await?,
         Issuer::Key(_) => true,
     };
     if !identified {
@@ -158,29 +139,15 @@ async fn guard(
     keys.dedup();
     let mut target_locked = false;
     for id in keys {
-        let query = if target == Some(id) {
-            "select id from api_keys where id=$1 for update"
-        } else {
-            "select id from api_keys where id=$1 for share"
-        };
-        let locked = sqlx::query(query)
-            .bind(id)
-            .fetch_optional(&mut *tx)
-            .await?
-            .is_some();
+        let locked = plan
+            .key(&mut tx, id, Mode::update_if(target == Some(id)))
+            .await?;
         if target == Some(id) {
             target_locked = locked;
         }
     }
     let member_of: Vec<GroupId> = groups.iter().map(|(group, _, _)| *group).collect();
-    let memberships: Vec<GroupId> = sqlx::query_scalar(
-        "select group_id from group_memberships \
-         where user_id=$1 and group_id=any($2) order by group_id for share",
-    )
-    .bind(user)
-    .bind(&member_of)
-    .fetch_all(&mut *tx)
-    .await?;
+    let memberships = plan.memberships_of(&mut tx, user, &member_of).await?;
     // Session validation may itself wait, so the permission reads below are
     // fresh.
     match &issuer {
@@ -272,15 +239,19 @@ impl KeyGuard {
         .bind(self.user)
         .bind(key)
         .try_map(|row: PgRow| {
-            let time = |column| row.get::<Option<i64>, _>(column).map(rfc3339).transpose();
+            let time = |column| {
+                row.try_get::<Option<i64>, _>(column)?
+                    .map(rfc3339)
+                    .transpose()
+            };
             each(KeyRecord {
-                id: row.get("id"),
-                name: row.get("name"),
-                created_at: rfc3339(row.get("created_at"))?,
+                id: row.try_get("id")?,
+                name: row.try_get("name")?,
+                created_at: rfc3339(row.try_get("created_at")?)?,
                 revoked_at: time("revoked_at")?,
                 expires_at: time("expires_at")?,
                 last_used_at: time("last_used_at")?,
-                libraries: row.get::<Json<_>, _>("libraries").0,
+                libraries: row.try_get::<Json<_>, _>("libraries")?.0,
             });
             Ok(())
         })

@@ -1,10 +1,14 @@
 use std::collections::BTreeMap;
+use std::future::Future;
+use std::panic::resume_unwind;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::thread::available_parallelism;
 use std::time::{Duration, Instant};
 
 use reqwest::{Method, StatusCode};
 use tokio::io::AsyncReadExt;
+use tokio::sync::Semaphore;
 
 use crate::limits::{CONNECTION, IDLE, KIB, MIB};
 use crate::routes::called;
@@ -17,8 +21,8 @@ use crate::support::seed::GROUP;
 use crate::support::server::{DatabasePoolLimits, ServerConfig, OWNER_USERNAME};
 use crate::support::services::Services;
 use crate::support::slow_begin::SlowBegin;
-use crate::support::worst::{self, nothing, small, worst, Rig};
-use crate::table::{Work, ROUTES};
+use crate::support::worst::{self, nothing, small, worst, Case, Rig};
+use crate::table::{Id, Work, ROUTES};
 
 const SETTLED: Duration = Duration::from_millis(300);
 const CONNECTIONS: usize = 10;
@@ -30,42 +34,72 @@ fn mib(bytes: usize) -> String {
     format!("{:.1}", bytes as f64 / MIB as f64)
 }
 
-async fn stays_within_its_reserve(work: Work) {
-    let (mut over, mut asked) = (Vec::new(), Vec::new());
-    for case in worst(work) {
-        let config = ServerConfig {
-            one_cpu: true,
-            ui_origins: Some(worst::UI.to_owned()),
-            ..ServerConfig::new()
-        };
-        let rig = Rig::new(config, case.translated).await;
-        let resident = rig.server.resident();
-        small(&rig, work).send().await;
-        let request = (case.make)(&rig);
-        let route = called(&request);
-        assert_eq!(route.work, work, "{}: {route:?}", case.name);
-        asked.push(route.id);
-        tokio::time::sleep(SETTLED).await;
-        let before = resident.now();
-        resident.forget_peak();
-        let answered = request.send().await;
-        let took = resident.peak().saturating_sub(before);
-        assert_eq!(answered.status, case.status, "{work:?}, {}", case.name);
-        let line = format!(
-            "{work:?} | {} | {} of {}",
-            case.name,
-            mib(took),
-            mib(work.reserve())
-        );
-        println!("{line}");
-        if took > work.reserve() {
-            over.push(line);
-        }
-    }
+fn processors() -> &'static Semaphore {
+    static FREE: OnceLock<Semaphore> = OnceLock::new();
+    FREE.get_or_init(|| Semaphore::new(available_parallelism().map_or(1, usize::from)))
+}
+
+async fn measured(work: Work, case: Case) -> (Id, Option<String>) {
+    let _processor = processors().acquire().await.expect("an open semaphore");
+    let config = ServerConfig {
+        one_cpu: true,
+        ui_origins: Some(worst::UI.to_owned()),
+        ..ServerConfig::new()
+    };
+    let rig = Rig::new(config, case.translated).await;
+    let resident = rig.server.resident();
+    small(&rig, work).send().await;
+    let request = (case.make)(&rig);
+    let route = called(&request);
+    assert_eq!(route.work, work, "{}: {route:?}", case.name);
+    let _alone = if case.fills_lock_table {
+        Some(worst::LOCK_TABLE.lock().await)
+    } else {
+        None
+    };
+    tokio::time::sleep(SETTLED).await;
+    let before = resident.now();
+    resident.forget_peak();
+    let answered = request.within(FOR_EVER).send().await;
+    let took = resident.peak().saturating_sub(before);
+    assert_eq!(answered.status, case.status, "{work:?}, {}", case.name);
+    let line = format!(
+        "{work:?} | {} | {} of {}",
+        case.name,
+        mib(took),
+        mib(work.reserve())
+    );
+    println!("{line}");
+    (route.id, (took > work.reserve()).then_some(line))
+}
+
+fn alone<T>(case: impl Future<Output = T>) -> T {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime")
+        .block_on(case)
+}
+
+fn stays_within_its_reserve(work: Work) {
+    let measured: Vec<(Id, Option<String>)> = std::thread::scope(|scope| {
+        let cases: Vec<_> = worst(work)
+            .into_iter()
+            .map(|case| scope.spawn(move || alone(measured(work, case))))
+            .collect();
+        cases
+            .into_iter()
+            .map(|case| case.join().unwrap_or_else(|panic| resume_unwind(panic)))
+            .collect()
+    });
+    let over: Vec<&String> = measured
+        .iter()
+        .filter_map(|(_, over)| over.as_ref())
+        .collect();
     assert!(over.is_empty(), "over the reserve, in MiB: {over:#?}");
     for route in ROUTES.iter().filter(|route| route.work == work) {
         assert!(
-            work == Work::Small || asked.contains(&route.id),
+            work == Work::Small || measured.iter().any(|(asked, _)| *asked == route.id),
             "no worst request for {route:?}"
         );
     }
@@ -76,9 +110,9 @@ macro_rules! worst_requests {
         const MEASURED: &[Work] = &[$(Work::$work),*];
 
         $(
-            #[tokio::test]
-            async fn $test() {
-                stays_within_its_reserve(Work::$work).await;
+            #[test]
+            fn $test() {
+                stays_within_its_reserve(Work::$work);
             }
         )*
     };

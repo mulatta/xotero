@@ -6,6 +6,7 @@ use super::{Db, Listing, Tx};
 
 use super::audit::{append_admin, AuditOutcome};
 use super::caller::{AdminDenial, Candidate};
+use super::lock_plan::{LockPlan, Mode};
 use crate::domain::{
     AccessToken, AdminAction, AdminAudit, ApiKeyId, ExternalIdentity, SetInstanceAdmin, UpdateUser,
     UserId,
@@ -36,28 +37,20 @@ pub(super) async fn admin_guard_with_key(
     target_key: Option<ApiKeyId>,
 ) -> sqlx::Result<Result<AdminGuard, AdminDenial>> {
     let mut tx = db.begin().await?;
-    sqlx::query("select xotero_lock_instance_authority()")
-        .execute(&mut *tx)
-        .await?;
+    let mut plan = LockPlan::new();
+    plan.instance(&mut tx).await?;
     let candidate = Candidate::discover(&mut tx, caller).await?;
     let Some(candidate) = candidate else {
         return Ok(Err(AdminDenial::Unauthenticated));
     };
-    sqlx::query("select xotero_lock_admin_users($1,$2)")
-        .bind(candidate.user())
-        .bind(audit.subject)
-        .execute(&mut *tx)
+    plan.admin_users(&mut tx, candidate.user(), audit.subject)
         .await?;
-    if !candidate.lock_identity(&mut tx).await? {
+    if !plan.session(&mut tx, &candidate).await? {
         return Ok(Err(AdminDenial::Unauthenticated));
     }
     let mut target_key_locked = false;
     if let Some(target) = target_key {
-        target_key_locked = sqlx::query("select id from api_keys where id=$1 for update")
-            .bind(target)
-            .fetch_optional(&mut *tx)
-            .await?
-            .is_some();
+        target_key_locked = plan.key(&mut tx, target, Mode::Update).await?;
     }
     if let Err(denial) = candidate.validate(&mut tx, caller, audit).await? {
         return Ok(Err(denial));
@@ -124,12 +117,12 @@ impl AdminGuard {
         )
         .try_map(|row: PgRow| {
             users.add(&json!({
-                "userID":row.get::<UserId,_>("id"),
-                "libraryID":row.get::<Option<crate::domain::LibraryId>,_>("library_id"),
-                "username":row.get::<String,_>("username"),
-                "displayName":row.get::<String,_>("display_name"),
-                "disabled":row.get::<bool,_>("disabled"),
-                "instanceAdmin":row.get::<bool,_>("admin"),
+                "userID":row.try_get::<UserId,_>("id")?,
+                "libraryID":row.try_get::<Option<crate::domain::LibraryId>,_>("library_id")?,
+                "username":row.try_get::<String,_>("username")?,
+                "displayName":row.try_get::<String,_>("display_name")?,
+                "disabled":row.try_get::<bool,_>("disabled")?,
+                "instanceAdmin":row.try_get::<bool,_>("admin")?,
             }));
             Ok(())
         })
@@ -216,6 +209,8 @@ impl AdminGuard {
         let Some(row) = row else {
             return Ok((AdminResult::Missing, AuditOutcome::Denied));
         };
+        let name: String = row.try_get("display_name")?;
+        let was_disabled: bool = row.try_get("disabled")?;
         let changed = match mutation {
             AdminMutation::Update(input) => {
                 if input.disabled == Some(true) {
@@ -240,10 +235,10 @@ impl AdminGuard {
                 let changed = input
                     .display_name
                     .as_ref()
-                    .is_some_and(|name| name != &row.get::<String, _>("display_name"))
+                    .is_some_and(|wanted| wanted != &name)
                     || input
                         .disabled
-                        .is_some_and(|disabled| disabled != row.get::<bool, _>("disabled"));
+                        .is_some_and(|disabled| disabled != was_disabled);
                 sqlx::query(
                     "update users set display_name=coalesce($2,display_name), \
                      disabled_at=case when $3=false then null else disabled_at end where id=$1",
@@ -257,7 +252,7 @@ impl AdminGuard {
             }
             AdminMutation::Role(input) => {
                 if input.enabled {
-                    if row.get::<bool, _>("disabled") || !self.has_sign_in_method(target).await? {
+                    if was_disabled || !self.has_sign_in_method(target).await? {
                         return Ok((AdminResult::Conflict, AuditOutcome::Denied));
                     }
                     sqlx::query(

@@ -116,17 +116,20 @@ async fn load(conn: &mut PgConnection, key: &str) -> sqlx::Result<Option<Retirem
     .bind(key)
     .fetch_optional(conn)
     .await?;
-    Ok(row.map(|row| {
-        match (
-            row.get::<Option<i64>, _>("not_before"),
-            row.get::<Option<i64>, _>("mark"),
-            row.get::<Option<i64>, _>("quiet"),
-        ) {
-            (Some(not_before), None, None) => Retirement::Queued { not_before },
-            (None, Some(token), Some(quiet)) => Retirement::Marked { token, quiet },
-            _ => unreachable!("blob retirement state constraint"),
-        }
-    }))
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    match (
+        row.try_get::<Option<i64>, _>("not_before")?,
+        row.try_get::<Option<i64>, _>("mark")?,
+        row.try_get::<Option<i64>, _>("quiet")?,
+    ) {
+        (Some(not_before), None, None) => Ok(Some(Retirement::Queued { not_before })),
+        (None, Some(token), Some(quiet)) => Ok(Some(Retirement::Marked { token, quiet })),
+        _ => Err(sqlx::Error::Protocol(
+            "a retirement that is neither queued nor marked".into(),
+        )),
+    }
 }
 
 async fn store(
@@ -219,8 +222,8 @@ async fn mark(db: Db<'_>, storage: &Storage, key: &str) -> sqlx::Result<Marking>
     )))
     .fetch_one(&mut *tx)
     .await?;
-    let token: i64 = row.get("token");
-    let marked = current.marked(token, row.get("signed_at"));
+    let token: i64 = row.try_get("token")?;
+    let marked = current.marked(token, row.try_get("signed_at")?);
     store(&mut tx, key, Some(marked)).await?;
     tx.commit().await?;
     Ok(Marking::Marked(Sending {
@@ -278,8 +281,8 @@ pub async fn collect_retired_blobs(
             return Ok(complete);
         }
         for row in rows {
-            let key: String = row.get("blob_key");
-            after = Some((row.get("due"), key.clone()));
+            let key: String = row.try_get("blob_key")?;
+            after = Some((row.try_get("due")?, key.clone()));
             let send = match mark(db, storage, &key).await? {
                 Marking::Skipped | Marking::Released => continue,
                 Marking::Marked(send) => send,
@@ -327,8 +330,14 @@ pub async fn queue_abandoned_uploads(db: Db<'_>) -> sqlx::Result<()> {
         if rows.is_empty() {
             return Ok(());
         }
-        let ids: Vec<crate::domain::Uuid> = rows.iter().map(|row| row.get("id")).collect();
-        let mut keys: Vec<String> = rows.iter().map(|row| row.get("sha256")).collect();
+        let ids: Vec<crate::domain::Uuid> = rows
+            .iter()
+            .map(|row| row.try_get("id"))
+            .collect::<sqlx::Result<_>>()?;
+        let mut keys: Vec<String> = rows
+            .iter()
+            .map(|row| row.try_get("sha256"))
+            .collect::<sqlx::Result<_>>()?;
         keys.sort_unstable();
         keys.dedup();
         let locked: Vec<&str> = keys.iter().map(String::as_str).collect();

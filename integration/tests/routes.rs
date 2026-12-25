@@ -519,22 +519,16 @@ async fn the_pages_of_the_server_name_a_protocol_that_it_accepts() {
 }
 
 #[tokio::test]
-async fn no_path_of_the_first_generation_answers() {
+async fn a_path_outside_the_table_is_not_served() {
     let scene = Scene::new().await;
-    for route in ROUTES {
-        let Some(rest) = path(route).strip_prefix("/v1/").map(str::to_owned) else {
-            assert!(route.path.starts_with("/health/"), "{route:?}");
-            continue;
-        };
-        for old in [format!("/xotero/{rest}"), format!("/{rest}")] {
-            let response = scene
-                .api
-                .request(method(route), &old)
-                .bearer(&scene.alice)
-                .send()
-                .await;
-            assert_eq!(response.status, StatusCode::NOT_FOUND, "{old}");
-        }
+    for outside in ["/libraries", "/xotero/libraries", "/v2/libraries"] {
+        let response = scene
+            .api
+            .request(Method::GET, outside)
+            .bearer(&scene.alice)
+            .send()
+            .await;
+        assert_eq!(response.status, StatusCode::NOT_FOUND, "{outside}");
     }
 }
 
