@@ -7,15 +7,10 @@ use axum::{
 
 use super::caller::{self, digest, holder, listed, private, Refused};
 use crate::domain::{AccessToken, AdminAudit, ApiKeyId, CreateKey, KeyAction, UserId};
-use crate::error::database_failure;
+use crate::error::{internal_error, server_error};
 use crate::http::middleware::{buffered_body, row};
 use crate::store::{Db, KeyRecord};
 use crate::{store, AppState};
-
-fn failure() -> Response {
-    tracing::error!("key management operation failed");
-    StatusCode::INTERNAL_SERVER_ERROR.into_response()
-}
 
 async fn denied(
     db: Db<'_>,
@@ -26,7 +21,7 @@ async fn denied(
 ) -> Response {
     match store::deny_key(db, audit, action, target).await {
         Ok(()) => answer.into_response(),
-        Err(error) => database_failure(&error, failure),
+        Err(error) => server_error("manage keys", &error),
     }
 }
 
@@ -52,7 +47,7 @@ pub(crate) async fn manage(State(state): State<AppState>, request: Request) -> R
 async fn handle(state: &AppState, request: Request) -> Response {
     let (parts, body) = request.into_parts();
     let Some(route) = row(&parts.extensions) else {
-        return failure();
+        return internal_error("a route without its row");
     };
     let path: Vec<_> = parts.uri.path().split('/').collect();
     let (action, admin, raw_user, raw_key, current) = match (parts.method.clone(), path.as_slice())
@@ -76,7 +71,7 @@ async fn handle(state: &AppState, request: Request) -> Response {
     let db = state.store.on(holder(&parts.headers));
     let mut audit = match store::admin_audit(db).await {
         Ok(audit) => audit,
-        Err(error) => return database_failure(&error, failure),
+        Err(error) => return server_error("manage keys", &error),
     };
     let target = raw_key.and_then(ApiKeyId::parse);
     audit.subject = raw_user.and_then(UserId::parse);
@@ -91,7 +86,7 @@ async fn handle(state: &AppState, request: Request) -> Response {
     let proof = match proof {
         Ok(Ok(proof)) => proof,
         Ok(Err(refused)) => return denied(db, &audit, action, target, refused).await,
-        Err(error) => return database_failure(&error, failure),
+        Err(error) => return server_error("manage keys", &error),
     };
     if raw_key.is_some() != target.is_some() || raw_user.is_some() != audit.subject.is_some() {
         return denied(db, &audit, action, target, StatusCode::BAD_REQUEST).await;
@@ -104,22 +99,22 @@ async fn handle(state: &AppState, request: Request) -> Response {
     let guard = match guard {
         Ok(Ok(guard)) => guard,
         Ok(Err(reason)) => return denied(db, &audit, action, target, Refused::from(reason)).await,
-        Err(error) => return database_failure(&error, failure),
+        Err(error) => return server_error("manage keys", &error),
     };
     match action {
         KeyAction::List => match guard.list().await {
             Ok(Some(keys)) => listed(keys),
             Ok(None) => StatusCode::NOT_FOUND.into_response(),
-            Err(error) => database_failure(&error, failure),
+            Err(error) => server_error("manage keys", &error),
         },
         KeyAction::Revoke => match guard.revoke().await {
             Ok(true) => StatusCode::NO_CONTENT.into_response(),
             Ok(false) => StatusCode::NOT_FOUND.into_response(),
-            Err(error) => database_failure(&error, failure),
+            Err(error) => server_error("manage keys", &error),
         },
         KeyAction::Create => {
             if let Err(error) = guard.admit().await {
-                return database_failure(&error, failure);
+                return server_error("manage keys", &error);
             }
             let bytes = match buffered_body(body, &parts.headers, route.body).await {
                 Ok(bytes) => bytes,
@@ -130,23 +125,23 @@ async fn handle(state: &AppState, request: Request) -> Response {
                 _ => return denied(db, &audit, action, target, StatusCode::BAD_REQUEST).await,
             };
             let Proof::Manager(proof) = &proof else {
-                return failure();
+                return internal_error("a key without a session");
             };
             let guard = match store::key_guard(db, proof, &mut audit, target, Some(input)).await {
                 Ok(Ok(guard)) => guard,
                 Ok(Err(reason)) => {
                     return denied(db, &audit, action, target, Refused::from(reason)).await
                 }
-                Err(error) => return database_failure(&error, failure),
+                Err(error) => return server_error("manage keys", &error),
             };
             let mut random = [0u8; 32];
             if getrandom::fill(&mut random).is_err() {
-                return failure();
+                return internal_error("no random bytes");
             }
             let token: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
             match guard.issue(&digest(&token)).await {
                 Ok(record) => (StatusCode::CREATED, Json(NewKey { record, token })).into_response(),
-                Err(error) => database_failure(&error, failure),
+                Err(error) => server_error("manage keys", &error),
             }
         }
     }

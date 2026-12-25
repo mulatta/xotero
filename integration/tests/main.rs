@@ -3,6 +3,7 @@ mod account_page;
 mod authorize;
 mod bucket_contract;
 mod bucket_mark;
+mod causes;
 mod changes;
 mod commands;
 mod delete_copy;

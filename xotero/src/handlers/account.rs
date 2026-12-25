@@ -10,9 +10,10 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::auth::{busy, failure, presented_device, Verifier};
+use super::auth::{busy, presented_device, Verifier};
 use super::caller::{listed, private, session, Refused};
 use crate::domain::{AccessToken, SessionId};
+use crate::error::{internal_error, server_error};
 use crate::http::middleware::{buffered_body, row};
 use crate::password::Password;
 use crate::store::{self, Holder, PasswordChange, Revocation, Verification, Withdrawal};
@@ -63,13 +64,13 @@ fn named(id: Result<Path<String>, PathRejection>) -> Option<SessionId> {
 
 pub(crate) async fn sessions(State(state): State<AppState>, headers: HeaderMap) -> Response {
     private(match session(&state, &headers).await {
-        Err(error) => failure("authenticate session", &error),
+        Err(error) => server_error("authenticate session", &error),
         Ok(Err(refused)) => refused.into_response(),
         Ok(Ok(token)) => match store::listed_sessions(state.store.on(holder(&token)), &token).await
         {
             Ok(Some(sessions)) => listed(sessions),
             Ok(None) => Refused::Dead.into_response(),
-            Err(error) => failure("list sessions", &error),
+            Err(error) => server_error("list sessions", &error),
         },
     })
 }
@@ -82,7 +83,7 @@ pub(crate) async fn revoke(
 ) -> Response {
     let target = named(id);
     private(match (session(&state, &headers).await, ending) {
-        (Err(error), _) => failure("authenticate session", &error),
+        (Err(error), _) => server_error("authenticate session", &error),
         (Ok(Err(refused)), _) => refused.into_response(),
         (Ok(Ok(_)), Err(_)) => message(StatusCode::BAD_REQUEST, "Invalid query"),
         (Ok(Ok(token)), Ok(Query(ending))) => {
@@ -92,7 +93,7 @@ pub(crate) async fn revoke(
                 Ok(Revocation::Revoked) => StatusCode::NO_CONTENT.into_response(),
                 Ok(Revocation::Missing) => StatusCode::NOT_FOUND.into_response(),
                 Ok(Revocation::Unauthenticated) => Refused::Dead.into_response(),
-                Err(error) => failure("revoke session", &error),
+                Err(error) => server_error("revoke session", &error),
             }
         }
     })
@@ -105,7 +106,7 @@ pub(crate) async fn withdraw_copy_order(
 ) -> Response {
     let target = named(id);
     private(match session(&state, &headers).await {
-        Err(error) => failure("authenticate session", &error),
+        Err(error) => server_error("authenticate session", &error),
         Ok(Err(refused)) => refused.into_response(),
         Ok(Ok(token)) => {
             let db = state.store.on(holder(&token));
@@ -117,7 +118,7 @@ pub(crate) async fn withdraw_copy_order(
                 ),
                 Ok(Withdrawal::Missing) => StatusCode::NOT_FOUND.into_response(),
                 Ok(Withdrawal::Unauthenticated) => Refused::Dead.into_response(),
-                Err(error) => failure("withdraw copy order", &error),
+                Err(error) => server_error("withdraw copy order", &error),
             }
         }
     })
@@ -125,14 +126,14 @@ pub(crate) async fn withdraw_copy_order(
 
 pub(crate) async fn password(State(state): State<AppState>, headers: HeaderMap) -> Response {
     private(match session(&state, &headers).await {
-        Err(error) => failure("authenticate session", &error),
+        Err(error) => server_error("authenticate session", &error),
         Ok(Err(refused)) => refused.into_response(),
         Ok(Ok(token)) => {
             let db = state.store.on(holder(&token));
             match store::password_changed_at(db, &token).await {
                 Ok(Some(changed_at)) => Json(PasswordRecord { changed_at }).into_response(),
                 Ok(None) => Refused::Dead.into_response(),
-                Err(error) => failure("read password time", &error),
+                Err(error) => server_error("read password time", &error),
             }
         }
     })
@@ -145,12 +146,12 @@ pub(crate) async fn change_password(State(state): State<AppState>, request: Requ
 async fn change(state: &AppState, request: Request) -> Response {
     let (parts, body) = request.into_parts();
     let Some(route) = row(&parts.extensions) else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        return internal_error("a route without its row");
     };
     let token = match session(state, &parts.headers).await {
         Ok(Ok(token)) => token,
         Ok(Err(refused)) => return refused.into_response(),
-        Err(error) => return failure("authenticate session", &error),
+        Err(error) => return server_error("authenticate session", &error),
     };
     let db = state.store.on(holder(&token));
     let bytes = match buffered_body(body, &parts.headers, route.body).await {
@@ -183,6 +184,6 @@ async fn change(state: &AppState, request: Request) -> Response {
         Ok(PasswordChange::Changed) => StatusCode::NO_CONTENT.into_response(),
         Ok(PasswordChange::Refused) => message(StatusCode::FORBIDDEN, "Invalid current password"),
         Ok(PasswordChange::Unauthenticated) => Refused::Dead.into_response(),
-        Err(error) => failure("change password", &error),
+        Err(error) => server_error("change password", &error),
     }
 }

@@ -17,7 +17,7 @@ use crate::device_name::DeviceName;
 use crate::domain::{
     AccessToken, AuthorizationCode, CodeVerifier, DeviceToken, InvitationToken, RefreshToken,
 };
-use crate::error::{database_failure, Problem};
+use crate::error::{internal_error, server_error, Problem};
 use crate::http::headers::singleton;
 use crate::http::routes::{self, Id};
 use crate::store::{self, Holder, Pair, Renewal};
@@ -98,13 +98,6 @@ pub(crate) async fn no_store(mut response: Response) -> Response {
     response
 }
 
-pub(crate) fn failure(context: &'static str, error: &sqlx::Error) -> Response {
-    database_failure(error, || {
-        tracing::error!(context, "session store failed");
-        StatusCode::INTERNAL_SERVER_ERROR.into_response()
-    })
-}
-
 pub(crate) fn form_fields(body: &[u8]) -> Option<HashMap<String, String>> {
     let pairs: Vec<(String, String)> = serde_urlencoded::from_bytes(body).ok()?;
     let mut fields = HashMap::with_capacity(pairs.len());
@@ -157,7 +150,7 @@ pub(crate) fn trusted(mut response: Response, device: &DeviceToken) -> Response 
         store::DEVICE_SECONDS,
     );
     let Ok(cookie) = HeaderValue::from_str(&cookie) else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        return internal_error("a cookie that is no header");
     };
     response.headers_mut().insert(header::SET_COOKIE, cookie);
     response
@@ -203,7 +196,7 @@ pub(crate) async fn login(
         return malformed();
     };
     let (Ok(pair), Ok(fresh)) = (new_pair(), DeviceToken::issue()) else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        return internal_error("no random bytes");
     };
     let presented = presented_device(&headers);
     let Some(verifier) = Verifier::acquire().await else {
@@ -226,7 +219,7 @@ pub(crate) async fn login(
     {
         Ok(Some((lifetimes, device))) => trusted(issued(&pair, &lifetimes), device),
         Ok(None) => login_refused(),
-        Err(error) => failure("password login", &error),
+        Err(error) => server_error("password login", &error),
     }
 }
 
@@ -241,7 +234,7 @@ pub(crate) async fn refresh(
         return refresh_refused();
     };
     let Ok(pair) = new_pair() else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        return internal_error("no random bytes");
     };
     match store::refresh_session(state.store.on(Holder::Anonymous), &presented, &pair).await {
         Ok(Renewal::Renewed(lifetimes)) => issued(&pair, &lifetimes),
@@ -252,7 +245,7 @@ pub(crate) async fn refresh(
             body["error"] = json!("Invalid refresh token");
             (StatusCode::UNAUTHORIZED, Json(body)).into_response()
         }
-        Err(error) => failure("refresh session", &error),
+        Err(error) => server_error("refresh session", &error),
     }
 }
 
@@ -268,7 +261,7 @@ pub(crate) async fn logout(
     };
     match store::logout_session(state.store.on(Holder::Anonymous), &presented).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(error) => failure("log out session", &error),
+        Err(error) => server_error("log out session", &error),
     }
 }
 
@@ -289,18 +282,18 @@ pub(crate) async fn accept(
     match store::invitation_open(state.store.on(Holder::Anonymous), &token).await {
         Ok(true) => {}
         Ok(false) => return invitation_refused(),
-        Err(error) => return failure("check invitation", &error),
+        Err(error) => return server_error("check invitation", &error),
     }
     let Some(verifier) = Verifier::acquire().await else {
         return busy();
     };
     let Some(hash) = verifier.hash(password).await else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        return internal_error("no hash of the password");
     };
     match store::accept_invitation(state.store.on(Holder::Anonymous), &token, hash).await {
         Ok(Some(_)) => StatusCode::NO_CONTENT.into_response(),
         Ok(None) => invitation_refused(),
-        Err(error) => failure("accept invitation", &error),
+        Err(error) => server_error("accept invitation", &error),
     }
 }
 
@@ -334,7 +327,7 @@ pub(crate) async fn token(
         return grant_error("invalid_grant");
     };
     let Ok(pair) = new_pair() else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        return internal_error("no random bytes");
     };
     let grant = store::CodeGrant {
         code: &code,
@@ -346,6 +339,6 @@ pub(crate) async fn token(
     match store::exchange_code(db, grant, device.as_ref(), &pair).await {
         Ok(Some(lifetimes)) => issued(&pair, &lifetimes),
         Ok(None) => grant_error("invalid_grant"),
-        Err(error) => failure("exchange code", &error),
+        Err(error) => server_error("exchange code", &error),
     }
 }

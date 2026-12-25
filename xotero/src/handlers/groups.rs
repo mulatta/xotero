@@ -8,19 +8,13 @@ use serde_json::Value;
 
 use super::caller::{self, holder, private, Refused};
 use crate::domain::{GroupId, UserId};
-use crate::error::database_failure;
+use crate::error::{internal_error, server_error};
 use crate::http::headers::{header_value, singleton};
 use crate::http::middleware::{buffered_body, row};
 use crate::store::Db;
 use crate::{store, AppState};
 
 use crate::domain::{GroupAction, GroupChanges, GroupRole, GroupTarget};
-
-fn management_failure() -> Response {
-    // SQL errors may contain request values or failed rows.
-    tracing::error!("group management failed");
-    StatusCode::INTERNAL_SERVER_ERROR.into_response()
-}
 
 fn group_denial(denial: store::GroupDenial) -> Response {
     match denial {
@@ -41,7 +35,7 @@ async fn deny_management(
 ) -> Response {
     match store::deny_group(db, audit, target).await {
         Ok(()) => answer.into_response(),
-        Err(error) => database_failure(&error, management_failure),
+        Err(error) => server_error("manage groups", &error),
     }
 }
 
@@ -159,7 +153,7 @@ async fn manage_request(state: &AppState, request: axum::extract::Request) -> Re
     use axum::http::Method;
     let (parts, body) = request.into_parts();
     let Some(row) = row(&parts.extensions) else {
-        return management_failure();
+        return internal_error("a route without its row");
     };
     let segments: Vec<_> = parts.uri.path().split('/').collect();
     let (admin, route) = match segments.as_slice() {
@@ -181,7 +175,7 @@ async fn manage_request(state: &AppState, request: axum::extract::Request) -> Re
     let db = state.store.on(holder(&parts.headers));
     let mut audit = match store::admin_audit(db).await {
         Ok(audit) => audit,
-        Err(error) => return database_failure(&error, management_failure),
+        Err(error) => return server_error("manage groups", &error),
     };
     let mut target = GroupTarget {
         admin,
@@ -203,7 +197,7 @@ async fn manage_request(state: &AppState, request: axum::extract::Request) -> Re
     let caller = match caller::session(state, &parts.headers).await {
         Ok(Ok(caller)) => caller,
         Ok(Err(refused)) => return deny_management(db, &audit, target, refused).await,
-        Err(error) => return database_failure(&error, management_failure),
+        Err(error) => return server_error("manage groups", &error),
     };
     if raw_id.is_some() != target.id.is_some() || raw_member.is_some() != target.member.is_some() {
         return deny_management(db, &audit, target, StatusCode::BAD_REQUEST).await;
@@ -217,7 +211,7 @@ async fn manage_request(state: &AppState, request: axum::extract::Request) -> Re
     let guard = match store::group_guard(db, &caller, &mut audit, target).await {
         Ok(Ok(guard)) => guard,
         Ok(Err(denial)) => return group_denial(denial),
-        Err(error) => return database_failure(&error, management_failure),
+        Err(error) => return server_error("manage groups", &error),
     };
     if !action.mutation() {
         return if matches!(action, GroupAction::List) {
@@ -227,7 +221,7 @@ async fn manage_request(state: &AppState, request: axum::extract::Request) -> Re
                     headers.insert("total-results", header_value(&groups.entries().to_string()));
                     (headers, super::caller::listed(groups)).into_response()
                 }
-                Err(error) => database_failure(&error, management_failure),
+                Err(error) => server_error("manage groups", &error),
             }
         } else {
             match guard.read().await {
@@ -237,12 +231,12 @@ async fn manage_request(state: &AppState, request: axum::extract::Request) -> Re
                     (headers, Json(group)).into_response()
                 }
                 Ok(None) => StatusCode::NOT_FOUND.into_response(),
-                Err(error) => database_failure(&error, management_failure),
+                Err(error) => server_error("manage groups", &error),
             }
         };
     }
     if let Err(error) = guard.admit().await {
-        return database_failure(&error, management_failure);
+        return server_error("manage groups", &error);
     }
     let bytes = match buffered_body(body, &parts.headers, row.body).await {
         Ok(bytes) => bytes,
@@ -284,13 +278,13 @@ async fn manage_request(state: &AppState, request: axum::extract::Request) -> Re
     let guard = match store::group_guard(db, &caller, &mut audit, target).await {
         Ok(Ok(guard)) => guard,
         Ok(Err(denial)) => return group_denial(denial),
-        Err(error) => return database_failure(&error, management_failure),
+        Err(error) => return server_error("manage groups", &error),
     };
     match guard.mutate(&caller, changes).await {
         Ok(Ok(Some(created))) => (StatusCode::CREATED, Json(created)).into_response(),
         Ok(Ok(None)) => StatusCode::NO_CONTENT.into_response(),
         Ok(Err(denial)) => group_denial(denial),
-        Err(error) => database_failure(&error, management_failure),
+        Err(error) => server_error("manage groups", &error),
     }
 }
 

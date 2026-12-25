@@ -9,6 +9,7 @@ use axum::{
 
 use crate::config::{Config, RedirectUri};
 use crate::domain::{AuthorizationCode, CodeChallenge, DeviceToken};
+use crate::error::{internal_error, server_error};
 use crate::handlers::auth::{self, form_fields};
 use crate::http::routes::{self, Id};
 use crate::store::{self, Holder};
@@ -81,7 +82,7 @@ fn guarded(status: StatusCode, headers: Vec<(HeaderName, String)>, body: String)
     }
     for (name, value) in headers {
         let Ok(value) = HeaderValue::from_str(&value) else {
-            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            return internal_error("a value that is no header");
         };
         response.headers_mut().insert(name, value);
     }
@@ -222,7 +223,7 @@ fn returned(authorization: &Authorization, code: &AuthorizationCode) -> Response
         ("code", code.as_str()),
         ("state", authorization.state.as_str()),
     ]) else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        return internal_error("no query for the redirect");
     };
     let target = authorization.redirect.as_str();
     let separator = if target.contains('?') { '&' } else { '?' };
@@ -254,7 +255,7 @@ pub(crate) async fn login(
         return login_page(Attempt::Unchecked, &authorization, &username, remember);
     };
     let (Ok(code), Ok(fresh)) = (AuthorizationCode::issue(), DeviceToken::issue()) else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        return internal_error("no random bytes");
     };
     let presented = auth::presented_device(&headers);
     let grant = store::CodeGrant {
@@ -277,7 +278,7 @@ pub(crate) async fn login(
     {
         Ok(Some(device)) => auth::trusted(returned(&authorization, &code), device),
         Ok(None) => login_page(Attempt::Refused, &authorization, &username, remember),
-        Err(error) => auth::failure("authorize login", &error),
+        Err(error) => server_error("authorize login", &error),
     }
 }
 

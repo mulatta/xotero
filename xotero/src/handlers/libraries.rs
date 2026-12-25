@@ -78,6 +78,6 @@ pub(crate) async fn list(
             ([(CONTENT_TYPE, "application/json")], text).into_response()
         }
         (Ok(_), None) => StatusCode::INSUFFICIENT_STORAGE.into_response(),
-        (Err(error), _) => server_error("list libraries", error),
+        (Err(error), _) => server_error("list libraries", &error),
     }
 }

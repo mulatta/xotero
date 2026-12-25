@@ -8,16 +8,10 @@ use super::caller::{self, holder, listed, private, Refused};
 use crate::domain::{
     AdminAction, AdminAudit, ExternalIdentity, SetInstanceAdmin, UpdateUser, UserId,
 };
-use crate::error::database_failure;
+use crate::error::{internal_error, server_error};
 use crate::http::middleware::{buffered_body, row};
 use crate::store::Db;
 use crate::{store, AppState};
-
-fn failure() -> Response {
-    // Database errors may contain identity claims or failing request values.
-    tracing::error!("admin operation failed");
-    StatusCode::INTERNAL_SERVER_ERROR.into_response()
-}
 
 async fn deny(
     db: Db<'_>,
@@ -26,7 +20,7 @@ async fn deny(
 ) -> Response {
     match store::deny_admin(db, event.0, event.1).await {
         Ok(()) => answer.into_response(),
-        Err(error) => database_failure(&error, failure),
+        Err(error) => server_error("administer users", &error),
     }
 }
 
@@ -57,7 +51,7 @@ pub(crate) async fn users(State(state): State<AppState>, request: Request) -> Re
 async fn handle(state: &AppState, request: Request) -> Response {
     let (parts, body) = request.into_parts();
     let Some(route) = row(&parts.extensions) else {
-        return failure();
+        return internal_error("a route without its row");
     };
     let path: Vec<_> = parts.uri.path().split('/').collect();
     let (action, raw_target) = match (parts.method.clone(), path.as_slice()) {
@@ -77,13 +71,13 @@ async fn handle(state: &AppState, request: Request) -> Response {
     let db = state.store.on(holder(&parts.headers));
     let mut audit = match store::admin_audit(db).await {
         Ok(audit) => audit,
-        Err(error) => return database_failure(&error, failure),
+        Err(error) => return server_error("administer users", &error),
     };
     audit.subject = raw_target.and_then(UserId::parse);
     let caller = match caller::session(state, &parts.headers).await {
         Ok(Ok(caller)) => caller,
         Ok(Err(refused)) => return deny(db, (action, &audit), refused).await,
-        Err(error) => return database_failure(&error, failure),
+        Err(error) => return server_error("administer users", &error),
     };
     if raw_target.is_some() != audit.subject.is_some() {
         return deny(db, (action, &audit), StatusCode::BAD_REQUEST).await;
@@ -91,16 +85,16 @@ async fn handle(state: &AppState, request: Request) -> Response {
     let guard = match store::admin_guard(db, &caller, &mut audit).await {
         Ok(Ok(guard)) => guard,
         Ok(Err(denial)) => return deny(db, (action, &audit), Refused::from(denial)).await,
-        Err(error) => return database_failure(&error, failure),
+        Err(error) => return server_error("administer users", &error),
     };
     if matches!(action, AdminAction::List) {
         return match guard.list().await {
             Ok(users) => listed(users),
-            Err(error) => database_failure(&error, failure),
+            Err(error) => server_error("administer users", &error),
         };
     }
     if let Err(error) = guard.admit().await {
-        return database_failure(&error, failure);
+        return server_error("administer users", &error);
     }
     // Admission precedes even the first body poll, but is not authorization for
     // a later mutation. No locks or database transaction span body collection.
@@ -115,13 +109,13 @@ async fn handle(state: &AppState, request: Request) -> Response {
     let guard = match store::admin_guard(db, &caller, &mut audit).await {
         Ok(Ok(guard)) => guard,
         Ok(Err(denial)) => return deny(db, (action, &audit), Refused::from(denial)).await,
-        Err(error) => return database_failure(&error, failure),
+        Err(error) => return server_error("administer users", &error),
     };
     match guard.mutate(audit.subject, mutation).await {
         Ok(store::AdminResult::Changed) => StatusCode::NO_CONTENT.into_response(),
         Ok(store::AdminResult::Missing) => StatusCode::NOT_FOUND.into_response(),
         Ok(store::AdminResult::Conflict) => StatusCode::CONFLICT.into_response(),
-        Err(error) => database_failure(&error, failure),
+        Err(error) => server_error("administer users", &error),
     }
 }
 

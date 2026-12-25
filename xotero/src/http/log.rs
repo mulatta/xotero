@@ -9,7 +9,7 @@ use axum::{
     middleware::Next,
     response::Response,
 };
-use tracing::field::display;
+use tracing::{field::display, Instrument};
 
 use crate::domain::UserId;
 
@@ -105,8 +105,11 @@ pub(crate) async fn request_log(request: Request, next: Next) -> Response {
         account: Arc::clone(&account),
         answered: None,
     };
+    let route = line.route.as_ref().map(|route| display(route.as_str()));
+    let span = tracing::error_span!("request", method = %line.method, route);
+    let handled = next.run(request).instrument(span);
     let response = POOL_WAIT
-        .scope(pool_wait, ACCOUNT.scope(account, next.run(request)))
+        .scope(pool_wait, ACCOUNT.scope(account, handled))
         .await;
     line.answered = Some((response.status(), response.body().size_hint().exact()));
     response
