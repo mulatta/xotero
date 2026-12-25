@@ -1209,8 +1209,11 @@ The server VMs check:
   - nginx passes a body of 16 MiB, refuses a larger one, and holds an unfinished
     request back from xotero
   - Chromium and Firefox sign in, read an answer of the bucket, and start again
-    while nginx is stopped. Then the machine switches to another build of the
-    client. The open page keeps its files and takes the build when the user asks
+    while nginx is stopped. Each browser closes only when the service worker is
+    `activated`. `navigator.serviceWorker.ready` resolves one state earlier, and
+    Firefox drops a worker that is not `activated` when it closes. Then the
+    machine switches to another build of the client. The open page keeps its
+    files and takes the build when the user asks
   - the page has no screen for files yet, so no browser uploads one here
 - `checks.x86_64-linux.nixos-translation`
   - xotero converts a RIS file and exports the item as RIS and as BibTeX
