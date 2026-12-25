@@ -1473,6 +1473,13 @@ edits to it over a `BroadcastChannel` with the name of the lock. A tab repeats e
 second, and at each new owner, until its answer comes. The id of an edit makes the
 repeat harmless.
 
+A repeat can cross the answer on its way. The owner keeps each answer for one minute and answers a
+repeat with it, so a search, an export or a login that the user starts once reaches the server once.
+It does not keep the answers to questions about the database, because a list can be long and the
+owner can read it again. A tab that stands still for more than a minute can make the owner send a
+request again. The next owner does not know the answers of the last one and also sends a request
+again when the tab repeats it.
+
 `owner.ts` announces the changes and gives each message to the part that answers it. The parts
 are the modules `session.ts`, `sync.ts`, `room.ts`, `leave.ts`, `file.ts` and `remote.ts` beside it.
 The first four hold state in memory. No part changes the state of another one. It calls a function of
