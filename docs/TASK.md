@@ -172,6 +172,9 @@ answers, so they come before the candidate as well.
 
 1403 is done. [GATE.md](GATE.md#1403-the-s3-client-and-sqlx-09) has the measurements and both decisions.
 
+1404 is done. The [README](../README.md#try-the-demo) has the command, and
+[TESTING.md](TESTING.md#the-demo) says what the check does with it.
+
 ## Beta
 
 | Task | Work | Needs |

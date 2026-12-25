@@ -18,6 +18,35 @@ with and without a connection.
 > See [`docs/ROADMAP.md`](docs/ROADMAP.md) for the release plan and debt list, and
 > [`docs/DESIGN.md`](docs/DESIGN.md) for how the system works.
 
+## Try the demo
+
+You need Linux and [Nix](https://nixos.org/download/). One command starts the
+server, PostgreSQL, a bucket and the client on your machine, with made-up data:
+
+```sh
+nix --extra-experimental-features 'nix-command flakes' run github:mulatta/xotero#demo
+```
+
+The first run compiles xotero and RustFS, which takes a while and several
+gigabytes of disk. Later runs start in seconds. The demo then prints an address,
+a user name and a password. Open that address in Chromium or Firefox on the same
+machine, and sign in. A second account shares a group with the first one.
+
+- **Stop.** Ctrl-C ends every process. The data and the accounts stay in
+  `~/.local/state/xotero-demo` for the next start. Delete that folder to begin
+  with new data.
+- **Ports.** The demo takes the ports 8480 to 8483 on `127.0.0.1`. To choose
+  others, add `-- --port 9480` to the command. The browser keeps a copy of the
+  library for each address, so sign in again after a change of the port.
+- **Without a connection.** Tick "Remember this device" when you sign in. The
+  client then starts and works while the demo is stopped.
+- **Internet.** Only the lookup of an identifier, such as a DOI, uses it. The
+  demo sends the identifier to public catalogues.
+
+Do not keep your own library in the demo. A newer xotero may refuse the data of
+an older demo, and nothing deletes the files of deleted items. To install xotero,
+follow [Deployment](#deployment).
+
 ## How it works
 
 - **Server.** A Rust/axum service backed by PostgreSQL.
@@ -43,6 +72,7 @@ The [API contract](docs/API.md) describes current behavior.
 | --- | --- |
 | `packages.<system>.xotero` | Server binary |
 | `packages.<system>.xotero-client` | Static files of the client |
+| `packages.<system>.demo` | The [demo](#try-the-demo), on Linux only |
 | `nixosModules.xotero` | systemd service, local PostgreSQL, credentials, and nginx for the client and the API |
 | `packages.<system>.translation-server` | Zotero's translation server at pinned revisions. The server reaches it through two processes, one for lookups and one for files |
 | `overlays.default` | Adds `pkgs.xotero`, `pkgs.xotero-client` and `pkgs.translation-server` |

@@ -1445,6 +1445,42 @@ node trial/notes.ts --browser=firefox --only="no text is lost" --seed=3
 The trial `library.ts` compares every control of a library that may only be read, and
 [`reader.ts`](#the-pdf-reader-in-a-browser) has a group with two members.
 
+#### The demo
+
+`checks.x86_64-linux.demo` runs `xotero-demo`, the program behind `nix run .#demo`, and does what
+the [README](../README.md#try-the-demo) says. [`check.ts`](../nix/demo/check.ts) knows the address
+and the accounts only from the text that the program prints.
+
+- **An early Ctrl-C.** The signal comes while the demo makes its data. The demo ends with status 0,
+  no process is left, and the next start makes the data anew.
+- **A port that is taken.** The demo ends with status 1 and names the port.
+- **Two browsers.** Chromium and Firefox sign in with the first account. Each finds an item by a
+  search, opens its PDF with six annotations and its note with an image, and adds a book. The second
+  account opens the group. A BibTeX entry becomes an item. No page reports an error, except for the
+  missing `favicon.ico` of the login page.
+- **Ctrl-C.** The check sends the signal to the whole process group, as a terminal does. No process
+  and no folder of sockets is left. Both browsers then reload the page and show the library.
+- **A second start.** The accounts are the same. Both browsers go on with their sessions and show both
+  books.
+- **A kill.** After `SIGKILL` for the demo, the kernel ends its services.
+
+Not covered is the lookup of an identifier, which needs the internet.
+
+The server gives a session to HTTPS origins only, and the demo has no certificate. So
+[`front.ts`](../nix/demo/front.ts) stands before the server as a proxy with TLS would. It writes
+`https` for `http` in the `redirect_uri` that a browser sends, and `http` for `https` in the answers
+of the login page. [`seed.ts`](../nix/demo/seed.ts) makes the data through the API, with the commands that
+the client sends. All of it is invented, the PDF and the image too.
+
+To run the check by hand, set `PLAYWRIGHT_DRIVER`, `PLAYWRIGHT_BROWSERS_PATH` and `FONTCONFIG_FILE`
+as for the trials above, and put the demo into `PATH`. The ports 8480 to 8483 have to be free.
+`--pictures` writes a screenshot of each screen, and the check in Nix has them in its output.
+
+```sh
+PATH="$(nix build --no-link --print-out-paths .#demo)/bin:$PATH" \
+  node nix/demo/check.ts --pictures /tmp/pictures
+```
+
 #### The first load of a large library
 
 [`client/trial/load.ts`](../client/trial/load.ts) measures the client with 100,000 items, in
@@ -1662,6 +1698,7 @@ The flake registers these checks on x86_64-linux:
 - `checks.x86_64-linux.client-restore-firefox`
 - `checks.x86_64-linux.client-restore-variants`
 - `checks.x86_64-linux.clippy`
+- `checks.x86_64-linux.demo`
 - `checks.x86_64-linux.formatting`
 - `checks.x86_64-linux.integration`
 - `checks.x86_64-linux.nixos-admin`
