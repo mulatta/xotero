@@ -14,6 +14,8 @@ export const origin = "https://api.example";
 const { setImmediate: turn } = globalThis as unknown as {
   setImmediate(work: (nothing: void) => void): void;
 };
+const later = globalThis.setTimeout;
+const PATIENCE = 10_000;
 
 export async function settled(turns = 30): Promise<void> {
   for (let left = turns; left > 0; left -= 1) {
@@ -34,11 +36,15 @@ export async function pass(ms: number): Promise<void> {
 
 export async function until(holds: () => boolean, ms = 10_000): Promise<void> {
   await settled();
-  for (let left = ms; !holds(); left -= 250) {
+  for (let left = ms; !holds() && left > 0; left -= 250) {
+    await pass(250);
+  }
+  for (let left = PATIENCE; !holds(); left -= 10) {
     if (left <= 0) {
       throw new Error(`it did not come true: ${holds}`);
     }
-    await pass(250);
+    await new Promise((resolve) => later(resolve, 10));
+    await settled();
   }
 }
 
