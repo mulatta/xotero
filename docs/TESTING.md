@@ -333,6 +333,9 @@ The test files under `integration/tests/` cover these API areas:
   logout and the login lock, every way a session ends, the key, group,
   administration and account routes under a session, and a row that the
   server cannot read, which gets `500` on a connection that stays open
+- `causes.rs`: the [cause of a `500` in the log](DESIGN.md#the-log), for a
+  key, group, administration, session and account route whose database
+  connection is cut, and the values of a user that the log does not hold
 - `delete_copy.rs`: the order to delete the copy on a device, the `401`
   that differs from the `401` of an ended session, the pending and the
   delivered order in the session list, the withdrawal of a pending order, and

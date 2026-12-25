@@ -2204,6 +2204,17 @@ anything else, so the next request does not land in the open transaction. The
 connection keeps its place in the pool until PostgreSQL answers, and this wait
 has no deadline. The same holds for a `COMMIT`.
 
+## The log
+
+Each request leaves one line with its method, path, route, status, duration and account.
+Query strings, form values, credentials and content never enter the log.
+
+Each `500` also leaves an `ERROR` line with the method and the route of the request, and the
+cause. If PostgreSQL refused a statement, the cause is the SQLSTATE and, where PostgreSQL gives
+them, the names of the constraint and the table. The message and the detail of PostgreSQL can
+hold values of a user, so xotero leaves them out. With its default settings, PostgreSQL writes
+both to its own log.
+
 ## Memory
 
 One number bounds the resident memory of the server: `XOTERO_MEMORY_BYTES`

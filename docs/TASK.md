@@ -120,6 +120,9 @@ that is released. No task here changes what the server answers.
 | 1320 | 4 | The model server of the client tests against the real server | 1306 | A trace of `integration/tests/traces.rs` without its twin for the model server fails a test |
 | 1321 | 4 | The reader and the editor load when they are first opened | 1316 | The script before the sign-in holds neither, its size is in [GATE.md](GATE.md), and both open without a connection on a device that never opened them |
 
+1312 is done. [DESIGN.md](DESIGN.md#the-log) says what the log holds of a `500`, and
+[`causes.rs`](TESTING.md#sandbox-integration-tests) cuts the database under each kind of route.
+
 Tasks of one stage that need nothing from each other run at the same time. 1311,
 1312 and 1315 do not wait for 1306 and 1307. The others change files that those two change.
 
