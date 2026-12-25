@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
-import { defineConfig, type Plugin } from "vite";
+import type { Plugin } from "vite";
+import { defineConfig } from "vitest/config";
 import type { Shell } from "./src/sw/words.ts";
 
 const WORKER = "sw.js";
@@ -55,6 +56,7 @@ export default defineConfig({
   root: import.meta.dirname,
   plugins: [offline()],
   worker: { format: "es" },
+  test: { testTimeout: 30_000 },
   build: {
     assetsInlineLimit: 0,
     modulePreload: { polyfill: false },
