@@ -132,6 +132,7 @@ const problems: { [C in Problem["code"]]: Extract<Problem, { code: C }> } = {
   too_many_words: { code: "too_many_words" },
   text_too_slow: { code: "text_too_slow" },
   identifier: { code: "identifier" },
+  file_unreadable: { code: "file_unreadable" },
   translation_missing: { code: "translation_missing" },
   translation_busy: { code: "translation_busy" },
   translation_slow: { code: "translation_slow" },

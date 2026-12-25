@@ -139,7 +139,14 @@ export function openSessions(
     request: Calls[R]["request"],
     signalOf = () => soon(stop),
   ): Promise<Result<Calls[R]["answer"]>> => {
-    const ask = () => call({ origin, token: access() }, route, request, signalOf());
+    const ask = async () => {
+      const result = await call({ origin, token: access() }, route, request, signalOf());
+      const failure = result.ok ? null : result.failure;
+      if (failure?.kind === "refused" && failure.status === 426 && !isDone()) {
+        stopTooOld();
+      }
+      return result;
+    };
     const result = await ask();
     if (!result.ok && result.failure.kind === "refused" && result.failure.status === 401) {
       refresh();

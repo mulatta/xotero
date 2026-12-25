@@ -317,6 +317,14 @@ struct StoredFile {
 #[serde(deny_unknown_fields)]
 struct FoundItems {
     items: Vec<FoundItem>,
+    dropped: Dropped,
+}
+
+#[derive(serde::Deserialize, serde::Serialize, TS)]
+#[serde(deny_unknown_fields)]
+struct Dropped {
+    fields: Vec<String>,
+    files: u32,
 }
 
 #[derive(serde::Deserialize, serde::Serialize, TS)]
@@ -870,6 +878,7 @@ fn generated() -> String {
         format!("export const protocol = {OLDEST_CLIENT};\nexport const protocolHeader = \"{CLIENT_HEADER}\";\n"),
         limits(),
         list("itemTypes", &ITEM_TYPES),
+        list("droppedFields", &zotero::DROPPED),
         "export type ItemType = (typeof itemTypes)[number];\n".to_owned(),
         list("creatorRoles", &CREATOR_ROLES),
         "export type CreatorRole = (typeof creatorRoles)[number];\n".to_owned(),
@@ -918,6 +927,7 @@ fn generated() -> String {
         [
             declared::<translation::Lookup>(),
             declared::<FoundItem>(),
+            declared::<Dropped>(),
             declared::<FoundItems>(),
             declared::<Format>(),
             declared::<translation::Export>(),
@@ -1099,7 +1109,7 @@ fn the_types_describe_a_file_that_the_parser_stored() {
 #[test]
 fn the_types_describe_found_items() {
     let found = json!([
-        {"key": "A", "itemType": "book", "title": "A title", "tags": [{"tag": "a tag"}]},
+        {"key": "A", "itemType": "book", "title": "A title", "numPages": "12", "tags": [{"tag": "a tag"}]},
         {"itemType": "note", "parentItem": "A", "note": "<p>A note</p>"}
     ]);
     let items = zotero::parse(found.to_string().as_bytes()).expect("items");

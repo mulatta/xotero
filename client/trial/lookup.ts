@@ -64,6 +64,7 @@ const article = {
   date: "2020",
   publicationTitle: "Journal of Examples",
   libraryCatalog: "Example",
+  attachments: 2,
 };
 const book = { itemType: "book", title: "A book of numbers", ISBN: "9780306406157" };
 const held: (() => void)[] = [];
@@ -126,6 +127,7 @@ const fieldOf = (tab: Tab) => tab.getByLabel("Identifiers, one on each line");
 const alertOf = (tab: Tab) => dialogOf(tab).getByRole("alert");
 const foundIn = (tab: Tab) =>
   dialogOf(tab).getByRole("list", { name: "The items that were found" });
+const leftOut = (tab: Tab) => dialogOf(tab).locator(".left-out li").allInnerTexts();
 const buttonOf = (tab: Tab, name: string) =>
   dialogOf(tab).getByRole("button", { name, exact: true });
 const titlesOf = (tab: Tab) => tab.locator("tr[data-record] .line-title bdi").allInnerTexts();
@@ -243,7 +245,14 @@ async function identifiers(at: Trial): Promise<void> {
     ],
     "each line has its own answer",
   );
-  await says(tab, "This is left out:");
+  at.equal(
+    await leftOut(tab),
+    [
+      "The service named 2 files, and xotero does not fetch them. Add them to the items by hand.",
+      "xotero has no field for these: Library catalog.",
+    ],
+    "the preview of a lookup names what is left out",
+  );
   await at.named(tab, "the preview");
   await sleep(1_000);
   const during = one.way.asked.filter((what) => what.endsWith("/commands")).length;
@@ -304,7 +313,7 @@ const ris = (count: number, name = "Paper") =>
       "AU  - Doe, Jane",
       "PY  - 2021",
       "KW  - imported",
-      ...(n === 0 ? ["N1  - A note of the file", "L1  - file:///home/a.pdf"] : []),
+      ...(n === 0 ? ["N1  - A note of the file", "J2  - Ex.", "L1  - file:///home/a.pdf"] : []),
       "ER  - ",
       "",
     ].join("\r\n"),
@@ -329,7 +338,14 @@ async function aFile(at: Trial): Promise<void> {
   await chooseFile(tab, text("refs.ris", ris(130)));
   await says(tab, "130 items found. Nothing is added yet.");
   await says(tab, "30 more items not shown here");
-  await says(tab, "The file names an attached file in 1 place.");
+  at.equal(
+    await leftOut(tab),
+    [
+      "The service named 1 file, and xotero does not fetch it. Add it to the items by hand.",
+      "xotero has no field for these: Journal abbreviation.",
+    ],
+    "the preview of a file names what is left out",
+  );
   await foundIn(tab).getByText("A note of the file").waitFor();
   at.equal(await linesOf(tab).count(), 0, "nothing of a file is stored before the click");
   await at.named(tab, "the preview of a file");
@@ -664,6 +680,10 @@ async function wrongFile(at: Trial): Promise<void> {
   await says(tab, "style.bib has no entries that the service could read.");
   await chooseFile(tab, text("broken.ris", "TY-JOUR\nTI-Broken"));
   await says(tab, "The service could not read this file.");
+  at.equal(await buttonOf(tab, "Try again").count(), 0, "a broken file is not tried again");
+  await chooseFile(tab, text("names.bib", "@string{a = }\n@article{b, title = {T}}"));
+  await says(tab, "The service failed on this file.");
+  await buttonOf(tab, "Try again").waitFor();
 
   const asked = lookupsOf(device);
   await device.connect(tab, false);

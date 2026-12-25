@@ -14,7 +14,7 @@ use crate::limits::EXPORT_RECORDS;
 use crate::store::{self, Holder, Items};
 use crate::translation::client::{Failure, FilesSlot, Format, LookupSlot};
 use crate::translation::identifier::Identifier;
-use crate::translation::zotero::{self, Item};
+use crate::translation::zotero::{self, Found};
 use crate::AppState;
 
 pub(crate) fn failed(failure: Failure) -> Response {
@@ -30,6 +30,7 @@ pub(crate) fn failed(failure: Failure) -> Response {
             tracing::warn!("a translation process did not answer in time");
             Problem::TranslationSlow.at(StatusCode::GATEWAY_TIMEOUT)
         }
+        Failure::Unreadable => Problem::FileUnreadable.at(StatusCode::UNPROCESSABLE_ENTITY),
         Failure::Refused(refusal) => {
             tracing::warn!(
                 rule = refusal.name(),
@@ -40,11 +41,11 @@ pub(crate) fn failed(failure: Failure) -> Response {
     }
 }
 
-fn found(items: Result<Vec<Item>, Failure>) -> Response {
-    match items {
-        Ok(items) => (
+fn answered(found: Result<Found, Failure>) -> Response {
+    match found {
+        Ok(found) => (
             [(header::CONTENT_TYPE, "application/json")],
-            zotero::answer(items),
+            zotero::answer(found),
         )
             .into_response(),
         Err(failure) => failed(failure),
@@ -68,7 +69,7 @@ pub(crate) async fn lookup(slot: Option<Extension<Arc<LookupSlot>>>, body: Bytes
     let Some(Extension(slot)) = slot else {
         return failed(Failure::Missing);
     };
-    found(slot.lookup(&identifier).await)
+    answered(slot.lookup(&identifier).await)
 }
 
 pub(crate) async fn convert(slot: Option<Extension<Arc<FilesSlot>>>, file: Bytes) -> Response {
@@ -78,7 +79,7 @@ pub(crate) async fn convert(slot: Option<Extension<Arc<FilesSlot>>>, file: Bytes
     let Some(Extension(slot)) = slot else {
         return failed(Failure::Missing);
     };
-    found(slot.convert(file).await)
+    answered(slot.convert(file).await)
 }
 
 #[derive(serde::Deserialize)]

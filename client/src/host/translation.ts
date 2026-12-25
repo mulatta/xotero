@@ -10,6 +10,7 @@ export type Trouble =
   | {
       readonly why:
         | "identifier"
+        | "unreadable"
         | "too large"
         | "missing"
         | "slow"
@@ -43,6 +44,9 @@ export function troubleOf(failure: Failure): Trouble {
   }
   if (problem?.code === "identifier") {
     return { why: "identifier" };
+  }
+  if (problem?.code === "file_unreadable") {
+    return { why: "unreadable" };
   }
   switch (status) {
     case 401:

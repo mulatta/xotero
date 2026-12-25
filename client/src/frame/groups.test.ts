@@ -124,6 +124,7 @@ test("each answer to a change has words of its own", () => {
     "conflict",
     "invalid",
     "too large",
+    "too old",
     "failed",
   ];
   const words = every.map((why) => saidOf({ done: false, why }));
@@ -131,6 +132,7 @@ test("each answer to a change has words of its own", () => {
   expect(saidOf({ done: false, why: "not reached" })).toBe(
     saidOf({ done: false, why: "unanswered" }),
   );
+  expect(saidOf({ done: false, why: "too old" })).toContain("Update it first");
   expect(saidOf({ done: false, why: "another build" })).toBe(said.why.over);
   expect(saidOf({ done: true, made: null })).toBeNull();
 });

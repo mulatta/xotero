@@ -3,14 +3,7 @@ import { homeId, recordId } from "../../test/rows.ts";
 import { type FoundItem, fields, type ItemType, itemTypes } from "../api/generated.ts";
 import { broken, type Draft } from "../core/command.ts";
 import type { Client, Saved } from "../host/tab.ts";
-import {
-  addFound,
-  fileNamesIn,
-  identifiersOf,
-  incomingOf,
-  linesWithout,
-  readReferences,
-} from "./adding.ts";
+import { addFound, identifiersOf, incomingOf, linesWithout, readReferences } from "./adding.ts";
 import { partsOf } from "./note.tsx";
 
 const none = { version: null };
@@ -242,49 +235,5 @@ describe("a file of references", () => {
     const start = "TY  - JOUR\n";
     const whole = start + " ".repeat(1_048_576 - start.length);
     expect(await readReferences(file(whole))).toEqual({ text: whole });
-  });
-
-  test("names the places that point to a file, which no answer brings", () => {
-    const ris = "TY  - JOUR\nL1  - file:///a.pdf\nL2  - \nL4  - b.png\nUR  - https://a.example\n";
-    expect(fileNamesIn(ris)).toBe(2);
-    const bibtex = "@book{a,\n file = {A:/a.pdf:application/pdf},\n title = {file = {x}}\n}";
-    expect(fileNamesIn(bibtex)).toBe(1);
-    expect(fileNamesIn('@book{a, title = {A},\nFile="a.pdf"}')).toBe(1);
-    expect(fileNamesIn("@book{a,\n title = {A}\n}")).toBe(0);
-  });
-
-  test.each([
-    [
-      "an entry on one line",
-      "@article{a, title={A}, year={2020}, file={Full:/a.pdf:application/pdf}}",
-      1,
-    ],
-    ["the comma first", "@article{a\n , title = {A}\n , file = {/a.pdf}\n}", 1],
-    ["no space at all", "@book{a,title={A},file={/a.pdf}}", 1],
-    ["the field pdf", "@article{a,\n pdf = {/a.pdf}\n}", 1],
-    ["the field path", "@article{a,\n path = {/a.pdf}\n}", 1],
-    [
-      "the field sentelink, twice",
-      "@book{a, Sentelink = {a.pdf,Sente}, Sentelink = {b.pdf,Sente}}",
-      2,
-    ],
-    ["round brackets", '@book(a, title = "A (1)", file = "/a.pdf")', 1],
-    ["a name for the text", "@string{path = {/a}}\n@book{a, file = path}", 1],
-    [
-      "several entries",
-      "@book{a, file = {/a.pdf}}\nwords\n@book{b, title = {B}}\n@book{c, pdf = {/c.pdf}}",
-      2,
-    ],
-    ["an escaped bracket before it", "@book{a, title = {A \\} b}, file = {/a.pdf}}", 1],
-    ["empty fields", '@book{a, file = {}, pdf = "", path = { }}', 0],
-    [
-      "the words inside of a value",
-      '@book{a, title = {A, file = {x}}, note = "b, pdf = c", url = {b?file=c}}',
-      0,
-    ],
-    ["a longer name", "@book{a, profile = {x}, file-type = {y}}", 0],
-    ["an address inside of a value", "@book{a, note = {doe@example (x)}, file = {/a.pdf}}", 1],
-  ])("of BibTeX names a file in each layout: %s", (_, text, places) => {
-    expect(fileNamesIn(text)).toBe(places);
   });
 });

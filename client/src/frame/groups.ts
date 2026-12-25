@@ -76,6 +76,7 @@ export function saidOf(done: GroupDone): string | null {
   }
   switch (done.why) {
     case "signed out":
+    case "too old":
     case "denied":
     case "changed":
     case "unknown":

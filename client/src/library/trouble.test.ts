@@ -17,6 +17,7 @@ const every: readonly Trouble[] = [
   { why: "identifier" },
   { why: "too large" },
   { why: "another build" },
+  { why: "unreadable" },
   { why: "refused", rule: "status" },
   { why: "refused", rule: "limit" },
   { why: "refused", rule: "field" },
@@ -28,6 +29,14 @@ describe("a trouble with the translation service", () => {
     expect(new Set(said).size).toBe(every.length);
     expect(wordsOf({ why: "busy", seconds: 7 }, "lookup")).toContain("7 seconds");
     expect(wordsOf({ why: "busy", seconds: 1 }, "lookup")).toContain("1 second.");
+  });
+
+  test("tells a broken file from a service that failed", () => {
+    const said = (trouble: Trouble) => wordsOf(trouble, "convert");
+    expect(said({ why: "unreadable" })).toContain("It is damaged");
+    const failed = said({ why: "refused", rule: "status" });
+    expect(failed).toContain("The service failed on this file");
+    expect(said({ why: "refused", rule: "broken" })).toBe(failed);
   });
 
   test("with the form of an identifier leaves a way to add the item", () => {

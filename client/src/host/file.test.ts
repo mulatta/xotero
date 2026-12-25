@@ -9,6 +9,7 @@ import {
   disk,
   openTab,
   pass,
+  refusal,
   reset,
   rowsOf,
   type Setup,
@@ -512,6 +513,22 @@ describe("opening a file", () => {
     },
     60_000,
   );
+
+  test("stops the client when the server finds it too old", async () => {
+    const one = await ready();
+    const attachment = await attached(one);
+    await pass(5_000);
+    answering((path) =>
+      path.endsWith(`/files/${attachment}`) ? refusal(426, "client_too_old") : undefined,
+    );
+    const state = watching(one, { ask: "state" });
+    const file = await one.client.file(which(attachment));
+    expect(file).toEqual({ file: null, why: "too old" });
+    await until(() => state()?.tooOld === true);
+    const { sha256 } = known(fileAt(attachment));
+    const link = await one.client.link(homeId, attachment, sha256);
+    expect(link).toEqual({ url: null, why: "too old" });
+  }, 60_000);
 
   test("does not take the bytes of a refusal", async () => {
     const one = await ready();

@@ -12,7 +12,10 @@ const paths = {
   "/v1/convert": "convert",
   [`/v1/libraries/${homeId}/export`]: "export",
 } as const;
-const found = { items: [{ values: { type: "book", title: "Rivers" }, tags: [], notes: [] }] };
+const found = {
+  items: [{ values: { type: "book", title: "Rivers" }, tags: [], notes: [] }],
+  dropped: { fields: [], files: 0 },
+};
 let one: Tab;
 let asked: { route: string; body: unknown; token: string | null }[];
 let answers: (() => Response | Promise<Response>)[];
@@ -98,6 +101,7 @@ describe("a question to the translation service", () => {
       [() => refusal(504), { why: "slow" }],
       [() => refusal(400, "identifier"), { why: "identifier" }],
       [() => refusal(413), { why: "too large" }],
+      [() => refusal(422, "file_unreadable"), { why: "unreadable" }],
       [() => refusal(403, "denied"), { why: "denied" }],
       [() => refusal(404), { why: "no library" }],
       [() => refusal(503), { why: "failed" }],

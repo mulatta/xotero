@@ -18,6 +18,8 @@ export const texts = {
     missing:
       "The server has lost the bytes of this file. Somebody who has the file can add it again.",
     denied: "You may not read the files of this library.",
+    "too old":
+      "This file is not on this device, and this version is too old for the server to send it. Update it first.",
     "not reached": "This file is not on this device. It opens when you are connected.",
     replaced: "This file was replaced a moment ago. Open it again.",
     damaged: "The bytes of this file are not the ones that were stored. Nothing of it is shown.",

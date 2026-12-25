@@ -1,3 +1,5 @@
+import type { droppedFields } from "../api/generated.ts";
+
 const count = (n: number, one: string, many = `${one}s`) =>
   `${n.toLocaleString("en")} ${n === 1 ? one : many}`;
 
@@ -162,6 +164,7 @@ export const texts = {
     },
     why: {
       "signed out": "You are signed out. Sign in and try again.",
+      "too old": "This version is too old for the server, so nothing was changed. Update it first.",
       unanswered:
         "No answer came from the server. If the change shows here in a moment, the server took it.",
       denied: "The server refused. Your role in this group does not allow this.",
@@ -226,6 +229,7 @@ export const texts = {
     close: "Back to the list",
     offline: "Searching in files needs a connection. This device has none.",
     "signed out": "Searching in files needs a login. Sign in first.",
+    "too old": "This version is too old for the server, so nothing was searched. Update it first.",
     "not reached": "The server did not answer. Searching in files needs a connection.",
     slow: "The search took too long or the server is busy. Try again, or use rarer words.",
     denied: "You may not read the files of this library, so the server did not search them.",
@@ -414,6 +418,7 @@ export const texts = {
         "no file": "This image has no file yet",
         missing: "The file of this image is lost on the server",
         denied: "You may not read the files of this library",
+        "too old": "This version is too old for the server to send this image. Update it first",
         "not reached": "This image is not on this device, and the server did not answer",
         damaged: "The file of this image is damaged",
         "disk full": "The disk is full, so this image cannot be loaded",
@@ -602,6 +607,8 @@ export const texts = {
       "no file": "This entry has no file.",
       missing: "The server has lost this file. Add it again.",
       denied: "You may not read the files of this library.",
+      "too old":
+        "The file is not on this device, and this version is too old for the server to send it. Update it first.",
       "not reached":
         "The file is not on this device, and the server did not send it. Check the connection.",
       damaged: "The file arrived damaged and was not kept. Try again.",
@@ -686,11 +693,11 @@ export const texts = {
     moreNotes: (n: number) => `${n} more`,
     leavesOut: "This is left out:",
     left: {
-      files: (places: number) =>
-        `The file names an attached file in ${count(places, "place")}. xotero does not take these files. Add them to the items by hand.`,
+      files: (n: number) =>
+        `The service named ${count(n, "file")}, and xotero does not fetch ${n === 1 ? "it. Add it" : "them. Add them"} to the items by hand.`,
       parts: (parts: string) => `From the notes: ${parts}.`,
       unknown: (names: string) => `This version of xotero does not know: ${names}.`,
-      other: "Everything else that xotero has no field for.",
+      fields: (names: string) => `xotero has no field for these: ${names}.`,
     },
     add: (n: number) => (n === 0 ? "Add" : `Add ${count(n, "item")}`),
     adding: "Adding the items",
@@ -749,12 +756,14 @@ export const texts = {
     identifier:
       "The service does not take this as a DOI, ISBN, PMID or arXiv id. If it is one, add the item by hand.",
     "too large": "This is too large for the server.",
+    unreadable:
+      "The service could not read this file. It is damaged, or it is no RIS or BibTeX file.",
     refused: {
       lookup: (rule: string) =>
         `xotero refused the answer of the service, because it was broken or unsafe (${rule}).`,
       convert: (rule: string) =>
-        rule === "status"
-          ? "The service could not read this file. It is damaged, or it is no RIS or BibTeX file."
+        rule === "status" || rule === "broken"
+          ? "The service failed on this file. Try again. If it fails again, an entry of the file may be damaged."
           : rule === "limit"
             ? "A value in this file is too long for xotero, so nothing of the file was read."
             : `xotero refused what the service made of this file, because it was broken or unsafe (${rule}).`,
@@ -816,6 +825,68 @@ export const texts = {
     url: "URL",
     volume: "Volume",
   },
+
+  dropped: {
+    PMCID: "PMCID",
+    applicationNumber: "Application number",
+    archiveLocation: "Location in the archive",
+    artworkMedium: "Medium of the artwork",
+    artworkSize: "Size of the artwork",
+    assignee: "Assignee",
+    audioFileType: "Type of the audio file",
+    audioRecordingFormat: "Format of the recording",
+    code: "Code of law",
+    codeNumber: "Number of the code",
+    committee: "Committee",
+    conferenceName: "Name of the conference",
+    country: "Country",
+    court: "Court",
+    eventPlace: "Place of the event",
+    filingDate: "Filing date",
+    format: "Format",
+    genre: "Genre",
+    history: "History",
+    interviewMedium: "Medium of the interview",
+    issuingAuthority: "Issuing authority",
+    journalAbbreviation: "Journal abbreviation",
+    legalStatus: "Legal status",
+    legislativeBody: "Legislative body",
+    letterType: "Type of letter",
+    libraryCatalog: "Library catalog",
+    manuscriptType: "Type of manuscript",
+    mapType: "Type of map",
+    meetingName: "Name of the meeting",
+    numPages: "Number of pages",
+    numberOfVolumes: "Number of volumes",
+    organization: "Organization",
+    originalDate: "Original date",
+    originalPlace: "Original place",
+    originalPublisher: "Original publisher",
+    partNumber: "Number of the part",
+    partTitle: "Title of the part",
+    postType: "Type of post",
+    presentationType: "Type of presentation",
+    priorityDate: "Priority date",
+    priorityNumbers: "Priority numbers",
+    programmingLanguage: "Programming language",
+    references: "References",
+    reportType: "Type of report",
+    reporter: "Reporter",
+    runningTime: "Running time",
+    scale: "Scale",
+    section: "Section",
+    seriesNumber: "Number in the series",
+    seriesText: "Text of the series",
+    seriesTitle: "Title of the series",
+    session: "Session",
+    status: "Status",
+    system: "System",
+    thesisType: "Type of thesis",
+    type: "Type",
+    versionNumber: "Version",
+    videoRecordingFormat: "Format of the video",
+    websiteType: "Type of website",
+  } satisfies Record<(typeof droppedFields)[number], string>,
 
   sync: {
     label: "State of the sync",
