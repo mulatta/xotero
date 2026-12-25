@@ -38,6 +38,7 @@ const names = [
   "each kind on each page",
   "a finger",
   "the keyboard",
+  "keys before the pages and the rights",
   "the mouse",
   "a comment",
   "two devices",
@@ -788,6 +789,34 @@ async function aFinger(at: Trial): Promise<void> {
     "a finger that stays takes a word",
     word,
   );
+}
+
+async function keysInOrder(at: Trial): Promise<void> {
+  const device = await new Reader(at).start(at.user);
+  const { tab } = device;
+  const attachment = await device.add("kinds");
+  await device.use("hold", "the file");
+  await device.use("hold", "the rights");
+  await device.ask(attachment);
+  await tab.getByText("Opening the file").waitFor();
+  await tab.keyboard.press("+");
+  await tab.keyboard.press("+");
+  await tab.keyboard.press("h");
+  await device.use("release", "the file");
+  await until("the focus on the pages", () =>
+    tab.evaluate(() => document.activeElement?.getAttribute("aria-label") === "Pages"),
+  );
+  await tab.keyboard.press("0");
+  await tab.keyboard.press("c");
+  await device.use("release", "the rights");
+  const tool = tab.getByRole("button", { name: "Highlight", exact: true });
+  await at.becomesEqual(() => tool.getAttribute("aria-pressed"), "true", "the last early key");
+  const cursor = tab.getByRole("button", { name: "Text cursor for the keyboard" });
+  const found = {
+    zoom: await tab.getByLabel("Zoom", { exact: true }).inputValue(),
+    cursor: await cursor.getAttribute("aria-pressed"),
+  };
+  at.equal(found, { zoom: "width", cursor: "true" }, "the keys are done once, in their order");
 }
 
 async function theKeyboard(at: Trial): Promise<void> {
@@ -2182,6 +2211,7 @@ const scenarios: Partial<Record<Name, (at: Trial) => Promise<void>>> = {
   "each kind on each page": eachKind,
   "a finger": aFinger,
   "the keyboard": theKeyboard,
+  "keys before the pages and the rights": keysInOrder,
   "the mouse": theMouse,
   "a comment": aComment,
   "two devices": twoDevices,

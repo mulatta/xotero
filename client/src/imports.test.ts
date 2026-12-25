@@ -11,6 +11,7 @@ const screens = [
   "api/generated",
   "host/accounts",
   "host/book",
+  "host/late",
   "host/tab",
   "host/trusted",
   "react",
@@ -100,7 +101,8 @@ const allowed: Record<string, readonly string[]> = {
   "host/ranges": [],
   "host/paper": ["host/glyphs", "host/shipped", "pdfjs-dist"],
   "host/desk": ["host/paper", "host/ranges"],
-  "host/book": ["host/trusted"],
+  "host/book": ["host/late", "host/trusted"],
+  "host/late": [],
   "host/tab": ["core/ids", "core/time", "host/builds"],
   "host/accounts": ["api/call", "host/copies", "host/tab"],
   "sw/sw": [],
@@ -132,6 +134,7 @@ const allowed: Record<string, readonly string[]> = {
 interface Import {
   readonly from: string;
   readonly code: boolean;
+  readonly isLate?: boolean;
 }
 
 function importsOf(module: string, source: string): Import[] {
@@ -160,7 +163,11 @@ function importsOf(module: string, source: string): Import[] {
       from: resolved(from),
       code: type === undefined && !/^\{(\s*type\s[^,}]+,?)+\s*\}$/.test(names),
     })),
-    ...bare.map(([, whole, late]) => ({ from: resolved(whole ?? late ?? ""), code: true })),
+    ...bare.map(([, whole, late]) => ({
+      from: resolved(whole ?? late ?? ""),
+      code: true,
+      isLate: late !== undefined,
+    })),
   ];
 }
 
@@ -313,6 +320,31 @@ test("no module is in a cycle of imports", () => {
   ]);
   expect(cyclesOf(made)).toEqual(["core/a -> core/b -> core/c -> core/a", "core/d -> core/d"]);
   expect(cyclesOf(graph(modules))).toEqual([]);
+});
+
+function firstOf(sources: ReadonlyMap<string, string>, start: string): string[] {
+  const met = new Set([start]);
+  for (const module of met) {
+    for (const { from, code, isLate } of importsOf(module, sources.get(module) ?? "")) {
+      if (code && !isLate) {
+        met.add(from);
+      }
+    }
+  }
+  return [...met].sort();
+}
+
+test("the first script holds neither the reader nor the editor of notes", () => {
+  const made = new Map([
+    ["main", 'import { a } from "./ui/a.ts";\nimport type { T } from "./ui/t.ts";'],
+    ["ui/a", 'import "./b.ts";\nconst late = () => import("./late.tsx");'],
+    ["ui/late", 'import { view } from "prosemirror-view";'],
+  ]);
+  expect(firstOf(made, "main")).toEqual(["main", "ui/a", "ui/b"]);
+  const first = firstOf(new Map(modules), "main");
+  expect(first).toContain("library/view");
+  const parts = /^(prosemirror-.*|host\/book|note\/editor|reader\/pages)$/;
+  expect(first.filter((module) => parts.test(module))).toEqual([]);
 });
 
 test("no module of the client sends a password", () => {

@@ -134,6 +134,13 @@ export function useView(
   useLayoutEffect(() => {
     const element = box.current;
     if (element !== null) {
+      setWindow([element.clientWidth, element.clientHeight]);
+    }
+  }, [box]);
+
+  useLayoutEffect(() => {
+    const element = box.current;
+    if (element !== null) {
       latest.current = layout;
       element.scrollTop = placeOfAnchor(layout, anchor.current);
       look();

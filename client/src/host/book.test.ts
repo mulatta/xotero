@@ -162,6 +162,28 @@ test("a worker that dies takes one page with it", async () => {
   expect(await next).toBe("fine");
 });
 
+test.each([
+  ["next", "another build"],
+  ["mine", "broken"],
+  [null, "not reached"],
+])("a worker that never came, while the server has the build %s", async (build, why) => {
+  const said = vi.spyOn(console, "warn").mockImplementation(() => {});
+  vi.stubGlobal("document", { querySelector: () => ({ content: "mine" }) });
+  vi.stubGlobal("fetch", async () => {
+    if (build === null) {
+      throw new TypeError("no answer");
+    }
+    return new Response(`<meta name="build" content="${build}" />`);
+  });
+  Desk.opens = false;
+  const opening = expect(openBook(file)).rejects.toMatchObject({ why });
+  await vi.advanceTimersByTimeAsync(0);
+  now().onerror?.({ preventDefault: () => {} });
+  await opening;
+  expect(now().isOver).toBe(true);
+  said.mockRestore();
+});
+
 test("the time in which bytes are on their way does not count", async () => {
   const book = await openBook({ size: 9, link: async () => ({ url: "https://bucket/a" }) });
   const text = book.ask("text", { page: 0 }, order);

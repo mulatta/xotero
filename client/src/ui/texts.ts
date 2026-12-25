@@ -3,6 +3,14 @@ import { sizeOf } from "./format.ts";
 
 export const shared = {
   tryAgain: "Try again",
+  reload: "Reload",
+  notLoaded: {
+    "not reached":
+      "This part of xotero is not on this device, and the server did not answer. Try again when you are connected.",
+    "another build":
+      "The server has a newer version of xotero, and this part of the old one is gone. Reload the page to get the new version.",
+    failed: "This part of xotero did not load. Try again.",
+  },
   member: (id: string | null) => (id === null ? "another member" : `member ${id.slice(-6)}`),
 
   types: {

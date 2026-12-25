@@ -11,7 +11,7 @@ import { history, redo, undo } from "prosemirror-history";
 import { keymap } from "prosemirror-keymap";
 import type { Node as Doc, MarkType, NodeType, ResolvedPos, Slice } from "prosemirror-model";
 import { liftListItem, sinkListItem, splitListItem, wrapInList } from "prosemirror-schema-list";
-import { type Command, EditorState } from "prosemirror-state";
+import { type Command, EditorState, Selection } from "prosemirror-state";
 import { EditorView } from "prosemirror-view";
 import {
   type KeyboardEvent,
@@ -24,7 +24,9 @@ import {
   useState,
 } from "react";
 import { shared } from "../ui/texts.ts";
+import { styleOptions } from "./bar.tsx";
 import { isEmpty, schema, sliceOf, sliceOfPlain } from "./doc.ts";
+import type { Early } from "./early.tsx";
 import { fromData, type Picture, type Pictures, pictureOf, readType } from "./images.ts";
 import { texts } from "./texts.ts";
 import { clean, linkOf } from "./tree.ts";
@@ -40,6 +42,7 @@ export interface EditorProps {
   readonly pictures: Pictures;
   readonly canAddPictures: boolean;
   readonly handle: RefObject<Handle | null>;
+  readonly early: Early;
   onChange(doc: Doc): void;
   onLeave(): void;
   addPicture(file: Blob, name: string, type: Picture): string;
@@ -150,14 +153,6 @@ function link(view: EditorView, href: string | null): void {
   view.dispatch(tr.scrollIntoView());
 }
 
-const STYLES = [
-  ["paragraph", null],
-  ["heading", 1],
-  ["heading", 2],
-  ["heading", 3],
-  ["code_block", null],
-] as const;
-
 function styleOf(state: EditorState): string {
   const { parent } = state.selection.$from;
   const level = parent.type === nodes.heading ? Math.min(3, Number(parent.attrs["level"])) : null;
@@ -171,12 +166,34 @@ function setStyle(value: string): Command {
     : setBlockType(name === "code_block" ? nodes.code_block : nodes.paragraph);
 }
 
+function begin(view: EditorView, place: HTMLElement, early: Early): void {
+  const { text, point, scroll, hasFocus } = early.take();
+  place.scrollTop = scroll;
+  if (hasFocus) {
+    view.focus();
+  }
+  if (!hasFocus && text === "") {
+    return;
+  }
+  const { left, top } = place.getBoundingClientRect();
+  const at = point && view.posAtCoords({ left: left + point.x, top: top + point.y });
+  const { tr } = view.state;
+  if (at) {
+    tr.setSelection(Selection.near(tr.doc.resolve(at.pos)));
+  }
+  if (text !== "") {
+    tr.replaceSelection(sliceOfPlain(text)).scrollIntoView();
+  }
+  view.dispatch(tr);
+}
+
 export function Editor({
   doc,
   label,
   pictures,
   canAddPictures,
   handle,
+  early,
   onChange,
   onLeave,
   addPicture,
@@ -389,6 +406,7 @@ export function Editor({
       },
       hasFocus: () => view.hasFocus() || bar.current?.contains(document.activeElement) === true,
     };
+    begin(view, place, early);
     redraw();
     return () => {
       shown.current = null;
@@ -467,11 +485,7 @@ export function Editor({
           value={state === undefined ? "paragraph null" : styleOf(state)}
           onChange={({ target }) => run(setStyle(target.value))}
         >
-          {STYLES.map(([name, level]) => (
-            <option key={`${name} ${level}`} value={`${name} ${level}`}>
-              {name === "heading" ? texts.styles.heading(level) : texts.styles[name]}
-            </option>
-          ))}
+          {styleOptions}
         </select>
         {toggles.map(([name, type]) => (
           <button

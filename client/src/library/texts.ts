@@ -178,6 +178,7 @@ export const texts = {
     title: "Note",
     label: "Text of the note",
     loading: "The text of this note is on its way from the server.",
+    early: "The editor is loading. You can type.",
     saved: "Saved on this device",
     unsaved: "Not saved yet",
     nearLimit: (share: number) =>

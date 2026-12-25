@@ -3,6 +3,7 @@ import type { LibraryId, RecordId, StoredFile } from "../api/generated.ts";
 import type { RecordAnswer } from "../core/read/record.ts";
 import { type Book, type BookSource, NoAnswer, openBook, type Why } from "../host/book.ts";
 import type { Client, Opened } from "../host/tab.ts";
+import { fileOf } from "./file.ts";
 
 const WHOLE = 8 * 1024 * 1024;
 
@@ -20,11 +21,6 @@ export type Opening =
       readonly file: StoredFile;
       readonly isRemote: boolean;
     };
-
-export function fileOf(answer: RecordAnswer | null | undefined): StoredFile | null {
-  const attached = answer?.file.text === "here" ? answer.file.value : null;
-  return answer?.device.waiting ?? attached;
-}
 
 interface Asked {
   readonly client: Client;

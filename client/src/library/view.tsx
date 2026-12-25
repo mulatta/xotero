@@ -22,9 +22,11 @@ import {
   trash,
 } from "./edits.ts";
 import { AddByIdentifier, AddFromFile, type Adding } from "./incoming.tsx";
+import { lateReader } from "../reader/dialog.tsx";
 import { List, type Order, orderOf, type Sort, useOrder } from "./list.tsx";
 import { whyNot } from "./may.ts";
 import { ExportDialog } from "./outgoing.tsx";
+import { lateEditor } from "./note-part.tsx";
 import { Pane } from "./pane.tsx";
 import { plain } from "./plain.ts";
 import { found as foundAt, nothing, only, type Selection } from "./selection.ts";
@@ -355,6 +357,13 @@ export function LibraryView({
     }
   };
   const state = useAnswer(client, { ask: "state" });
+  const isOnlyHere = state?.stored === false && !isBusy;
+  useEffect(() => {
+    if (isOnlyHere) {
+      void lateEditor.load();
+      void lateReader.load();
+    }
+  }, [isOnlyHere]);
   const whyNoFiles = (): string | null => {
     if (inFiles?.found?.attachments !== null) {
       return null;

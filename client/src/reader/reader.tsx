@@ -1,10 +1,18 @@
-/// <reference types="vite/client" />
-import "./reader.css";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import {
+  type RefObject,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import { flushSync } from "react-dom";
 import type { LibraryId, RecordId, StoredFile } from "../api/generated.ts";
 import type { Draft, Many } from "../core/command.ts";
 import type { AnnotationRow } from "../core/read/annotations.ts";
 import type { KeptEdit } from "../core/read/kept.ts";
+import type { RecordAnswer } from "../core/read/record.ts";
 import type { Book, Goal, Turn } from "../host/book.ts";
 import type { Client } from "../host/tab.ts";
 import { Button } from "../ui/button.tsx";
@@ -12,7 +20,8 @@ import { useAnswer } from "../ui/live.ts";
 import { shared } from "../ui/texts.ts";
 import { textsOf } from "../ui/typing.ts";
 import { heard, stored } from "../ui/unsaved.ts";
-import { Icon, type IconName } from "./icons.tsx";
+import { BeforePages, Close, Tool } from "./bar.tsx";
+import type { ReaderProps } from "./dialog.tsx";
 import { LEAST, MOST, type Zoom } from "./layout.ts";
 import { useLetters } from "./letters.ts";
 import { type Changes, List } from "./list.tsx";
@@ -36,97 +45,54 @@ import { saidOf, useSearch } from "./search.ts";
 import { Side } from "./side.tsx";
 import { texts } from "./texts.ts";
 
-export interface ReaderProps {
-  readonly client: Client;
-  readonly library: LibraryId;
-  readonly attachment: RecordId;
-  readonly onClose: () => void;
-  readonly onDecide?: (() => void) | undefined;
-}
+type Early = RefObject<string[] | null>;
 
-export function Reader({ client, library, attachment, onClose, onDecide }: ReaderProps) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  const record = useAnswer(client, { ask: "record", library, record: attachment });
+export function Reading({
+  client,
+  library,
+  attachment,
+  record,
+  title,
+  early,
+  onClose,
+  onDecide,
+}: ReaderProps & { record: RecordAnswer | null | undefined; title: string; early: Early }) {
   const { opening, again, wanted } = useOpening({ client, library, attachment, record });
-  useEffect(() => {
-    dialog.current?.showModal();
-  }, []);
-  const title =
-    (record?.kind === "attachment" && record.cells.title.text === "here"
-      ? record.cells.title.value
-      : null) ||
-    (wanted?.filename ?? "");
-
-  return (
-    <dialog
-      ref={dialog}
-      className="reader"
-      aria-label={title}
-      onCancel={(event) => event.preventDefault()}
+  return opening.at === "open" ? (
+    <Open
+      key={opening.file.sha256}
+      client={client}
+      library={library}
+      attachment={attachment}
+      book={opening.book}
+      file={opening.file}
+      title={title}
+      isRemote={opening.isRemote && record?.device.here !== true}
+      isReplaced={wanted !== null && wanted.sha256 !== opening.file.sha256}
+      early={early}
+      onReopen={() => again()}
       onClose={onClose}
-    >
-      {opening.at === "open" ? (
-        <Open
-          key={opening.file.sha256}
-          client={client}
-          library={library}
-          attachment={attachment}
-          book={opening.book}
-          file={opening.file}
-          title={title}
-          isRemote={opening.isRemote && record?.device.here !== true}
-          isReplaced={wanted !== null && wanted.sha256 !== opening.file.sha256}
-          onReopen={() => again()}
-          onClose={onClose}
-          onDecide={onDecide}
-        />
-      ) : (
-        <>
-          <header className="reader-bar">
-            <Close onClose={onClose} />
-            <h1>{title}</h1>
-          </header>
-          <div className="reader-state">
-            {opening.at === "opening" && (
-              <p role="status">{opening.isStuck ? texts.openingStuck : texts.opening}</p>
-            )}
-            {opening.at === "locked" && <Locked isWrong={opening.isWrong} onOpen={again} />}
-            {opening.at === "failed" && <Failed why={opening.why} onAgain={() => again()} />}
-          </div>
-        </>
+      onDecide={onDecide}
+    />
+  ) : (
+    <BeforePages title={title} onClose={onClose}>
+      {opening.at === "opening" && (
+        <p role="status">{opening.isStuck ? texts.openingStuck : texts.opening}</p>
       )}
-    </dialog>
+      {opening.at === "locked" && <Locked isWrong={opening.isWrong} onOpen={again} />}
+      {opening.at === "failed" && <Failed why={opening.why} onAgain={() => again()} />}
+    </BeforePages>
   );
 }
 
-const Close = ({ onClose }: { onClose: () => void }) => (
-  <Tool icon="back" label={texts.close} onClick={onClose} />
-);
-
-function Tool({
-  icon,
-  label,
-  isOn,
-  ...rest
-}: {
-  icon: IconName;
-  label: string;
-  isOn?: boolean;
-  disabled?: boolean;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      className="tool"
-      aria-label={label}
-      aria-pressed={isOn}
-      title={label}
-      {...rest}
-    >
-      <Icon name={icon} />
-    </button>
-  );
+function press(keys: readonly string[], target: Element | null): void {
+  for (const key of keys) {
+    flushSync(() => {
+      for (const type of ["keydown", "keyup"]) {
+        target?.dispatchEvent(new KeyboardEvent(type, { key, bubbles: true, cancelable: true }));
+      }
+    });
+  }
 }
 
 function Failed({ why, onAgain }: { why: string; onAgain: () => void }) {
@@ -136,7 +102,11 @@ function Failed({ why, onAgain }: { why: string; onAgain: () => void }) {
     <>
       <h2>{failed.title}</h2>
       <p role="alert">{known[why] ?? shared.notOpened.over}</p>
-      <Button onClick={onAgain}>{shared.tryAgain}</Button>
+      {why === "another build" ? (
+        <Button onClick={() => location.reload()}>{shared.reload}</Button>
+      ) : (
+        <Button onClick={onAgain}>{shared.tryAgain}</Button>
+      )}
     </>
   );
 }
@@ -180,6 +150,7 @@ function Open({
   title,
   isRemote,
   isReplaced,
+  early,
   onReopen,
   onClose,
   onDecide,
@@ -192,6 +163,7 @@ function Open({
   title: string;
   isRemote: boolean;
   isReplaced: boolean;
+  early: Early;
   onReopen: () => void;
   onClose: () => void;
   onDecide: (() => void) | undefined;
@@ -213,7 +185,8 @@ function Open({
   const search = useSearch(book, view.current);
   const reading = useAnswer(client, { ask: "annotations", library, attachment });
   const kept = useAnswer(client, { ask: "kept" })?.edits ?? nothingKept;
-  const row = useAnswer(client, { ask: "libraries" })?.find((one) => one.library === library);
+  const libraries = useAnswer(client, { ask: "libraries" });
+  const row = libraries?.find((one) => one.library === library);
   const canMark = row?.rights.records === true;
 
   const before = useRef<readonly Mark[]>([]);
@@ -222,7 +195,23 @@ function Open({
     return before.current;
   }, [reading]);
 
-  useEffect(() => pages.current?.focus(), []);
+  useEffect(() => {
+    pages.current?.focus();
+    return () => {
+      early.current = [];
+    };
+  }, [early]);
+  const isKnown = libraries !== undefined;
+  useEffect(() => {
+    if (isKnown) {
+      // React refuses flushSync while it runs an effect.
+      queueMicrotask(() => {
+        const keys = early.current ?? [];
+        early.current = null;
+        press(keys, document.activeElement);
+      });
+    }
+  }, [isKnown, early]);
 
   const { pages: count, labels } = book.contents;
   const labelOf = (page: number) => labels?.[page] ?? String(page + 1);
@@ -331,10 +320,11 @@ function Open({
     pages.current?.focus();
   };
 
+  const scaleNow = () => pages.current?.scale() ?? view.scale;
   const act: Readonly<Record<string, () => void>> = {
-    "+": () => setZoom(Math.min(MOST, view.scale * 1.2)),
-    "=": () => setZoom(Math.min(MOST, view.scale * 1.2)),
-    "-": () => setZoom(Math.max(LEAST, view.scale / 1.2)),
+    "+": () => setZoom(Math.min(MOST, scaleNow() * 1.2)),
+    "=": () => setZoom(Math.min(MOST, scaleNow() * 1.2)),
+    "-": () => setZoom(Math.max(LEAST, scaleNow() / 1.2)),
     "0": () => setZoom("width"),
     r: () => setTurn(((turn + 90) % 360) as Turn),
     c: () => setIsCursor(!isCursor),
@@ -371,7 +361,7 @@ function Open({
   return (
     <>
       <header className="reader-bar">
-        <Close onClose={() => void leave(onClose)} />
+        <Close onClick={() => void leave(onClose)} />
         <Tool
           icon="contents"
           label={bar.contents}

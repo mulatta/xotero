@@ -19,7 +19,7 @@ import { About, AboutAll, Field } from "./field.tsx";
 import { FilePart, FileRow } from "./file.tsx";
 import { useKeptFocus } from "./focus.ts";
 import { orderOf } from "./list.tsx";
-import { NotePart } from "./note.tsx";
+import { NotePart } from "./note-part.tsx";
 import { plain } from "./plain.ts";
 import type { Selection } from "./selection.ts";
 import { AddFiles, OpenAddress, type Shown, textOf } from "./shown.tsx";

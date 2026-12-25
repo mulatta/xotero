@@ -5,7 +5,7 @@ import type { LibraryRow } from "../core/read/libraries.ts";
 import type { Client } from "../host/tab.ts";
 import { belowRestored, notDone } from "../library/edits.ts";
 import { useKeptFocus } from "../library/focus.ts";
-import { NoteText, usePictures } from "../library/note.tsx";
+import { NoteText, usePictures } from "../library/note-text.tsx";
 import { download, plain } from "../library/plain.ts";
 import { compared } from "../note/diff.ts";
 import type { Pictures } from "../note/images.ts";

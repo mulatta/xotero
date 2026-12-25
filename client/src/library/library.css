@@ -315,6 +315,10 @@
   font-size: 0.875rem;
 }
 
+.pane-body > .button {
+  align-self: start;
+}
+
 .pane h3 {
   margin: 0;
   color: var(--muted-foreground);

@@ -119,7 +119,8 @@ function png(width: number, height: number, seed: number): Buffer {
 }
 
 const EDITOR = "Text of the note";
-const editorOf = (tab: Tab) => paneOf(tab).getByRole("textbox", { name: EDITOR });
+const editorOf = (tab: Tab) =>
+  paneOf(tab).locator(`.ProseMirror[role=textbox][aria-label="${EDITOR}"]`);
 const shownOf = (tab: Tab) => paneOf(tab).locator(".note-text").first();
 const stateOf = (tab: Tab) => paneOf(tab).locator(".note-state");
 const MOD = "Control";

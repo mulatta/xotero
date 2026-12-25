@@ -4,7 +4,7 @@ import { type FoundItem, fields, type ItemType, itemTypes } from "../api/generat
 import { broken, type Draft } from "../core/command.ts";
 import type { Client, Saved } from "../host/tab.ts";
 import { addFound, identifiersOf, incomingOf, linesWithout, readReferences } from "./adding.ts";
-import { partsOf } from "./note.tsx";
+import { partsOf } from "./note-text.tsx";
 
 const none = { version: null };
 const found = (more: Partial<FoundItem> = {}): FoundItem => ({

@@ -1,57 +1,25 @@
 import type { Node as Doc } from "prosemirror-model";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { type LibraryId, limits } from "../api/generated.ts";
-import type { Client } from "../host/tab.ts";
+import { useLayoutEffect, useRef, useState } from "react";
+import { limits } from "../api/generated.ts";
 import { docOf, treeOf } from "../note/doc.ts";
+import type { Early } from "../note/early.tsx";
 import { Editor, type Handle } from "../note/editor.tsx";
-import { type Picture, type Pictures, pictures as picturesOf } from "../note/images.ts";
+import type { Picture, Pictures } from "../note/images.ts";
 import { Shown as ShownNote } from "../note/show.tsx";
 import { clean, htmlOf } from "../note/tree.ts";
 import { type Here, type Kind, useTyping } from "../ui/typing.ts";
 import { useDesk } from "./desk.ts";
 import { addImage, saveText } from "./edits.ts";
-import { About } from "./field.tsx";
+import { partsOf } from "./note-text.tsx";
 import type { Shown } from "./shown.tsx";
 import { texts } from "./texts.ts";
 
-const MOST_PARTS = 8;
 const ENDINGS: Readonly<Record<Picture, string>> = {
   "image/png": "png",
   "image/jpeg": "jpg",
   "image/gif": "gif",
   "image/webp": "webp",
 };
-
-export function usePictures(client: Client, library: LibraryId, canRead: boolean): Pictures {
-  const made = useMemo(() => picturesOf(client, library, canRead), [client, library, canRead]);
-  useEffect(() => () => made.close(), [made]);
-  return made;
-}
-
-export function partsOf(...taken: readonly ReadonlyMap<string, number>[]): string | null {
-  const { parts } = texts.note;
-  const counted = new Map<string, number>();
-  for (const [what, count] of taken.flatMap((each) => [...each])) {
-    const name =
-      what === "<!--" ||
-      what === "<" ||
-      what === "too deep" ||
-      what === "too many" ||
-      what === "address" ||
-      what === "image"
-        ? parts[what]
-        : what.endsWith("=")
-          ? parts.attribute(what.slice(0, -1))
-          : parts.element(what);
-    counted.set(name, (counted.get(name) ?? 0) + count);
-  }
-  if (counted.size === 0) {
-    return null;
-  }
-  const named = [...counted].map(([name, count]) => (count > 1 ? `${name} (${count})` : name));
-  const more = named.length - MOST_PARTS;
-  return [...named.slice(0, MOST_PARTS), ...(more > 0 ? [parts.more(more)] : [])].join(", ");
-}
 
 function read(text: string) {
   const { nodes, removed } = clean(text);
@@ -74,41 +42,16 @@ export const noteText: Kind<Doc, string> = {
   isTimed: true,
 };
 
-export function NoteText({ text, pictures }: { text: string; pictures: Pictures }) {
-  const nodes = useMemo(() => clean(text).nodes, [text]);
-  return <ShownNote nodes={nodes} pictures={pictures} />;
-}
-
-export function NotePart({ answer, isReadOnly }: { answer: Shown<"note">; isReadOnly: boolean }) {
-  const { client, row } = useDesk();
-  const cell = answer.cells.text;
-  const pictures = usePictures(client, row.library, row.rights.readFiles);
-  const { note } = texts;
-  return (
-    <>
-      <h3>{note.title}</h3>
-      {cell.text !== "here" ? (
-        <p className="quiet">{note.loading}</p>
-      ) : isReadOnly ? (
-        <NoteText text={cell.value ?? ""} pictures={pictures} />
-      ) : (
-        <Written answer={answer} cell={cell} pictures={pictures} />
-      )}
-      <div className="note-about">
-        <About cell={cell} />
-      </div>
-    </>
-  );
-}
-
-function Written({
+export function Written({
   answer,
   cell,
   pictures,
+  early,
 }: {
   answer: Shown<"note">;
   cell: Here<string>;
   pictures: Pictures;
+  early: Early;
 }) {
   const { client, row, typed, say, decide } = useDesk();
   const { note } = texts;
@@ -194,6 +137,7 @@ function Written({
         pictures={pictures}
         canAddPictures={row.rights.files}
         handle={handle}
+        early={early}
         onChange={(doc) => typing.change(doc)}
         onLeave={() => void typing.save()}
         addPicture={addPicture}

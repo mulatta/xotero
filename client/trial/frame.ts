@@ -23,6 +23,7 @@ const { values: given } = parseArgs({
   },
 });
 const numbers: Record<string, number | number[]> = {};
+const bytes = { toSignIn: 160_000 };
 
 const names = [
   "a start offline",
@@ -228,7 +229,9 @@ async function startsOffline(at: Scenario): Promise<void> {
   await at.launch();
   const tab = await at.tab();
   await tab.getByRole("heading", { name: "Sign in to xotero" }).waitFor();
-  numbers["bytes to the sign-in screen, with gzip"] = at.site.sent;
+  const { sent } = at.site;
+  numbers["bytes to the sign-in screen, with gzip"] = sent;
+  at.holds(sent <= bytes.toSignIn, "the sign-in needs few bytes", { sent, most: bytes.toSignIn });
   await at.picture(tab, "sign-in");
   await at.signIn(tab);
   await at.kept(tab);

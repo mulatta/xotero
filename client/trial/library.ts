@@ -24,6 +24,7 @@ import {
   write,
 } from "./devices.ts";
 import { limits, until } from "./limits.ts";
+import { buildClient } from "./site.ts";
 import { options, report, Stage, synced } from "./stage.ts";
 
 declare global {
@@ -53,6 +54,12 @@ const names = [
   "a file in the reader",
   "a press while the page changes",
   "a text that is not saved",
+
+  "parts that were never opened",
+  "keys while a part loads",
+  "a part that does not load",
+  "a part of an older build",
+  "parts without the box",
   "pictures",
 ] as const;
 type Name = (typeof names)[number];
@@ -2259,6 +2266,312 @@ async function notSaved(at: Trial): Promise<void> {
   );
 }
 
+const parts = /\/assets\/(note|reader)-[^/]*\.js$/;
+const noModule = /Loading module from|loading dynamically imported module/;
+const editorOf = (tab: Tab) => paneOf(tab).locator(".ProseMirror");
+const earlyOf = (tab: Tab) => paneOf(tab).locator(".note-early");
+const readerOf = (tab: Tab) => tab.getByRole("dialog", { name: "Rivers.pdf" });
+const brook = "First line of the brook";
+const partsIn = (tab: Tab) =>
+  tab.evaluate(() =>
+    performance
+      .getEntriesByType("resource")
+      .map(({ name }) => name)
+      .filter((name) => /\/assets\/(note|reader)-[^/]*\.js$/.test(name)),
+  );
+const buildOf = (tab: Tab) =>
+  tab.evaluate(() => document.querySelector<HTMLMetaElement>("meta[name=build]")?.content);
+const isStored = (tab: Tab) =>
+  until("a stored client", () =>
+    tab.evaluate(async () => {
+      const found = await navigator.serviceWorker.getRegistration();
+      return found?.active?.state === "activated";
+    }),
+  );
+
+async function nextBuild(at: Trial): Promise<string> {
+  const folder = join(stage.work, `next-${at.n}`);
+  await buildClient(folder, () => [
+    {
+      name: "trial: the next build",
+      transform: (code, id) =>
+        /src\/main\.tsx$/.test(id) ? `${code}\nwindow.lost = ["the next build"];` : null,
+    },
+  ]);
+  return folder;
+}
+
+async function withPaper(at: Trial, device: Device): Promise<Tab> {
+  const to = await program(at.user);
+  await to.send({
+    type: "note.create",
+    note: newId<RecordId>(),
+    parent: null,
+    values: { text: `<p>${brook}</p><p>Second line of the brook</p>` },
+  });
+  const tab = await device.open(at.user);
+  await lineOf(tab, brook).waitFor({ timeout: limits.sync });
+  await create(tab, "Article", "Rivers");
+  await paneOf(tab)
+    .locator("input[type=file]")
+    .setInputFiles([paper("Rivers.pdf", "The word is estuary")]);
+  await paneOf(tab).getByRole("button", { name: "Open Rivers.pdf" }).waitFor();
+  await synced(tab);
+  return tab;
+}
+
+async function openPaper(tab: Tab): Promise<void> {
+  await select(tab, "Rivers");
+  await paneOf(tab).getByRole("button", { name: "Open Rivers.pdf" }).click();
+}
+
+async function atServer(words: string): Promise<void> {
+  const holds = `select count(*) from cells where field = 'text' and value like '%${words}%'`;
+  await until(`"${words}" at the server`, async () => (await server.sql(holds)) !== "0", "sync");
+}
+
+async function neverOpened(at: Trial): Promise<void> {
+  const [device] = at.devices as [Device];
+  let tab = await withPaper(at, device);
+  await press(tab, "Keep offline: Rivers.pdf");
+  await paneOf(tab).getByRole("button", { name: "Do not keep: Rivers.pdf" }).waitFor();
+  const opensBoth = async (words: string) => {
+    await isStored(tab);
+    at.equal(await partsIn(tab), [], `the page asked for no part, before ${words}`);
+    await device.closeBrowser();
+    at.offline();
+    tab = await device.again();
+    await lineOf(tab, brook).click();
+    await editorOf(tab).click();
+    await tab.keyboard.press("Control+End");
+    await tab.keyboard.type(` ${words}`);
+    await openPaper(tab);
+    await read(tab, 0);
+    await tab.getByRole("button", { name: "Close the file" }).click();
+    await at.online();
+    await atServer(words);
+    await synced(tab);
+  };
+  await opensBoth("written offline");
+
+  await tab.reload();
+  await isOpen(tab);
+  const before = await buildOf(tab);
+  at.site.folder = await nextBuild(at);
+  await tab.evaluate(async () => {
+    await (await navigator.serviceWorker.getRegistration())?.update();
+  });
+  await tab.getByRole("heading", { name: "An update is ready" }).waitFor();
+  await tab.getByRole("button", { name: "Update now" }).click();
+  await until("the page of the next build", async () => {
+    const now = await buildOf(tab).catch(() => before);
+    return now !== undefined && now !== before;
+  });
+  await isOpen(tab);
+  await opensBoth("written after the update");
+}
+
+async function keysWhileLoading(at: Trial): Promise<void> {
+  const [editor, reader] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+  at.site.slow = (path) =>
+    !parts.test(path) ? null : /\/note-/.test(path) ? editor.promise : reader.promise;
+  const [device] = at.devices as [Device];
+  const tab = await withPaper(at, device);
+  const { keyboard, mouse } = tab;
+  await press(tab, "New item or file");
+  await choose(tab, "Note");
+  await earlyOf(tab).waitFor();
+  await until("the focus in the new note", () =>
+    earlyOf(tab)
+      .locator("textarea")
+      .evaluate((field) => field === document.activeElement),
+  );
+  await keyboard.type("left before the editor");
+  await lineOf(tab, brook).click();
+  await atServer("left before the editor");
+
+  const second = earlyOf(tab).locator("p").filter({ hasText: "Second line" });
+  await paneOf(tab).getByText("The editor is loading. You can type.").waitFor();
+  await at.named(tab, "while the editor loads");
+  await at.picture(tab, "a-the-editor-loads");
+  const [x, y] = await second.evaluate((line) => {
+    const { left, top, height } = line.getBoundingClientRect();
+    return [left + 1, top + height / 2] as const;
+  });
+  await mouse.click(x, y);
+  await keyboard.type("Typed early. ");
+  const places = () =>
+    paneOf(tab).evaluate((pane) =>
+      [
+        ...pane.querySelectorAll(
+          ".note-bar, .note-bar button, .note-text, .note-text p:first-child, .note-state",
+        ),
+      ].map((element) => {
+        const { left, top, width, height } = element.getBoundingClientRect();
+        return [left, top, width, height].map(Math.round);
+      }),
+    );
+  const before = await places();
+  let wanted = `${brook}|Typed early. Second line of the brook`;
+  if (stage.browser.name === "chromium") {
+    const session = await tab.context().newCDPSession(tab);
+    await session.send("Input.imeSetComposition", {
+      text: "하",
+      selectionStart: 1,
+      selectionEnd: 1,
+    });
+    editor.resolve();
+    await until("the editor in the page", async () => (await partsIn(tab)).length > 0);
+    await sleep(500);
+    at.equal(await editorOf(tab).count(), 0, "the editor waits for a letter in the making");
+    await session.send("Input.insertText", { text: "하천 " });
+    wanted = wanted.replace("early. ", "early. 하천 ");
+  }
+  editor.resolve();
+  await editorOf(tab).waitFor();
+  const linesOfNote = () => editorOf(tab).locator("p").allInnerTexts();
+  at.equal((await linesOfNote()).join("|"), wanted, "the editor has what was typed, at its place");
+  at.equal(await places(), before, "nothing moves when the editor comes");
+  await keyboard.type("Typed late. ");
+  const whole = wanted.replace("Second", "Typed late. Second");
+  at.equal((await linesOfNote()).join("|"), whole, "the keys go on where they were");
+  await atServer("Typed late. Second");
+
+  await openPaper(tab);
+  await readerOf(tab).getByText("Opening the file").waitFor();
+  const isOn = (tab: Tab) => tab.evaluate(() => document.activeElement?.getAttribute("aria-label"));
+  at.equal(await isOn(tab), "Close the file", "the focus while the reader loads");
+  await at.picture(tab, "b-the-reader-loads");
+  await keyboard.press("+");
+  await keyboard.press("+");
+  await keyboard.press("h");
+  reader.resolve();
+  await read(tab, 0);
+  await at.becomesEqual(() => isOn(tab), "Pages", "the reader takes the focus");
+  const tool = tab.getByRole("button", { name: "Highlight", exact: true });
+  await at.becomesEqual(() => tool.getAttribute("aria-pressed"), "true", "an early key works");
+  const scale = () =>
+    tab
+      .getByLabel("Zoom", { exact: true })
+      .locator("option[value=number]")
+      .evaluate((option) => Number.parseInt(option.textContent ?? "", 10));
+  const early = await scale();
+  await keyboard.press("0");
+  await at.becomes(
+    async () => early / (await scale()),
+    (times) => times > 1.4 && times < 1.48,
+    "each of two early keys makes the page 1.2 times as large",
+  );
+  await tab.getByRole("button", { name: "Close the file" }).click();
+
+  await tab.evaluate(() => {
+    const lost: string[] = [];
+    window.lost = lost;
+    new MutationObserver(() => {
+      if (document.querySelector(".note-early") !== null) {
+        lost.push("the editor loads again");
+      }
+    }).observe(document.body, { childList: true, subtree: true });
+  });
+  await lineOf(tab, brook).click();
+  await editorOf(tab).waitFor();
+  at.equal(await tab.evaluate(() => window.lost), [], "the second time nothing loads");
+}
+
+async function doesNotLoad(at: Trial): Promise<void> {
+  const { site } = at;
+  at.expects(noModule);
+  site.missing = parts;
+  const [device] = at.devices as [Device];
+  const tab = await withPaper(at, device);
+  const again = tab.getByRole("button", { name: "Try again" });
+  const broken = tab.getByText("This part of xotero did not load. Try again.");
+  const away = tab.getByText(/This part of xotero is not on this device, and the server did not/);
+
+  await openPaper(tab);
+  await broken.waitFor();
+  await at.focused(tab, "after a reader that did not load");
+  await again.click();
+  await broken.waitFor();
+  await tab.getByRole("button", { name: "Close the file" }).click();
+  await until("the focus on the button that opened the file", () =>
+    focusIsAt(tab, "Open Rivers.pdf"),
+  );
+
+  await lineOf(tab, brook).click();
+  await broken.waitFor();
+  await paneOf(tab).getByText("Second line of the brook").waitFor();
+  await at.named(tab, "a part that did not load");
+  await at.picture(tab, "c-the-editor-did-not-load");
+  const gate = Promise.withResolvers<void>();
+  site.slow = (path) => (parts.test(path) ? gate.promise : null);
+  site.missing = null;
+  await again.click();
+  await earlyOf(tab).locator("p").first().click();
+  await tab.keyboard.press("End");
+  await tab.keyboard.type("Kept words. ");
+  site.stop();
+  gate.resolve();
+  await away.waitFor();
+  await tab.keyboard.type("Not taken. ");
+  at.equal(
+    await earlyOf(tab).locator("textarea").inputValue(),
+    "Kept words. ",
+    "the typed text is shown while the editor is away",
+  );
+  await at.picture(tab, "d-the-server-did-not-answer");
+  await site.start();
+  await again.click();
+  await editorOf(tab).waitFor();
+  at.holds((await editorOf(tab).innerText()).includes("Kept words. "), "the typed text is kept");
+  await atServer("Kept words. ");
+  await openPaper(tab);
+  await read(tab, 0);
+}
+
+async function olderBuild(at: Trial): Promise<void> {
+  const { site } = at;
+  at.expects(noModule);
+  site.missing = /\.bcmap$/;
+  const [device] = at.devices as [Device];
+  const tab = await withPaper(at, device);
+  const old = await buildOf(tab);
+  site.folder = await nextBuild(at);
+  site.missing = null;
+  const gone = tab.getByText(/^The server has a newer version of xotero/);
+  await lineOf(tab, brook).click();
+  await gone.waitFor();
+  await paneOf(tab).getByText("Second line of the brook").waitFor();
+  await at.picture(tab, "e-a-part-of-an-older-build");
+  await openPaper(tab);
+  await gone.waitFor();
+  await at.picture(tab, "f-the-reader-of-an-older-build");
+  await readerOf(tab).getByRole("button", { name: "Reload" }).click();
+  await until("the page of the next build", async () => {
+    const now = await buildOf(tab).catch(() => old);
+    return now !== undefined && now !== old;
+  });
+  await isOpen(tab);
+  await lineOf(tab, brook).click();
+  await editorOf(tab).waitFor();
+  await openPaper(tab);
+  await read(tab, 0);
+}
+
+async function withoutTheBox(at: Trial): Promise<void> {
+  const [device] = at.devices as [Device];
+  await device.launch();
+  const tab = await device.newTab();
+  await device.signIn(tab, at.user, false);
+  await until("both parts in the page", async () => (await partsIn(tab)).length === 2);
+  at.site.stop();
+  await press(tab, "New item or file");
+  await choose(tab, "Note");
+  await editorOf(tab).waitFor();
+  await tab.keyboard.type("no box, no page server");
+  await atServer("no box, no page server");
+}
+
 const scenarios: Partial<Record<Name, (at: Trial) => Promise<void>>> = {
   "the scope, online": scope(true),
   "the scope, offline": scope(false),
@@ -2275,6 +2588,11 @@ const scenarios: Partial<Record<Name, (at: Trial) => Promise<void>>> = {
   "a file in the reader": inReader,
   "a press while the page changes": slowPress,
   "a text that is not saved": notSaved,
+  "parts that were never opened": neverOpened,
+  "keys while a part loads": keysWhileLoading,
+  "a part that does not load": doesNotLoad,
+  "a part of an older build": olderBuild,
+  "parts without the box": withoutTheBox,
   ...(given.pictures === undefined ? {} : { pictures }),
 };
 await stage.run(scenarios, (name) => new Trial(stage, name));

@@ -72,6 +72,7 @@ export interface PagesHandle {
   show(page: number, bounds?: Bounds | null): void;
   focus(): void;
   take(hit: Hit): void;
+  scale(): number;
 }
 
 interface PagesProps {
@@ -200,8 +201,9 @@ export function Pages(props: PagesProps) {
           select({ from: { page, at: part[0] }, to: { page, at: part[1] } }, true);
         }
       },
+      scale: () => layout.scale,
     }),
-    [view.show, letters.known, search.needle, select],
+    [view.show, letters.known, search.needle, select, layout.scale],
   );
 
   const topOf = (page: number, point: Point) =>

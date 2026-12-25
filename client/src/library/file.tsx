@@ -1,8 +1,8 @@
 import { useEffect, useId, useState } from "react";
 import type { RecordId } from "../api/generated.ts";
 import type { Opened } from "../host/tab.ts";
-import { fileOf } from "../reader/opening.ts";
-import { Reader } from "../reader/reader.tsx";
+import { Reader } from "../reader/dialog.tsx";
+import { fileOf } from "../reader/file.ts";
 import { sizeOf } from "../ui/format.ts";
 import { useAnswer } from "../ui/live.ts";
 import { shared } from "../ui/texts.ts";

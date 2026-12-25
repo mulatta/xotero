@@ -1,5 +1,6 @@
 import { limits } from "../api/generated.ts";
 import { count, verb, type Work, work } from "../ui/format.ts";
+import { shared } from "../ui/texts.ts";
 
 export const texts = {
   name: "xotero",
@@ -377,7 +378,7 @@ export const texts = {
   actions: {
     "sign in": "Sign in",
     update: "Update now",
-    reload: "Reload",
+    reload: shared.reload,
     look: "Look for the update",
   },
 

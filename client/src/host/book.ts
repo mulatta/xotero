@@ -1,4 +1,5 @@
 import type { Asked, Contents, FromDesk, ToDesk, WorkName, Works } from "./desk.ts";
+import { type WhyNot, whyNotLoaded } from "./late.ts";
 import type { Linked, Live } from "./tab.ts";
 import "./trusted.ts";
 
@@ -18,7 +19,14 @@ export type BookSource =
   | { readonly size: number; readonly link: () => Promise<Linked> };
 
 type NoLink = Extract<Linked, { url: null }>["why"];
-export type Why = "slow" | "heavy" | "broken" | "locked" | "closed" | NoLink;
+export type Why =
+  | "slow"
+  | "heavy"
+  | "broken"
+  | "locked"
+  | "closed"
+  | Exclude<WhyNot, "failed">
+  | NoLink;
 
 export class NoAnswer extends Error {
   override name = "NoAnswer";
@@ -237,17 +245,28 @@ export async function openBook(
     tell(null);
     const started = new Worker(new URL("./pdf.ts", import.meta.url), { type: "module" });
     worker = started;
+    let hasSpoken = false;
     started.onmessage = ({ data }: MessageEvent<unknown>) => {
       // The worker says when it is ready, and PDF.js greets whoever started it.
       if (started === worker && typeof data === "object" && data !== null && "is" in data) {
+        hasSpoken = true;
         hear(data as FromDesk);
       }
     };
     started.onerror = (failure) => {
       failure.preventDefault();
-      if (started === worker) {
-        crash("broken", failure.message);
+      if (started !== worker) {
+        return;
       }
+      if (hasSpoken || failure.message) {
+        crash("broken", failure.message);
+        return;
+      }
+      void whyNotLoaded().then((why) => {
+        if (started === worker) {
+          crash(why === "failed" ? "broken" : why, "its script did not load");
+        }
+      });
     };
     started.onmessageerror = () => started === worker && crash("broken", "an unreadable answer");
     return new Promise((settle, fail) => {

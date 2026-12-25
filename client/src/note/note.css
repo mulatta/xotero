@@ -27,6 +27,50 @@
   font-variant-ligatures: none;
 }
 
+.note-early {
+  position: relative;
+}
+
+.note-early .note-text {
+  min-height: calc(9rem + 2px);
+  padding: 0.5rem 0.625rem;
+}
+
+.note-early:focus-within .note-text {
+  border-color: var(--primary);
+}
+
+.note-early textarea {
+  position: absolute;
+  inset: auto 0 0;
+  height: calc(9rem + 2px);
+  padding: 0.5rem 0.625rem;
+  border-color: transparent;
+  outline: none;
+  background: none;
+  font: inherit;
+  line-height: 1.55;
+  resize: none;
+}
+
+.note-early textarea::placeholder {
+  color: var(--muted-foreground);
+  opacity: 1;
+}
+
+.note-early.has-text textarea {
+  height: 1.55em;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.note-early.has-text textarea:read-only:not(:placeholder-shown) {
+  position: static;
+  height: auto;
+  opacity: 1;
+  pointer-events: auto;
+}
+
 .ProseMirror[data-empty] > p:first-child::before {
   content: attr(data-placeholder);
   float: left;

@@ -97,6 +97,7 @@ export class Site {
   old: string | null = null;
   index: string | null = null;
   missing: RegExp | null = null;
+  slow: (path: string) => Promise<void> | null = () => null;
   settings: ((api: string) => string) | null = (api) => JSON.stringify({ api });
   policy: (policy: string) => string | null = (policy) => policy;
 
@@ -169,7 +170,7 @@ export class Site {
       });
       const body = gzipSync(found.file);
       this.sent += body.length;
-      response.end(body);
+      void Promise.resolve(this.slow(path)).then(() => response.end(body));
     });
     const { hostname, port } = new URL(this.origin);
     server.listen(Number(port), hostname);

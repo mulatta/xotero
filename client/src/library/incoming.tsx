@@ -27,7 +27,7 @@ import {
 } from "./adding.ts";
 import { useDesk } from "./desk.ts";
 import type { Changed } from "./edits.ts";
-import { partsOf } from "./note.tsx";
+import { partsOf } from "./note-text.tsx";
 import { plain } from "./plain.ts";
 import { AddFiles } from "./shown.tsx";
 import { texts } from "./texts.ts";

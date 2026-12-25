@@ -6,7 +6,7 @@ import type { LibraryRow } from "../src/core/read/libraries.ts";
 import type { Answer, Question } from "../src/core/read.ts";
 import type { ContentProps } from "../src/frame/content.tsx";
 import type { Client, Live } from "../src/host/tab.ts";
-import { Reader } from "../src/reader/reader.tsx";
+import { Reader } from "../src/reader/dialog.tsx";
 import { type Large, papers } from "./papers.ts";
 
 let shown: { client: Client; row: LibraryRow; open(attachment: RecordId | null): void } | null =
@@ -43,7 +43,52 @@ const recordOf = (attachment: RecordId) => {
   );
 };
 
+type Late = "the file" | "the rights";
+const late = new Map<Late, PromiseWithResolvers<void>>();
+const told = new Set<() => void>();
+
+const slowed = new WeakSet<Client>();
+
+function slow(client: Client): void {
+  if (slowed.has(client)) {
+    return;
+  }
+  slowed.add(client);
+  const real = { watch: client.watch.bind(client), file: client.file.bind(client) };
+  client.watch = (question) => {
+    const live = real.watch(question);
+    if (question.ask !== "libraries" || !late.has("the rights")) {
+      return live;
+    }
+    return {
+      get: () => (late.has("the rights") ? undefined : live.get()),
+      subscribe: (each) => {
+        told.add(each);
+        const stop = live.subscribe(each);
+        return () => {
+          told.delete(each);
+          stop();
+        };
+      },
+    } as typeof live;
+  };
+  client.file = async (...asked) => {
+    await late.get("the file")?.promise;
+    return real.file(...asked);
+  };
+}
+
 const trial = {
+  hold(what: Late): void {
+    late.set(what, Promise.withResolvers());
+  },
+  release(what: Late): void {
+    late.get(what)?.resolve();
+    late.delete(what);
+    for (const each of told) {
+      each();
+    }
+  },
   library: () => (shown === null ? null : held().row.library),
   isLoaded: () => shown?.row.shown === true,
   async add(name: keyof typeof papers, large?: Large): Promise<RecordId> {
@@ -102,6 +147,7 @@ window.readerOfTrial = trial;
 
 export function Content({ client, row }: ContentProps) {
   const [attachment, setAttachment] = useState<RecordId | null>(null);
+  slow(client);
   shown = { client, row, open: setAttachment };
   return (
     <>
