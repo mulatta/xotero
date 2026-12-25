@@ -1,0 +1,112 @@
+import { findUnneeded, forget, isHere, oldestOpened } from "../core/file.ts";
+import { type Bytes, isFull } from "./disk.ts";
+import type { Store } from "./owner.ts";
+
+export type Room = ReturnType<typeof openRoom>;
+
+export function openRoom({ db, isDone, tell, tellState }: Store, bytes: Bytes) {
+  let diskFull = false;
+  let writers = 0;
+  let cleaning: Promise<void> | null = null;
+  let hasStrays = true;
+
+  const noteFull = (failure: unknown) => {
+    if (!isFull(failure)) {
+      return false;
+    }
+    if (!diskFull) {
+      diskFull = true;
+      tellState();
+    }
+    return true;
+  };
+  const complain = (failure: unknown) => {
+    if (!noteFull(failure)) {
+      console.error(failure);
+    }
+  };
+  const wrote = () => {
+    if (diskFull) {
+      diskFull = false;
+      tellState();
+    }
+  };
+
+  const clean = async () => {
+    if (writers > 0 || cleaning !== null || isDone()) {
+      return;
+    }
+    cleaning = dropUnneeded().catch(complain);
+    await cleaning;
+    cleaning = null;
+  };
+  const dropUnneeded = async () => {
+    const names = hasStrays ? await bytes.names() : [];
+    if (isDone()) {
+      return;
+    }
+    const unneeded = db.change((tx) => findUnneeded(tx)).value;
+    const strays = db.look((look) => names.filter((name) => !isHere(look, name)));
+    for (const sha256 of new Set([...unneeded, ...strays])) {
+      if (isDone()) {
+        return;
+      }
+      await bytes.drop(sha256);
+    }
+    if (isDone()) {
+      return;
+    }
+    db.change((tx) => forget(tx, unneeded));
+    hasStrays = false;
+  };
+  const writing = async <T>(work: () => Promise<T>): Promise<T> => {
+    while (cleaning !== null) {
+      await cleaning;
+    }
+    writers += 1;
+    try {
+      return await work();
+    } catch (failure) {
+      hasStrays = true;
+      throw failure;
+    } finally {
+      writers -= 1;
+    }
+  };
+  const withRoom = async <T>(size: number, work: () => Promise<T>): Promise<T> => {
+    try {
+      return await work();
+    } catch (failure) {
+      const opened =
+        writers === 1 && isFull(failure) && !isDone()
+          ? db.look((look) => oldestOpened(look, size))
+          : [];
+      if (opened.length === 0) {
+        throw failure;
+      }
+      for (const sha256 of opened) {
+        await bytes.drop(sha256);
+      }
+      tell(db.change((tx) => forget(tx, opened)).notice);
+      return work();
+    }
+  };
+
+  return {
+    get isFull() {
+      return diskFull;
+    },
+    get cleaning() {
+      return cleaning;
+    },
+    noteFull,
+    complain,
+    wrote,
+    clean,
+    writing,
+    withRoom,
+    noteStrays: () => {
+      hasStrays = true;
+    },
+  };
+}

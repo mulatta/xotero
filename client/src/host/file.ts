@@ -1,0 +1,239 @@
+import {
+  type LibraryId,
+  limits,
+  type RecordId,
+  type Sha256,
+  type StoredFile,
+} from "../api/generated.ts";
+import type { Look } from "../core/db.ts";
+import { isHere, type StoredBytes, unpin, use } from "../core/file.ts";
+import { type LocalLibrary, localLibrary, localRecord } from "../core/ids.ts";
+import type { Answer, Question } from "../core/read.ts";
+import type { DeviceMs } from "../core/time.ts";
+import { choose, chosenFile, isChosen } from "../core/upload.ts";
+import { type Bytes, isFull, OtherBytes } from "./disk.ts";
+import type { Exit } from "./leave.ts";
+import type { Asks, Attached, Linked, Opened, Store, Which } from "./owner.ts";
+import type { Room } from "./room.ts";
+import { untilStill } from "./send.ts";
+import type { Sessions } from "./session.ts";
+
+export function localOf(look: Look, library: LibraryId): LocalLibrary {
+  const local = localLibrary(look, library);
+  if (local === undefined) {
+    throw new Error(`the library ${library} is not on this device`);
+  }
+  return local;
+}
+
+interface Around {
+  readonly bytes: Bytes;
+  readonly stop: AbortSignal;
+  readonly room: Room;
+  readonly sessions: Sessions;
+  readonly exit: Exit;
+  answerTo<Q extends Question>(question: Q): Answer<Q>;
+}
+
+export function openFiles(
+  { db, isDone, kept }: Store,
+  { bytes, stop, room, sessions, exit, answerTo }: Around,
+) {
+  const { noteFull, writing, withRoom, noteStrays } = room;
+  const { signed } = sessions;
+
+  const attached = async (id: string, ask: Asks["attach"]): Promise<Attached | undefined> => {
+    const { library, attachment, base, file } = ask;
+    if (db.look((look) => isChosen(look, id))) {
+      return { saved: true };
+    }
+    if (file.size === 0) {
+      return { saved: false, why: "empty" };
+    }
+    if (file.size > limits.fileBytes) {
+      return { saved: false, why: "too large" };
+    }
+    try {
+      return await writing(async () => {
+        const stored = await withRoom(file.size, () => bytes.put(file));
+        if (exit.leaving !== null) {
+          return { saved: false, why: exit.leaving };
+        }
+        if (exit.released) {
+          return undefined;
+        }
+        const { name: filename, type: contentType } = file;
+        kept(
+          db.change((tx) =>
+            choose(tx, {
+              id,
+              library: localOf(tx, library),
+              attachment,
+              base,
+              file: stored,
+              filename,
+              contentType,
+            }),
+          ),
+        );
+        return { saved: true };
+      });
+    } catch (failure) {
+      if (exit.released) {
+        return undefined;
+      }
+      if (noteFull(failure)) {
+        return { saved: false, why: "disk full" };
+      }
+      throw failure;
+    }
+  };
+  const fileOf = (which: Which): StoredFile | null => {
+    if ("upload" in which) {
+      return db.look((look) => ({ is: chosenFile(look, which.upload) })).is;
+    }
+    const { library, attachment } = which;
+    const answer = answerTo({ ask: "record", library, record: attachment });
+    const attached = answer?.file.text === "here" ? answer.file.value : null;
+    return answer?.device.waiting ?? attached;
+  };
+  const opened = async ({ which, pin }: Asks["file"]): Promise<Opened | undefined> => {
+    const wanted = fileOf(which);
+    if (wanted === null) {
+      return { file: null, why: "no file" };
+    }
+    const { sha256, size, filename } = wanted;
+    const stored = async () => (db.look((look) => isHere(look, sha256)) ? bytes.get(sha256) : null);
+    try {
+      return await writing(async () => {
+        let file = await stored();
+        if ("upload" in which) {
+          return file === null
+            ? { file, why: "no file" }
+            : { file: new File([file], filename), sha256 };
+        }
+        if (file === null) {
+          const why = await withRoom(size, () => download(which, sha256));
+          if (why !== null) {
+            return exit.released ? undefined : { file, why };
+          }
+          file = await bytes.get(sha256);
+        }
+        if (exit.released) {
+          return undefined;
+        }
+        if (file === null) {
+          return { file, why: "not reached" };
+        }
+        if (fileOf(which) === null) {
+          noteStrays();
+          return { file: null, why: "no file" };
+        }
+        const at = Date.now() as DeviceMs;
+        kept(
+          db.change((tx) => {
+            const library = localOf(tx, which.library);
+            const attachment = localRecord(tx, library, which.attachment);
+            const file = { sha256, size } as StoredBytes;
+            use(tx, { library, attachment, file, pinned: pin, at });
+          }),
+        );
+        return { file: new File([file], filename), sha256 };
+      });
+    } catch (failure) {
+      if (exit.released) {
+        return undefined;
+      }
+      if (noteFull(failure)) {
+        return { file: null, why: "disk full" };
+      }
+      throw failure;
+    }
+  };
+  const unpinned = (ask: Asks["unpin"]) => {
+    kept(
+      db.change((tx) => {
+        const library = localOf(tx, ask.library);
+        unpin(tx, library, localRecord(tx, library, ask.attachment));
+      }),
+    );
+    return null;
+  };
+  const address = async (params: {
+    library: LibraryId;
+    attachment: RecordId;
+  }): Promise<
+    { url: string } | { url: null; why: "denied" | "missing" | "no file" | "not reached" }
+  > => {
+    const result = await signed("download", { params });
+    if (result.ok) {
+      return { url: result.answer.url };
+    }
+    const { status = 0, problem = null } = result.failure.kind === "refused" ? result.failure : {};
+    const why =
+      problem?.code === "denied"
+        ? "denied"
+        : problem?.code === "file_missing"
+          ? "missing"
+          : status === 404
+            ? "no file"
+            : "not reached";
+    return { url: null, why };
+  };
+  const linked = async ({
+    library,
+    attachment,
+    sha256,
+  }: Asks["link"]): Promise<Linked | undefined> => {
+    const found = await address({ library, attachment });
+    if (isDone()) {
+      return undefined;
+    }
+    const isSame = found.url === null || new URL(found.url).pathname.endsWith(`/${sha256}`);
+    return isSame ? found : { url: null, why: "replaced" };
+  };
+  const download = async (
+    params: { library: LibraryId; attachment: RecordId },
+    sha256: Sha256,
+  ): Promise<Extract<Opened, { file: null }>["why"] | null> => {
+    const found = await address(params);
+    if (found.url === null) {
+      return found.why;
+    }
+    const { signal, moved, end } = untilStill(stop);
+    try {
+      const { ok, body } = await fetch(found.url, {
+        signal,
+        cache: "no-store",
+        credentials: "omit",
+        redirect: "error",
+      });
+      if (!ok || body === null) {
+        return "not reached";
+      }
+      const watched = new TransformStream<Uint8Array<ArrayBuffer>, Uint8Array<ArrayBuffer>>({
+        transform: (piece, out) => {
+          moved();
+          out.enqueue(piece);
+        },
+      });
+      await bytes.save(sha256, body.pipeThrough(watched));
+      return null;
+    } catch (failure) {
+      if (isFull(failure)) {
+        throw failure;
+      }
+      if (failure instanceof OtherBytes) {
+        return "damaged";
+      }
+      if (!(failure instanceof TypeError || signal.aborted)) {
+        console.error(failure);
+      }
+      return "not reached";
+    } finally {
+      end();
+    }
+  };
+
+  return { attached, opened, unpinned, linked };
+}
