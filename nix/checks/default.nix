@@ -397,4 +397,11 @@
     inherit pkgs xotero-client;
     trial = faults.client-faults-chromium;
   }
+  // {
+    demo = import ./demo.nix {
+      inherit pkgs xotero-client;
+      inherit (inputs.self.packages.${pkgs.stdenv.hostPlatform.system}) demo;
+      trial = faults.client-faults-chromium;
+    };
+  }
 )
