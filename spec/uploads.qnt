@@ -20,9 +20,10 @@
 // changes nothing. A lost answer, or a collector that dies after sending,
 // leaves the mark, and its delete can still reach the bucket. A later run
 // retries the key. An authorization answers exists only for a key that a file
-// row names. It answers retry later while the mark stands, whether or not a
-// collector still awaits an answer. For a queued key it removes the row and
-// issues an upload, without asking the bucket. Time is a small counter. It
+// row names. It answers retry later while the mark stands and its quiet time
+// has not passed, whether or not a collector still awaits an answer. For a
+// queued key, and for a mark whose quiet time has passed, it removes the row
+// and issues an upload, without asking the bucket. Time is a small counter. It
 // passes while answers are outstanding, but not while the collector has due
 // work. A token is the smallest number that no outstanding send carries. Only
 // those tokens are ever compared, so this behaves as a fresh token does.
@@ -37,7 +38,8 @@
 // - orphansAreFound: the same, each time that time has passed and after a
 //   restore. It holds where nothing ends a POST.
 // - retryLaterOnlyWhileDeleting: retry later is answered only for a key whose
-//   mark stands.
+//   mark stands and whose quiet time has not passed, so no answer depends on
+//   when the collector runs again.
 //
 // Temporal property markClears: a mark is cleared, or time reaches MAX_TIME.
 // It assumes that time passes and the collector takes each key when either
@@ -73,9 +75,12 @@
 module steps {
   // The next generation of the protocol, docs/adr/1004 and 1008. The first
   // field turns it on, and with it the assumption that nothing ends a POST
-  // before time does. Each other one is a rule that a variant drops.
+  // before time does. Each other one is a rule that a variant drops. The two
+  // of an authorization that takes a mark hold in both generations.
   type Next = {
     attach: bool,
+    takesQuiet: bool,
+    dropsTaken: bool,
     finishedCounts: bool,
     looksAtAttach: bool,
     restores: int,
@@ -87,6 +92,8 @@ module steps {
   }
   pure val NOW: Next = {
     attach: false,
+    takesQuiet: true,
+    dropsTaken: true,
     finishedCounts: true,
     looksAtAttach: true,
     restores: 0,
@@ -231,6 +238,15 @@ module uploads {
   pure def inState(s: State, k: Md5, st: RetirementState): bool =
     s.retirements.keys().contains(k) and s.retirements.get(k).state == st
 
+  pure def guarded(s: State, k: Md5): bool = and {
+    REFUSE_DELETING,
+    inState(s, k, Deleting),
+    STEPS.takesQuiet implies s.now <= s.retirements.get(k).quiet,
+  }
+
+  pure def taken(s: State, k: Md5): Md5 -> Retirement =
+    if (inState(s, k, Deleting) and not(STEPS.dropsTaken)) s.retirements else withoutRetirement(s.retirements, k)
+
   pure def queued(notBefore: int): Retirement = { state: Queued, notBefore: notBefore, quiet: -1, mark: 0 }
 
   pure def retire(s: State, k: Md5): State = {
@@ -328,7 +344,7 @@ module uploads {
   action refuse(s: State, u: Upload, k: Md5): bool = apply({ ...s, used: s.used.union(Set(u)) }, note(RetryLater, k))
 
   action answerExists(s: State, u: Upload, a: Att, k: Md5): bool =
-    if (REFUSE_DELETING and inState(s, k, Deleting))
+    if (guarded(s, k))
       refuse(s, u, k)
     else {
       val kept = if (fileNames(s, k)) s.retirements else withoutRetirement(s.retirements, k)
@@ -346,10 +362,10 @@ module uploads {
       )
     else if (fileNames(state, k) or (QUEUED_EXISTS and inState(state, k, Queued)))
       answerExists(state, u, a, k)
-    else if (REFUSE_DELETING and inState(state, k, Deleting))
+    else if (guarded(state, k))
       refuse(state, u, k)
     else if (state.retirements.keys().contains(k))
-      apply(transfer({ ...state, retirements: withoutRetirement(state.retirements, k) }, u, a, k), note(Reupload, k))
+      apply(transfer({ ...state, retirements: taken(state, k) }, u, a, k), note(Reupload, k))
     else
       apply(transfer(state, u, a, k), note(Authorization, k)),
   }
@@ -634,7 +650,10 @@ module uploads {
   val orphansAreQueued = MD5S.forall(k => not(unqueued(state, k)))
   val orphansAreFound = (event.kind == Tick or event.kind == Restore) implies orphansAreQueued
   val retryLaterOnlyWhileDeleting =
-    event.kind == RetryLater implies inState(state, event.md5, Deleting)
+    event.kind == RetryLater implies and {
+      inState(state, event.md5, Deleting),
+      state.now <= state.retirements.get(event.md5).quiet,
+    }
 
   action answerDefinitely = all {
     state.sending != Set(),
@@ -677,6 +696,7 @@ module uploads {
   val retryLaterAnswered = event.kind == RetryLater
   val retryLaterWhileSending = event.kind == RetryLater and state.sending.exists(r => r.md5 == event.md5)
   val reuploadIssued = event.kind == Reupload
+  val reuploadWhileSending = event.kind == Reupload and state.sending.exists(r => r.md5 == event.md5)
   val attached = event.kind == Attachment
   val attachedAfterForm = event.kind == Attachment and state.policies.keys().forall(u => state.policies.get(u).expires < state.now)
   val latePostSwept = event.kind == Sweep
@@ -944,6 +964,46 @@ module uploadsNoToken {
     MD5S = Set("m1"),
     UPLOADS = Set("u1", "u2"),
     STEPS = NOW,
+  ).*
+}
+
+module uploadsRefuseUntilCollected {
+  import steps.*
+  import uploads(
+    EXISTS_BY_HEAD = false,
+    PENDING_IS_REFERENCE = true,
+    CLEANUP_THROUGH_QUEUE = true,
+    RETIREMENT_WAIT = 2,
+    MARK = true,
+    RECHECK = true,
+    WAIT_FOR_SENT = true,
+    REFUSE_DELETING = true,
+    QUEUED_EXISTS = false,
+    TOKEN = true,
+    RUNS = 2,
+    MD5S = Set("m1"),
+    UPLOADS = Set("u1", "u2"),
+    STEPS = { ...NOW, takesQuiet: false },
+  ).*
+}
+
+module uploadsKeepsTaken {
+  import steps.*
+  import uploads(
+    EXISTS_BY_HEAD = false,
+    PENDING_IS_REFERENCE = true,
+    CLEANUP_THROUGH_QUEUE = true,
+    RETIREMENT_WAIT = 2,
+    MARK = true,
+    RECHECK = true,
+    WAIT_FOR_SENT = true,
+    REFUSE_DELETING = true,
+    QUEUED_EXISTS = false,
+    TOKEN = true,
+    RUNS = 2,
+    MD5S = Set("m1"),
+    UPLOADS = Set("u1", "u2"),
+    STEPS = { ...NOW, dropsTaken: false },
   ).*
 }
 

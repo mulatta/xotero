@@ -41,6 +41,10 @@ Changed:
 - The command `attachment.set_file` adds the file row in its own transaction. It
   needs another file row with the key, or a finished upload of the same account
   that has not expired. It uses the upload up.
+- An upload is refused while a signed delete of its object can still take effect, at
+  most 51 seconds. After that the server takes the mark like a queued key, removes the
+  row and issues the form. ADR 0007 kept the refusal until a later run of the collector
+  got a definite answer, which could take an hour.
 - An upload row belongs to an account and a library. The command checks both, and
   the permission to change files in that library.
 - A file row whose object is missing after a restore is marked. It does not count as
@@ -75,7 +79,7 @@ Changed:
 
 - [The model](../../spec/uploads.qnt) covers the kept rules, the
   finished row, the attach command and a restore. TLC searched every state of an instance
-  with one key, two uploads and one restore and found no violation. Seven variants that
+  with one key, two uploads and one restore and found no violation. Nine variants that
   drop one of the new rules each break a property. Accounts and libraries are not in it.
   The model calls the key an MD5, as the first generation does. No rule in it depends on
   the digest.

@@ -17,6 +17,11 @@ pub const RULES: &[(&str, Tests)] = &[
     ("WAIT_FOR_SENT", &[traces::early_answer]),
     ("REFUSE_DELETING", &[traces::sending, traces::lost_answer]),
     ("QUEUED_EXISTS", &[traces::queued_reupload]),
+    ("takesQuiet", &[traces::quiet_mark]),
+    (
+        "dropsTaken",
+        &[traces::quiet_mark, traces::answer_after_reupload],
+    ),
     ("TOKEN", &[traces::stale_answer]),
     (
         "finishedCounts",
@@ -44,6 +49,8 @@ pub const TRACES: &[(&str, Tests)] = &[
     ),
     ("sendingTest", &[traces::sending]),
     ("lostAnswerTest", &[traces::lost_answer]),
+    ("quietMarkTest", &[traces::quiet_mark]),
+    ("answerAfterReuploadTest", &[traces::answer_after_reupload]),
     ("earlyAnswerTest", &[traces::early_answer]),
     ("staleAnswerTest", &[traces::stale_answer]),
     ("recheckTest", &[traces::recheck]),

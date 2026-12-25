@@ -128,7 +128,7 @@ impl Stage {
         ended(self.collect(), code).await
     }
 
-    async fn retry_later(&self) {
+    async fn retry_later(&self) -> u64 {
         let refused = ask(&self.desk, M1).await;
         assert_eq!(
             refused.status,
@@ -141,6 +141,16 @@ impl Stage {
             .parse()
             .expect("whole seconds");
         assert!((1..=51).contains(&seconds), "{seconds}");
+        seconds
+    }
+
+    fn quiet_for(&self, seconds: f64) {
+        self.server.sql(&format!(
+            "update blob_retirements \
+             set quiet_until = clock_timestamp() + {seconds} * interval '1 second' \
+             where blob_key = '{}' and mark is not null",
+            digest(M1)
+        ));
     }
 
     fn queue(&self) -> String {
@@ -336,6 +346,53 @@ pub async fn lost_answer() {
     assert_eq!(stage.relay.deletes(&key), 2);
     assert_eq!(stage.queue(), "");
     stage.registered().await;
+    stage.files_name_stored_objects().await;
+}
+
+#[tokio::test]
+pub async fn quiet_mark() {
+    let stage = Stage::new().await;
+    let key = digest(M1);
+    stage.retired().await;
+    stage.relay.plan(&key, &[Act::Lose]);
+    stage.collected(1).await;
+    assert_eq!(stage.queue(), "marked");
+    stage.quiet_for(30.9);
+    assert_eq!(stage.retry_later().await, 31);
+    stage.quiet_for(1.9);
+    let seconds = stage.retry_later().await;
+    assert_eq!(seconds, 2);
+    tokio::time::sleep(Duration::from_secs(seconds)).await;
+    let a2 = attachment(&stage.desk).await;
+    let u3 = issue(&stage.desk, M1).await;
+    assert_eq!(stage.relay.deletes(&key), 1, "no collector ran again");
+    assert_eq!(stage.queue(), "");
+    assert!(stage.stored().await);
+    assert_eq!(u3.post(M1).await, StatusCode::CREATED);
+    assert_eq!(finish(&stage.desk, &u3.id).await.status, StatusCode::OK);
+    stage.attached(&a2).await;
+    stage.files_name_stored_objects().await;
+}
+
+#[tokio::test]
+pub async fn answer_after_reupload() {
+    let stage = Stage::new().await;
+    let key = digest(M1);
+    stage.retired().await;
+    stage.relay.plan(&key, &[Act::Refuse]);
+    stage.relay.hold(&key, 0);
+    let collector = stage.collect();
+    stage.relay.wait_for(&key, 1).await;
+    due(&stage.server, M1);
+    let a2 = attachment(&stage.desk).await;
+    let u2 = issue(&stage.desk, M1).await;
+    assert_eq!(stage.queue(), "");
+    assert_eq!(u2.post(M1).await, StatusCode::CREATED);
+    stage.relay.release(&key, 0);
+    ended(collector, 1).await;
+    assert_eq!(stage.queue(), "");
+    assert_eq!(finish(&stage.desk, &u2.id).await.status, StatusCode::OK);
+    stage.attached(&a2).await;
     stage.files_name_stored_objects().await;
 }
 

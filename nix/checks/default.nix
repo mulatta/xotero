@@ -74,6 +74,8 @@
     EarlyClear registrationsKept
     NoRecheck uploadsKept
     IgnoreMark registrationsKept
+    RefuseUntilCollected retryLaterOnlyWhileDeleting
+    KeepsTaken orphansAreQueued
     PendingIgnored uploadsKept
     ShortWait orphansAreQueued
     DirectCleanup filesNameStoredObjects

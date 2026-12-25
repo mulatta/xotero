@@ -39,6 +39,8 @@ module uploads_test {
 
   action lost(t: int): bool = nondet r = state.sending.filter(x => x.mark == t).oneOf() loseAnswer(r)
 
+  action dropped: bool = nondet d = state.deletions.oneOf() dropDeletion(d)
+
   action stray(k: Md5): bool = landDeletion({ md5: k, deadline: state.now + DELETE_LIFE })
 
   run overlapTest =
@@ -144,6 +146,40 @@ module uploads_test {
       .then(deleted(1))
       .expect(markCleared)
       .then(registered("u3", "a2", "m1"))
+      .expect(state.files == Map("a2" -> "m1") and filesNameStoredObjects)
+
+  run quietMarkTest =
+    init
+      .then(registered("u1", "a1", "m1"))
+      .then(retired("a1"))
+      .then(collect("m1"))
+      .then(lost(1))
+      .then(tick)
+      .then(authorize("u2", "a2", "m1"))
+      .expect(retryLaterAnswered)
+      .then(dropped)
+      .then(tick)
+      .then(authorize("u3", "a2", "m1"))
+      .expect(reuploadIssued and state.retirements == Map() and state.bucket.contains("m1"))
+      .then(startPost("u3"))
+      .then(land("u3"))
+      .then(registerAfterHead("u3"))
+      .expect(state.files == Map("a2" -> "m1") and filesNameStoredObjects)
+
+  run answerAfterReuploadTest =
+    init
+      .then(registered("u1", "a1", "m1"))
+      .then(retired("a1"))
+      .then(collect("m1"))
+      .then(tick)
+      .then(tick)
+      .then(authorize("u2", "a2", "m1"))
+      .expect(reuploadWhileSending and state.retirements == Map())
+      .then(startPost("u2"))
+      .then(land("u2"))
+      .then(refused(1))
+      .expect(state.retirements == Map() and state.sending == Set())
+      .then(registerAfterHead("u2"))
       .expect(state.files == Map("a2" -> "m1") and filesNameStoredObjects)
 
   run earlyAnswerTest =

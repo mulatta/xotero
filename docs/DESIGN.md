@@ -690,9 +690,10 @@ Chromium reports so little progress that the client takes the post for dead.
    the server. Then one transaction reads the permission, locks the key and
    decides. If a file row that is not marked missing names the key, the
    answer is `present` and nothing is written. If the queue holds the key
-   with a mark, the answer is 503. Otherwise the transaction removes a
-   queued row of the key and inserts the upload row with the expiry of the
-   form. The bucket is not asked.
+   with a mark whose quiet time has not passed, the answer is 503 with the
+   seconds that are left. Otherwise the transaction removes the queue row of
+   the key and inserts the upload row with the expiry of the form. The bucket
+   is not asked.
 2. The client posts to the bucket. The form fixes the key, the exact size
    and `x-amz-checksum-sha256`. It also fixes `x-amz-meta-xotero-database`,
    the id of the database, and the bucket stores it with the object.
@@ -792,9 +793,13 @@ while the row carries the token of that send. `deleted` or `no such key`
 removes the row, a refusal queues the key again for 60 seconds later, and
 no answer or any other answer leaves the mark. A marked key is taken again
 once its quiet time has passed, and the new mark's quiet time is never
-earlier than the old one. Several runs can overlap. A mark that got no
-answer keeps the uploads of its key refused until a later run clears it.
-With the default timer that run is up to an hour away.
+earlier than the old one. Several runs can overlap.
+
+An upload takes the row in the same way. No delete can take effect after the
+quiet time, so `POST …/uploads` treats a mark whose quiet time has passed like
+a queued key and issues the form. The key is therefore refused for at most 51
+seconds, whether or not the collector runs again. An answer that arrives later
+finds no row with its token and changes nothing.
 
 ### Objects that arrive late
 
