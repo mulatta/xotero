@@ -268,6 +268,33 @@ describe("a save", () => {
   });
 });
 
+describe("a request whose answer is late", () => {
+  const sha256 = "a".repeat(64) as Sha256;
+  const lookup = { body: { identifier: "10.1234/a" } };
+
+  test.each([
+    ["search", "search", ({ client }: Tab) => client.search(home, "river")],
+    ["link", item, ({ client }: Tab) => client.link(home, item, sha256)],
+    ["lookup", "lookup", ({ client }: Tab) => client.translate("lookup", lookup)],
+    ["login", "libraries", ({ client }: Tab) => client.login(tokens(7)).catch(String)],
+  ])("is sent to the server once: %s", async (_, path, call) => {
+    const one = await tab();
+    server.answers[path] = () => refusal(503);
+    await pass(1_000);
+    server.asked = [];
+    let late = 0;
+    air.drops = ({ is }) => (is === "answered" || is === "failed") && ++late <= 30;
+    let answer: unknown;
+    void call(one).then((given) => {
+      answer = given;
+    });
+    await until(() => answer !== undefined, 60_000);
+    expect(late).toBeGreaterThan(30);
+    const token = path === "libraries" ? bearer(7) : bearer(1);
+    expect(server.of(path).filter((asked) => asked.token === token)).toHaveLength(1);
+  });
+});
+
 describe("a screen", () => {
   test("shows an edit of another tab", async () => {
     const one = await tab();
