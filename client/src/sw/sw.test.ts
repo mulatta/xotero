@@ -9,6 +9,7 @@ let asked: string[];
 let refused: string[];
 let told: Word[];
 let active: object | null;
+let later: { installing?: object; waiting?: object };
 let isFull: boolean;
 
 const cacheOf = (name: string) => {
@@ -31,7 +32,7 @@ async function happens(type: "install" | "activate" | "fetch", more = {}): Promi
   vi.stubGlobal("self", {
     addEventListener: (type: string, listener: (event: object) => void) =>
       heard.set(type, listener),
-    registration: { active },
+    registration: { active, ...later },
     clients: {
       matchAll: async () => [{ postMessage: (word: Word) => told.push(word) }],
       claim: async () => {},
@@ -48,7 +49,7 @@ async function happens(type: "install" | "activate" | "fetch", more = {}): Promi
 }
 
 beforeEach(() => {
-  [stored, asked, refused, told, active] = [new Map(), [], [], [], null];
+  [stored, asked, refused, told, active, later] = [new Map(), [], [], [], null, {}];
   isFull = false;
   vi.stubGlobal("__SHELL__", {
     build: "a build",
@@ -111,6 +112,30 @@ test("a full disk that refuses the note of the build does not stop the worker", 
   isFull = true;
   expect(await happens("activate")).toBeNull();
   expect(told).toEqual([{ is: "active", build: "a build", isFirst: false }]);
+});
+
+test("a worker that becomes active removes the files of the builds before the last one", async () => {
+  cacheOf("xotero:lasting").set("/build", new Response("the last build"));
+  for (const build of ["an old build", "the last build", "a build"]) {
+    cacheOf(`xotero:build:${build}`).set("/", new Response("a page"));
+  }
+  await happens("activate");
+  expect([...stored.keys()].sort()).toEqual([
+    "xotero:build:a build",
+    "xotero:build:the last build",
+    "xotero:lasting",
+  ]);
+});
+
+test.each([
+  ["is being installed", { installing: {} }],
+  ["waits", { waiting: {} }],
+])("a worker that becomes active leaves the files of a build that %s", async (_, next) => {
+  cacheOf("xotero:build:a build").set("/", new Response("a page"));
+  cacheOf("xotero:build:the next build").set("/", new Response("a page"));
+  later = next;
+  await happens("activate");
+  expect([...stored.keys()]).toContain("xotero:build:the next build");
 });
 
 test.each([

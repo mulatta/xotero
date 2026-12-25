@@ -83,7 +83,8 @@ async function activate(): Promise<void> {
   const lasting = await caches.open(LASTING);
   const before = await (await lasting.match("/build"))?.text();
   const kept = [LASTING, nameOf(build), nameOf(before ?? build)];
-  const names = await caches.keys();
+  const { installing, waiting } = self.registration;
+  const names = installing || waiting ? [] : await caches.keys();
   await Promise.all(
     names.filter((name) => !kept.includes(name)).map((name) => caches.delete(name)),
   );
