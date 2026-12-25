@@ -168,6 +168,9 @@ answers, so they come before the candidate as well.
 The server part of 1322 is done. [API.md](API.md#a-new-group) describes the id of a new group and the
 [members](API.md#members-of-a-group). The client does not use them yet.
 
+1327 is done. [DESIGN.md](DESIGN.md#changes-to-decide) says what a refused note holds until the user
+decides.
+
 ## Phase 4: alpha candidate
 
 | Task | Work | Needs | Done when |

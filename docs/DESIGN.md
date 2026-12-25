@@ -1179,7 +1179,9 @@ because the server would answer the whole request with `400`.
 
 The device refuses an edit by itself when it knows of the conflict: the base is not
 the last waiting edit of the cell, the base was replaced or put aside, or a purge that
-takes the record waits. The text is then kept as for any other conflict.
+takes the record waits. The text is then kept as for any other conflict. The device also
+refuses the text of a note whose base was refused. Any other edit on a refused base goes to
+the server, which answers.
 
 The table `need` names the edits without an outcome that a new edit builds on: its base,
 the versions that a purge names, and the creations of the records in the command. When
@@ -1575,7 +1577,7 @@ such a tab while `saved` is false. A tab with a stored copy asks only while a sa
 
 ### Signing out
 
-`losses` names the edits and the files that the server did not take. The user accepts exactly
+`losses` names the changes and the files that the server did not take. The user accepts exactly
 these, and `signOut` compares them again in the transaction that writes the row `erase` into
 `meta`. An edit or a file that came in between is asked about again. From this row on the
 database refuses every edit and every file. Both calls first wait until the saves of their tab
@@ -1774,10 +1776,11 @@ stored commands take. One deletion
 takes at most 5,000 chosen records, because the tab has to name what the user saw of each.
 
 The server reads at most [10,000 cells for the purges of one
-request](API.md#limits). A record that has more cells with the records below it does not
-fit one command. For such a record the screens send one command for each record of the family, the
-lowest first, as they did for every deletion before the server took a family as a whole. These
-commands are decided one by one, so a part stays deleted when a later one is refused.
+request](API.md#limits), and `limits.purgedCells` in `api/generated.ts` has that number. A record
+that has more cells with the records below it does not fit one command. For such a record the
+screens send one command for each record of the family, the lowest first. These commands are
+decided one by one, so a part stays deleted when a later one is refused. The dialog says before the
+deletion that a part can remain.
 
 **Files.** "Open" shows a PDF in the [reader](#the-pdf-reader), over the library. A file is a PDF
 when its type is `application/pdf`. The same test decides whether the client reads its text. When
@@ -2096,9 +2099,14 @@ The page asks the device for the file, as for any attachment, and shows the byte
 address when they begin like a PNG, a JPEG, a GIF or a WebP file and are at most 32 MiB. It does
 not look at the stored content type or the name. No address in a note is ever loaded.
 
-The server takes an attachment only under an item. The attachment of an image is therefore beside
-its note: under the item of the note, or without a parent. Adding an image counts as opening its
-file, so the bytes stay on the device after the upload, until the disk has no room.
+The attachment of an image is below its note. The item of the note does not list it. It goes to the
+trash with the note, and a note that is deleted for good takes its images. The dialog of the
+deletion counts them as files. An image that the text no longer names stays below the note, and no screen
+shows it, until the note is deleted for good. So does a file of another type that a program puts
+below a note. An image whose attachment is beside its note, as the client made it before, is still
+shown in the note. It is a file of the item, or an entry of its own, and stays when the note goes.
+The client does not move it. Adding an image counts as opening its file, so the bytes stay on the
+device after the upload, until the disk has no room.
 
 **Writing.** The editor is [ProseMirror](https://prosemirror.net). `note/doc.ts` has its schema:
 paragraphs, headings, quotes, lists, code, line breaks, images, links and seven marks. The editor
@@ -2129,9 +2137,19 @@ anything. The client takes `paste` and `drop` before ProseMirror does and sends 
 while it has neither the focus nor unsaved text. Otherwise the text stays and a line offers the
 newer version. The editor shows the newer version only once its own text is saved or equal to
 the stored one, so a text that could not be saved stays in the editor. A save on the older base
-is refused by the server and waits for a decision. Each later save of the same editor is refused
-by the device and waits beside it, until the user decides or takes the newer version. No save
-dismisses another one.
+is refused by the server and waits for a decision.
+
+**A refused note.** A refused note that the user goes on writing stays one change to decide. Each
+later save of the same editor builds on the refused text, so the device refuses it at once, also
+without a connection. The next save dismisses it in the same transaction and takes its place.
+`Saving` passes only the id of a save that the device refused at once. A save that was stored as
+any other, and refused later, is never dismissed by a save, because the user saw it as saved. It
+stays below the latest text, and `kept` gives both as one change. The base of an edit links them.
+So an editor cannot dismiss the refused save of another editor, of another tab or of the time
+before a reload: each of these is a change of its own. An editor that was opened on a text that
+still waited, and was refused later, writes on that text, so it stands below the change of this
+editor too. The creation of a note that was refused is
+also a change of its own, beside the text that was written after it.
 
 ### Changes to decide
 
@@ -2145,6 +2163,11 @@ record and the field, the value of the user, the present value, the reason and t
 | Keeps the version of the server, or gives the change up | The kept edit is dismissed, after a second click | Always |
 | Copies their text | The value goes to the clipboard, for a note as text and as cleaned HTML | Always |
 | Saves a file to the disk | The bytes that were not attached are downloaded | For each kept file |
+
+A change of a note also has each text that the user saw as saved before the server refused it. It
+stands below the latest one and can be copied. It is open when it has something that the latest
+text lacks, and closed otherwise. One decision ends the change with all its texts. The reason and
+what is offered are those of the first refusal.
 
 For a note the two texts stand beside each other. `note/diff.ts` compares their words together
 with their form, and marks the words that only one side has. It marks nothing when more than 2,000
