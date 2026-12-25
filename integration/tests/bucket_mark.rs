@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 use reqwest::StatusCode;
 use serde_json::{json, Value};
 
-use crate::restored::COMMAND;
+use crate::restored::{on_bucket, COMMAND};
 use crate::support::relay::Relay;
 use crate::support::s3::Bucket;
 use crate::support::seed::key_auth;
@@ -42,6 +42,30 @@ async fn started(stopped: Stopped<'static>) -> Server<'static> {
         .start(ServerConfig::new())
         .await
         .expect("the server starts")
+}
+
+pub fn warned_of(log: &str, ours: &str, theirs: Option<&str>) {
+    let whose = match theirs {
+        Some(theirs) => format!("is of another database. It names {theirs:?}."),
+        None => "cannot be read, so it may be of another database.".to_owned(),
+    };
+    for words in [
+        &format!("The mark in this bucket {whose} This database is {ours:?}."),
+        "delete",
+        "Check the name of the bucket.",
+        "--take-over-bucket",
+        "no other installation uses",
+    ] {
+        assert!(log.contains(words), "{words}: {log}");
+    }
+}
+
+async fn logged(server: &Server<'_>, words: &str) {
+    let deadline = Instant::now() + Duration::from_secs(75);
+    while !server.log().contains(words) {
+        assert!(Instant::now() < deadline, "{words}: {}", server.log());
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
 }
 
 async fn change(desk: &Desk) {
@@ -269,14 +293,119 @@ async fn a_new_database_beside_a_used_bucket_is_served() {
     stopped.bucket().put(MARK, &used).await;
     stopped.sql("update instance set id = gen_random_uuid(), bucket_mark = 0");
     let server = started(stopped).await;
+    change(&desk.on(&server)).await;
+    let ready = server.api().get("/health/ready").send().await;
+    assert_eq!(ready.status, StatusCode::NO_CONTENT, "{ready:?}");
+    let stopped = server.crash();
+    let stopped = started(stopped).await.stop().await;
+    assert_eq!(stopped.bucket().get(MARK).await, Some(used));
+    assert_eq!(counted(&stopped), 0);
+}
+
+#[tokio::test]
+async fn a_server_leaves_a_foreign_mark_and_the_command_still_stops_at_it() {
+    let foreign = br#"{"database":"another","number":7,"served_ms":1}"#;
+    let unreadable = b"not a mark";
+    tokio::join!(
+        left_alone(foreign, Some("another")),
+        left_alone(unreadable, None)
+    );
+}
+
+async fn left_alone(foreign: &[u8], database: Option<&str>) {
+    let (server, desk) = alone().await;
+    let stopped = server.stop().await;
+    let bucket = stopped.bucket();
+    let theirs = "00".repeat(32);
+    bucket.put(&theirs, b"a file of another").await;
+    bucket.put(MARK, foreign).await;
+    let ours = stopped.sql("select id from instance");
+
+    let server = started(stopped).await;
+    warned_of(&server.log(), &ours, database);
     assert!(
-        server.log().contains("the mark of another database"),
+        server.log().contains("leaves that mark alone"),
+        "{}",
+        server.log()
+    );
+    assert!(server.log().contains("is not noticed"), "{}", server.log());
+    change(&desk.on(&server)).await;
+    assert_eq!(bucket.get(MARK).await.as_deref(), Some(foreign));
+
+    let next = br#"{"database":"a third","number":1}"#;
+    bucket.put(MARK, next).await;
+    logged(&server, r#""a third""#).await;
+    assert_eq!(bucket.get(MARK).await.as_deref(), Some(&next[..]));
+    let written = server.dir().join("serve.log");
+    let stopped = server.stop().await;
+    assert_eq!(bucket.get(MARK).await.as_deref(), Some(&next[..]));
+    let log = std::fs::read_to_string(written).expect("the log of the server");
+    assert_eq!(log.matches(r#""a third""#).count(), 1, "{log}");
+
+    let run = stopped.run(&COMMAND).await;
+    assert_eq!(run.status.code(), Some(1), "{}", run.log);
+    warned_of(&run.log, &ours, Some("a third"));
+    assert_eq!(bucket.get(MARK).await.as_deref(), Some(&next[..]));
+    assert_eq!(stopped.sql("select count(*) from blob_retirements"), "0");
+    let run = stopped
+        .run(&[&COMMAND[..], &["--take-over-bucket"]].concat())
+        .await;
+    assert!(run.status.success(), "{}", run.log);
+    assert_eq!(stopped.sql("select blob_key from blob_retirements"), theirs);
+    let server = started(stopped).await;
+    assert!(
+        !server.log().contains("another database"),
         "{}",
         server.log()
     );
     let stopped = server.stop().await;
     assert_eq!(mark(&stopped).await, counted(&stopped));
-    started(stopped).await;
+}
+
+#[tokio::test]
+async fn a_running_server_does_not_undo_a_take_over_of_its_bucket() {
+    let (server, desk) = alone().await;
+    let (taker, _) = alone().await;
+    let taker = taker.stop().await;
+    let bucket = server.bucket();
+    let arguments = [&COMMAND[..], &["--take-over-bucket"]].concat();
+    let run = on_bucket(&taker, bucket.name(), &arguments).await;
+    assert!(run.status.success(), "{}", run.log);
+    let taken = bucket.get(MARK).await;
+    change(&desk).await;
+
+    let theirs = taker.sql("select id from instance");
+    logged(&server, &theirs).await;
+    warned_of(
+        &server.log(),
+        &server.sql("select id from instance"),
+        Some(&theirs),
+    );
+    assert_eq!(bucket.get(MARK).await, taken);
+    let live = server.api().get("/health/live").send().await;
+    assert_eq!(live.status, StatusCode::NO_CONTENT, "{live:?}");
+
+    bucket.delete(MARK).await;
+    let stopped = server.stop().await;
+    assert_eq!(mark(&stopped).await, counted(&stopped));
+}
+
+#[tokio::test]
+async fn a_server_behind_its_bucket_ends_once_the_foreign_mark_is_gone() {
+    let (server, desk) = alone().await;
+    let dump = server.backup();
+    change(&desk).await;
+    let stopped = server.stop().await;
+    let bucket = stopped.bucket();
+    let own = bucket.get(MARK).await.expect("a mark");
+    stopped.restore(&dump);
+    bucket.put(MARK, b"not a mark").await;
+    let server = started(stopped).await;
+    bucket.put(MARK, &own).await;
+    logged(&server, BEHIND).await;
+    let (status, log, _) = server.exit().await;
+    assert_eq!(status.and_then(|status| status.code()), Some(78), "{log}");
+    assert_eq!(bucket.get(MARK).await, Some(own));
 }
 
 #[tokio::test]

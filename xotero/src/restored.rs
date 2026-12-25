@@ -8,7 +8,7 @@ use crate::s3::{
     BucketMark, LeftMark, S3Error, Storage, UPLOAD_BODY_SECONDS, UPLOAD_POLICY_SECONDS,
     UPLOAD_SETTLE_MARGIN_SECONDS,
 };
-use crate::store;
+use crate::store::{self, Whose};
 
 pub const MARK_EVERY_SECONDS: u32 = 60;
 const LATE_MS: i64 = (UPLOAD_POLICY_SECONDS
@@ -164,24 +164,15 @@ pub async fn run(
 }
 
 fn own_bucket(answers: &Answers, left: &LeftMark, database: &str) -> Result<(), Stop> {
-    let found = match left {
-        LeftMark::Mark(mark) if mark.database != database => {
-            format!("names the database {:?}", mark.database)
+    match Whose::of(left, database) {
+        Whose::Own(_) => {}
+        Whose::Foreign(foreign) if answers.take_over_bucket => {
+            println!("{}", foreign.taken_over());
         }
-        LeftMark::Unreadable => "cannot be read, so it may be of another database".to_owned(),
-        LeftMark::Mark(_) | LeftMark::Nothing => return Ok(()),
-    };
-    println!("The mark in this bucket {found}. This database is {database:?}.");
-    if answers.take_over_bucket {
-        return Ok(());
+        Whose::Foreign(foreign) => return Err(Stop::Declined(foreign.stops_the_command())),
+        Whose::Nobody => println!("{}", store::unmarked_for_the_command()),
     }
-    Err(Stop::Declined(
-        "Stopped. Nothing was changed. If another installation uses this bucket, set the name of \
-         your own bucket and run this command again. If the bucket belongs to this database \
-         alone from now on, add --take-over-bucket. The collector then deletes every file in the \
-         bucket that this database does not name."
-            .to_owned(),
-    ))
+    Ok(())
 }
 
 fn late_uploads(answers: &Answers, served_ms: Option<i64>, now_ms: i64) -> Result<(), Stop> {

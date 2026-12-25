@@ -1369,9 +1369,21 @@ with subtest("an operator restores a backup by following the documentation"):
     answers += " --accept-missing-files"
     foreign = json.dumps({"database": "of another installation", "number": 1})
     machine.succeed(f"printf %s '{foreign}' | aws s3 cp - s3://xotero/xotero-mark")
+    names = 'It names "of another installation".'
+    cursor = journal_cursor()
+    machine.succeed("systemctl start xotero.service")
+    machine.wait_for_open_port(8189)
+    machine.succeed(f"systemctl start xotero-gc.service && {stop}")
+    machine.succeed("journalctl --sync")
+    for unit in ("xotero", "xotero-gc"):
+        journal = machine.succeed(
+            f"journalctl -u {unit}.service -o cat --after-cursor {shlex.quote(cursor)}"
+        )
+        assert names in journal and "--take-over-bucket" in journal, journal
     status, output = machine.execute(f"xotero-restored {answers} 2>&1 < /dev/null")
-    assert status == 1 and "of another installation" in output, (status, output)
+    assert status == 1 and names in output, (status, output)
     output = machine.succeed(f"xotero-restored {answers} --take-over-bucket 2>&1")
+    assert "--take-over-bucket replaces that mark" in output, output
     assert 'administrators: "alice"' in output, output
     machine.succeed("systemctl start xotero.service xotero-gc.timer")
     machine.wait_for_open_port(8189)

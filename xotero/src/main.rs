@@ -408,10 +408,11 @@ async fn collect_garbage() {
         Ok(store::Looked::Behind(behind)) => {
             tracing::warn!(%behind, "did not look for late uploads");
         }
+        Ok(store::Looked::Foreign(foreign)) => {
+            tracing::warn!("{}", foreign.at_the_collector());
+        }
         Ok(store::Looked::Unmarked) => {
-            tracing::warn!(
-                "did not look for late uploads, because the bucket has no mark of this database"
-            );
+            tracing::warn!("{}", store::UNMARKED_FOR_THE_COLLECTOR);
         }
         Err(store::Fault::Database(error)) => {
             tracing::error!(%error, "look for late uploads in the database");

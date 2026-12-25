@@ -1,4 +1,4 @@
-use super::bucket_mark::{position, Behind, Fault};
+use super::bucket_mark::{position, Behind, Fault, ForeignMark, Whose};
 use super::restored::queue_unnamed;
 use super::Db;
 use crate::domain::Digest;
@@ -7,14 +7,17 @@ use crate::s3::Storage;
 pub enum Looked {
     Queued(u64),
     Behind(Behind),
+    Foreign(ForeignMark),
     Unmarked,
 }
 
 pub async fn queue_late_objects(db: Db<'_>, storage: &Storage) -> Result<Looked, Fault> {
-    let mark = storage.read_mark().await?.readable();
+    let left = storage.read_mark().await?;
     let own = position(&mut *db.acquire().await?).await?;
-    let Some(mark) = mark.filter(|mark| mark.database == own.database) else {
-        return Ok(Looked::Unmarked);
+    let mark = match Whose::of(&left, &own.database) {
+        Whose::Own(mark) => mark,
+        Whose::Foreign(foreign) => return Ok(Looked::Foreign(foreign)),
+        Whose::Nobody => return Ok(Looked::Unmarked),
     };
     if mark.number > own.number {
         return Ok(Looked::Behind(Behind {

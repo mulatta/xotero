@@ -4,6 +4,7 @@ use std::time::Duration;
 use reqwest::StatusCode;
 use serde_json::json;
 
+use crate::bucket_mark::{warned_of, MARK};
 use crate::restored::COMMAND;
 use crate::support::files::{
     age, ask, attach, attachment, count, digest, due, finish, issue, queue, uploaded, Upload,
@@ -650,6 +651,7 @@ async fn the_objects_of_another_database_are_not_queued() {
     stage
         .server
         .sql("update instance set id = gen_random_uuid()");
+    stage.server.bucket().delete(MARK).await;
     let stage = stage.restarted().await;
     stage.collected(0).await;
     assert_eq!(stage.queue(), "");
@@ -657,22 +659,35 @@ async fn the_objects_of_another_database_are_not_queued() {
 }
 
 #[tokio::test]
-async fn a_bucket_without_the_mark_of_this_database_queues_nothing() {
-    let other = json!({"database": id(), "number": 1_000_000, "served_ms": 1}).to_string();
-    for mark in [None, Some(other)] {
+async fn a_bucket_without_the_mark_of_this_database_queues_nothing_and_says_why() {
+    let other = json!({"database": "another", "number": 1_000_000, "served_ms": 1}).to_string();
+    for (mark, whose) in [
+        (None, None),
+        (Some("not a mark"), Some(None)),
+        (Some(other.as_str()), Some(Some("another"))),
+    ] {
         let stage = Stage::new().await;
         let dump = stage.server.backup();
         stage.registered().await;
         let stopped = stage.server.stop().await;
         stopped.restore(&dump);
         let bucket = stopped.bucket();
-        match &mark {
-            None => bucket.delete(crate::bucket_mark::MARK).await,
-            Some(mark) => bucket.put(crate::bucket_mark::MARK, mark.as_bytes()).await,
+        match mark {
+            None => bucket.delete(MARK).await,
+            Some(mark) => bucket.put(MARK, mark.as_bytes()).await,
         }
-        let run = stopped.run(&["maintenance", "gc", "--once"]).await;
-        assert_eq!(run.status.code(), Some(0), "{}", run.log);
+        let ours = stopped.sql("select id from instance");
+        for _ in 0..2 {
+            let run = stopped.run(&["maintenance", "gc", "--once"]).await;
+            assert_eq!(run.status.code(), Some(0), "{}", run.log);
+            assert!(run.log.contains("did not look for late"), "{}", run.log);
+            match whose {
+                Some(theirs) => warned_of(&run.log, &ours, theirs),
+                None => assert!(run.log.contains("The bucket has no mark"), "{}", run.log),
+            }
+        }
         assert_eq!(stopped.sql("select count(*) from blob_retirements"), "0");
+        assert_eq!(bucket.get(MARK).await.as_deref(), mark.map(str::as_bytes));
     }
 }
 
