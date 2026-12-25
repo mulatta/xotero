@@ -94,7 +94,7 @@ const write = (note: RecordId, base: CommandId | null, text: string): Command =>
   base,
 });
 
-const move = (record: RecordId, parent: RecordId, base: CommandId): Command => ({
+const move = (record: RecordId, parent: RecordId | null, base: CommandId): Command => ({
   id: idAt(T),
   type: "record.move",
   record,
@@ -102,11 +102,22 @@ const move = (record: RecordId, parent: RecordId, base: CommandId): Command => (
   base,
 });
 
+type Sight = Record<string, CommandId>;
+
 const purge = (
   record: RecordId,
-  seen: Record<string, CommandId>,
+  seen: Sight,
   id = idAt<CommandId>(T),
-): Command => ({ id, type: "record.purge", record, base: digestOf(Object.entries(seen)) });
+  below: readonly (readonly [RecordId, Sight])[] = [],
+): Command => ({
+  id,
+  type: "record.purge",
+  record,
+  base: digestOf(
+    Object.entries(seen),
+    below.map(([record, seen]) => [record, Object.entries(seen)]),
+  ),
+});
 
 const applied = (command: Command, number: number, version: CommandId) => ({
   id: command.id,
@@ -125,6 +136,37 @@ function born(kind: "item" | "note", values: { title?: string } = {}) {
   expect(stage.a.send(made)).toEqual([wrote(made, 1)]);
   const held = (cell: string, of = record) => stage.server.held(groupId, of, cell);
   return { ...stage, record, made: made.id, held };
+}
+
+function withNote() {
+  const stage = born("item");
+  const { a, record: item, made } = stage;
+  const note = idAt<RecordId>(T);
+  const child = create("note", note, item);
+  expect(a.send(child)).toEqual([wrote(child, 2)]);
+  const seen = { purged: child.id, parent: child.id };
+  const gone = purge(item, { purged: made }, idAt(T), [[note, seen]]);
+  return { ...stage, item, note, born: child.id, gone };
+}
+
+function withFamily() {
+  const stage = born("item", { title: "x" });
+  const { a, record: item, made } = stage;
+  const [note, paper, mark] = [idAt<RecordId>(T), idAt<RecordId>(T), idAt<RecordId>(T)];
+  const births = [
+    create("note", note, item, { text: "t" }),
+    create("attachment", paper, item),
+    { id: idAt(T), type: "annotation.create", annotation: mark, parent: paper, values: {} },
+  ] as Command[];
+  expect(a.send(...births)).toEqual(births.map((birth, n) => wrote(birth, n + 2)));
+  const [n, p, m] = births.map(({ id }) => id) as [CommandId, CommandId, CommandId];
+  const seen = {
+    item: { purged: made, title: made },
+    note: { purged: n, parent: n, text: n },
+    paper: { purged: p, parent: p },
+    mark: { purged: m, parent: m },
+  };
+  return { ...stage, item, note, paper, mark, seen };
 }
 
 describe("the traces that run on the real server", () => {
@@ -294,6 +336,56 @@ describe("the traces that run on the real server", () => {
       expect(b.send(enters)).toEqual([refused(enters, "gone")]);
       expect(held("parent", note)?.value).toBe(moved ? "null" : undefined);
     }
+  });
+
+  test("family_purge", () => {
+    const { a, b, item, note, gone, held } = withNote();
+    expect(a.send(gone)).toEqual([wrote(gone, 3)]);
+    for (const record of [item, note]) {
+      expect(held("purged", record)).toMatchObject({ value: "true", version: gone.id, number: 3 });
+    }
+    expect(held("parent", note)).toBeUndefined();
+    const tombstone = { number: 3, command: gone.id, cells: { purged: true } };
+    expect(b.page(2)).toMatchObject({ through: 3, head: 3 });
+    expect(b.page(2).changes.toSorted((x, y) => x.kind.localeCompare(y.kind))).toEqual([
+      { ...tombstone, record: item, kind: "item", account: alice, time: "2027-01-15T08:00:00Z" },
+      { ...tombstone, record: note, kind: "note", account: alice, time: "2027-01-15T08:00:00Z" },
+    ]);
+  });
+
+  test("change_then_family_purge", () => {
+    const { server, a, b, item, note, gone, held } = withNote();
+    const b1 = set(item, null, "b1");
+    expect(b.send(b1)).toEqual([wrote(b1, 3)]);
+    expect(a.send(gone)).toEqual([refused(gone, "conflict")]);
+    for (const record of [item, note]) {
+      expect(held("purged", record)?.value).toBe("false");
+    }
+    expect(held("parent", note)?.value).toBe(JSON.stringify(item));
+    expect(held("title")?.version).toBe(b1.id);
+    expect(server.library(groupId).head).toBe(3);
+  });
+
+  test("family_purge_then_change", () => {
+    const { a, b, item, note, gone, held } = withNote();
+    const b1 = set(item, null, "b1");
+    expect(a.send(gone)).toEqual([wrote(gone, 3)]);
+    expect(b.send(b1)).toEqual([refused(b1, "gone")]);
+    for (const record of [item, note]) {
+      expect(held("purged", record)).toMatchObject({ value: "true", version: gone.id });
+    }
+    expect(held("title")).toBeUndefined();
+  });
+
+  test("child_left_then_family_purge", () => {
+    const { a, b, item, note, born, gone, held } = withNote();
+    const b1 = move(note, null, born);
+    expect(b.send(b1)).toEqual([wrote(b1, 3)]);
+    expect(a.send(gone)).toEqual([refused(gone, "conflict")]);
+    for (const record of [item, note]) {
+      expect(held("purged", record)?.value).toBe("false");
+    }
+    expect(held("parent", note)).toMatchObject({ value: "null", version: b1.id });
   });
 
   test("last_day", () => {
@@ -521,6 +613,192 @@ describe("what API.md says beyond the traces", () => {
       ["purged", made],
     ]);
     expect(digest).toBe("54e51999ee2ed2e4b58e7e025595771f402bc166946d38b8e56df84521621457");
+  });
+
+  test("the digest of a family is the one of the document", () => {
+    const made = "01a28dbe-7901-7b6e-a3d2-4c8e1f5a9b70" as CommandId;
+    const [paper, note] = [
+      "01a28dbf-9c2d-7b15-a8f4-3e6d1c9b5a72" as RecordId,
+      "01a28dc0-1f4e-7c3a-9d52-6b8e0a7f4c19" as RecordId,
+    ];
+    const [filed, written] = [
+      "01a28dbf-9c2e-7d40-b7a5-4f8e2d0c6b93" as CommandId,
+      "01a28dc0-1f4f-7a81-8e63-2c9d5b7a1f04" as CommandId,
+    ];
+    const digest = digestOf(
+      [
+        ["type", made],
+        ["title", "01a28dbf-63a8-74d9-8f1b-7a2c9e4d6b35" as CommandId],
+        ["tag:to read", "01a28dbf-63a9-7e20-b46c-1d8f3a5c7e92" as CommandId],
+        ["purged", made],
+      ],
+      [
+        [note, ["purged", "parent", "text"].map((name) => [name, written] as const)],
+        [paper, ["parent", "purged"].map((name) => [name, filed] as const)],
+      ],
+    );
+    expect(digest).toBe("94db7f048a0c1524e2ade354ff1abc3deca554c9d2f84c379c35ebb3e2ae960a");
+  });
+
+  test("a purge takes the records below under one number, also those below them", () => {
+    const { a, b, item, note, paper, mark, seen, held } = withFamily();
+    const other = create("item", idAt<RecordId>(T));
+    a.send(other);
+    const below = [
+      [note, seen.note],
+      [paper, seen.paper],
+      [mark, seen.mark],
+    ] as const;
+    const gone = purge(item, seen.item, idAt(T), below);
+    expect(a.send(gone)).toEqual([wrote(gone, 6)]);
+    for (const record of [item, note, paper, mark]) {
+      expect(held("purged", record)).toMatchObject({ value: "true", version: gone.id, number: 6 });
+      expect(held("parent", record)).toBeUndefined();
+    }
+    expect(b.page(5).changes.map(({ record, cells }) => [record, cells])).toEqual(
+      [item, note, paper, mark].map((record) => [record, { purged: true }]),
+    );
+    const late = write(note, seen.note.text, "u");
+    const into = { ...create("note", idAt<RecordId>(T), item) };
+    expect(b.send(late, into)).toEqual([refused(late, "gone"), refused(into, "gone")]);
+    expect(held("purged", (other as { item: RecordId }).item)?.value).toBe("false");
+  });
+
+  test("a purge of a record below leaves the records above and beside it", () => {
+    const { a, item, note, paper, mark, seen, held } = withFamily();
+    const part = purge(paper, seen.paper, idAt(T), [[mark, seen.mark]]);
+    expect(a.send(part)).toEqual([wrote(part, 5)]);
+    expect([paper, mark].map((record) => held("purged", record)?.value)).toEqual(["true", "true"]);
+    expect([item, note].map((record) => held("purged", record)?.value)).toEqual(["false", "false"]);
+    const last = purge(item, seen.item, idAt(T), [[note, seen.note]]);
+    expect(a.send(last)).toEqual([wrote(last, 6)]);
+  });
+
+  test("the digest of a purge names the cells of the records below", () => {
+    const { a, b, item, note, paper, mark, seen, held } = withFamily();
+    const below = [
+      [note, seen.note],
+      [paper, seen.paper],
+      [mark, seen.mark],
+    ] as const;
+    const alone = purge(item, seen.item);
+    const b1 = write(note, seen.note.text, "u");
+    const stale = purge(item, seen.item, idAt(T), below);
+    expect(a.send(alone)).toEqual([refused(alone, "conflict")]);
+    expect(b.send(b1)).toEqual([wrote(b1, 5)]);
+    expect(a.send(stale)).toEqual([refused(stale, "conflict")]);
+    expect(held("text", note)?.version).toBe(b1.id);
+    const without = purge(item, seen.item, idAt(T), [
+      [paper, seen.paper],
+      [mark, seen.mark],
+    ]);
+    expect(a.send(without)).toEqual([refused(without, "conflict")]);
+    const whole = purge(item, seen.item, idAt(T), [
+      [note, { ...seen.note, text: b1.id }],
+      [paper, seen.paper],
+      [mark, seen.mark],
+    ]);
+    expect(a.send(whole)).toEqual([wrote(whole, 6)]);
+  });
+
+  test("a purge is early when an early command touches a record below", () => {
+    const { server, a, item, note, paper, mark, seen } = withFamily();
+    const soon = () => idAt<CommandId>(T + 2 * DAY);
+    const below = [
+      [note, seen.note],
+      [paper, seen.paper],
+      [mark, seen.mark],
+    ] as const;
+    const gone = purge(item, seen.item, idAt(T), below);
+    const stray = idAt<RecordId>(T);
+    const top = create("note", stray);
+    a.send(top);
+    const part = purge(paper, seen.paper, soon(), [[mark, seen.mark]]);
+    const early: Command[] = [
+      { ...write(note, seen.note.text, "u"), id: soon() },
+      create("note", idAt<RecordId>(T), item, {}, soon()),
+      { id: soon(), type: "annotation.create", annotation: idAt(T), parent: paper, values: {} },
+      { ...move(stray, item, top.id), id: soon() },
+      part,
+    ];
+    for (const first of early) {
+      expect(a.send(first, gone)).toEqual([refused(first, "early"), refused(gone, "early")]);
+    }
+    const leaf = purge(mark, seen.mark);
+    expect(a.send(part, leaf)).toEqual([refused(part, "early"), refused(leaf, "early")]);
+    const beside = { ...write(stray, null, "u"), id: soon() };
+    expect(server.library(groupId).head).toBe(5);
+    expect(a.send(beside, gone)).toEqual([refused(beside, "early"), wrote(gone, 6)]);
+  });
+
+  test("a family that enters a purged record in the same request goes with it", () => {
+    const { a, record: item, made, held } = born("item");
+    const [paper, mark] = [idAt<RecordId>(T), idAt<RecordId>(T)];
+    const filed = create("attachment", paper);
+    const marked: Command = {
+      id: idAt(T),
+      type: "annotation.create",
+      annotation: mark,
+      parent: paper,
+      values: {},
+    };
+    a.send(filed, marked);
+    const enters = move(paper, item, filed.id);
+    const gone = purge(item, { purged: made }, idAt(T), [
+      [paper, { purged: filed.id, parent: enters.id }],
+      [mark, { purged: marked.id, parent: marked.id }],
+    ]);
+    expect(a.send(enters, gone)).toEqual([wrote(enters, 4), wrote(gone, 5)]);
+    expect([item, paper, mark].map((record) => held("purged", record)?.value)).toEqual(
+      Array(3).fill("true"),
+    );
+  });
+
+  test("the purges of a request read 10,000 cells at most, the records below included", () => {
+    const { a, record: item, made, held } = born("item", { title: "x" });
+    const notes = Array.from({ length: 3_333 }, () => idAt<RecordId>(T));
+    const births = notes.map((note) => create("note", note, item, { text: "t" }));
+    for (let from = 0; from < births.length; from += limits.commands) {
+      a.send(...births.slice(from, from + limits.commands));
+    }
+    const sight = (birth: Command | undefined) => {
+      const id = (birth as Command).id;
+      return { purged: id, parent: id, text: id };
+    };
+    const top = { purged: made, title: made };
+    const below = notes.map((note, n) => [note, sight(births[n])] as const);
+    const whole = purge(item, top, idAt(T), below);
+    expect(() => a.send(whole)).toThrow(/413/);
+    expect(held("purged")?.value).toBe("false");
+    const first = purge(notes[0] as RecordId, sight(births[0]));
+    const rest = purge(item, top, idAt(T), below.slice(1));
+    expect(() => a.send(first, rest)).toThrow(/413/);
+    expect(a.send(first)).toMatchObject([{ result: "applied" }]);
+    const stray = idAt<RecordId>(T);
+    const alone = create("note", stray, null, { text: "t" });
+    a.send(alone);
+    const enters = { ...move(stray, item, alone.id), id: idAt<CommandId>(T + 2 * DAY) };
+    expect(() => a.send(enters, rest)).toThrow(/413/);
+    const beside = { ...enters, parent: idAt<RecordId>(T) };
+    expect(a.send(beside, rest)).toMatchObject([{ result: "early" }, { result: "applied" }]);
+  });
+
+  test("a page holds every entry of a number or none, and its first number can pass the limit", () => {
+    const { server, a, item, note, paper, mark, seen } = withFamily();
+    const gone = purge(item, seen.item, idAt(T), [
+      [note, seen.note],
+      [paper, seen.paper],
+      [mark, seen.mark],
+    ]);
+    const before = create("item", idAt<RecordId>(T));
+    const after = create("item", idAt<RecordId>(T));
+    a.send(before, gone, after);
+    server.pageEntries = 2;
+    expect(a.page(4)).toMatchObject({ through: 5, head: 7, changes: [{ number: 5 }] });
+    const whole = a.page(5);
+    expect(whole).toMatchObject({ through: 6, head: 7 });
+    expect(whole.changes.map(({ number }) => number)).toEqual([6, 6, 6, 6]);
+    expect(a.page(6)).toMatchObject({ through: 7, head: 7, changes: [{ number: 7 }] });
   });
 
   test("a page ends at a whole number, and an entry holds the cells that are left", () => {

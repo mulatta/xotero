@@ -20,6 +20,7 @@ import type { CommandId, LibraryId, RecordId } from "../api/generated.ts";
 import type { Base, Draft, Many } from "../core/command.ts";
 import type { Answer, Question } from "../core/read.ts";
 import { DAY } from "../core/time.ts";
+import { familyOf, inTrash, purge, trash } from "../library/edits.ts";
 import type { Message } from "./owner.ts";
 
 vi.mock("./disk.ts", async () => (await import("../../test/tabs.ts")).disk.module);
@@ -112,6 +113,71 @@ test("a text that the user dismisses is gone", async () => {
   await one.client.dismiss({ edits: kept()?.edits.map(({ id }) => id) ?? [], files: [] });
   await until(() => kept()?.edits.length === 0);
   expect(states()).toEqual(["applied", "dismissed"]);
+}, 60_000);
+
+test("the screens delete an item for good with what is below it, or leave all of it", async () => {
+  const one = await tab();
+  const { item } = await titled(one, "A paper");
+  const at = { client: one.client, library: groupId };
+  const note = one.client.newRecord(groupId);
+  const memo: Draft = { type: "note.create", note, parent: item, values: { text: "A memo" } };
+  await one.client.edit(groupId, [memo]);
+  expect(await trash(at, [item], true)).toEqual({ count: 1, why: null });
+  await until(() => states().every((state) => state === "applied"), 30_000);
+  const held = (record: RecordId, cell: string) => online.server.held(groupId, record, cell);
+  const text = () => held(note, "text")?.version ?? null;
+  const family = async () => familyOf(at, await inTrash(at, [item]));
+  const seenOf = async () => (await family()).find(({ record }) => record === note)?.seen;
+  await until(() => held(item, "trashed")?.value === "true", 30_000);
+  let shown = await seenOf();
+  await until(() => {
+    void seenOf().then((seen) => {
+      shown = seen;
+    });
+    return JSON.stringify(shown).includes(text() ?? "none");
+  }, 90_000);
+  const stale = await family();
+  expect(stale.map(({ record, above }) => [record, above])).toEqual([
+    [note, item],
+    [item, null],
+  ]);
+  online.server.answer(bob, "commands", {
+    params: { library: groupId },
+    body: {
+      epoch: online.server.epoch,
+      commands: [
+        {
+          id: idAt<CommandId>(Date.now()),
+          type: "note.set_text",
+          note,
+          text: "A memo of Bob",
+          base: text(),
+        },
+      ],
+    },
+  } as never);
+  const theirs = text();
+  const kept = watching(one, { ask: "kept" });
+  expect(await purge(at, [item], stale)).toEqual({ count: 1, why: null });
+  await until(() => kept()?.edits.length === 1, 90_000);
+  expect(kept()?.edits).toMatchObject([{ command: { type: "record.purge" }, why: "conflict" }]);
+  expect([item, note].map((record) => held(record, "purged")?.value)).toEqual(["false", "false"]);
+  await one.client.dismiss({ edits: kept()?.edits.map(({ id }) => id) ?? [], files: [] });
+  await until(() => {
+    void seenOf().then((seen) => {
+      shown = seen;
+    });
+    return JSON.stringify(shown).includes(theirs ?? "none");
+  }, 90_000);
+  expect(await purge(at, [item], await family())).toEqual({ count: 1, why: null });
+  await until(() => held(item, "purged")?.value === "true", 90_000);
+  expect(held(note, "purged")).toMatchObject({
+    value: "true",
+    number: held(item, "purged")?.number,
+    version: held(item, "purged")?.version,
+  });
+  await until(() => states().at(-1) === "applied", 30_000);
+  expect(kept()?.edits).toEqual([]);
 }, 60_000);
 
 test("two accounts on one device", async () => {

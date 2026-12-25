@@ -134,12 +134,15 @@ and reloads, and compares the lists after each step with lists that it computes 
 nothing. It and `read.test.ts` read the query plans and fail on a scan that they do not expect.
 
 **Schedules against a model server.** `client/test/server.ts` is a small server in memory
-that decides commands as [API.md](API.md#how-a-command-is-decided) says, with one exception.
-It refuses the purge of a record that has a record below it, where the server takes the
-records below with it. Nothing in the client sends such a purge yet. `server.test.ts`
+that decides commands as [API.md](API.md#how-a-command-is-decided) says. A purge takes its
+record with every record below it or nothing, under one number, and a page has an entry for
+each of them. `server.test.ts`
 plays traces of `integration/tests/traces.rs` on it, so a difference between the two servers
-shows. It plays no trace of a purge with records below. `client/test/schedule.ts` runs two
-devices of two accounts against it, in a random order that a seed fixes. It loses, repeats and reorders messages, kills a device at any
+shows. Among them are `family_purge`, `change_then_family_purge`, `family_purge_then_change` and
+`child_left_then_family_purge`. `core/whole.test.ts` and `host/whole.test.ts` delete a family for
+good through the client against this server, with a change of another device before and after
+the deletion. `client/test/schedule.ts` purges single records only. It runs two
+devices of two accounts against the model server, in a random order that a seed fixes. It loses, repeats and reorders messages, kills a device at any
 statement, cuts pages short, moves the clocks and restores the server. It also brings a device
 to the schema of `next.ts`, with kills inside the migration. After each step it
 checks these points:
@@ -1169,7 +1172,14 @@ proxies, the login, and a program that writes through the API.
   the effect that they have one by one. The trash holds 5,001 notes, which is one too many for one
   permanent deletion.
 - **A late deletion.** One device deletes an item permanently without a connection, and the other
-  one restores it first. The item and the bytes of its file stay on both.
+  one restores it first. The item and the bytes of its file stay on both, and the first device asks
+  about one refused deletion. Then two items with a file each go in one deletion, in two orders. In
+  the first order the other device changes the title of one item and the title of the file of the
+  other item, without a connection, and the deletion reaches the server before these changes. That
+  device then asks about two changes of entries that are gone, and neither device has the items. In
+  the second order the two changes reach the server first. The device that deleted then asks about
+  two refused deletions, and both devices keep the two items in the trash with their files. The
+  trial reads the cells and the file rows of the server in both orders.
 - **Quick hands.** Two clicks at once on each button that removes something, and two types at once,
   leave no change to decide. The key Delete leaves an entry alone that the search has hidden.
 - **A file in the reader.** A click and a key open a PDF from the entry of its item, and a file of

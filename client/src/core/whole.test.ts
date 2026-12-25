@@ -436,6 +436,100 @@ describe("a link that was taken away", () => {
   });
 });
 
+describe("a permanent deletion of a record with records below it", () => {
+  const family = () => {
+    const { server, device } = world();
+    const [it, other] = [device(alice), device(bob)];
+    const [paper, memo, file] = [made(), made(), made()];
+    other.save([
+      item(paper, "A paper"),
+      { type: "note.create", note: memo, parent: paper, values: { text: "A memo" } },
+      { type: "attachment.create", attachment: file, parent: paper, values: { title: "A file" } },
+      { type: "record.trash", record: memo, trashed: true, base: none },
+      { type: "record.trash", record: paper, trashed: true, base: none },
+    ]);
+    other.sync();
+    it.sync();
+    const trash = (of = it) =>
+      of
+        .ask({
+          ask: "list",
+          library: groupId,
+          scope: "trash",
+          tags: [],
+          match: "",
+          sort: "title",
+          down: false,
+          from: 0,
+          to: 9,
+        })
+        .rows.map(({ title }) => title);
+    const rows = it.ask({ ask: "family", library: groupId, records: [paper] });
+    const top = known(rows.at(-1));
+    const below = rows.slice(0, -1).map(({ record, seen }) => [record, seen] as const);
+    const gone: Draft = { type: "record.purge", record: paper, seen: top.seen, below };
+    const lives = () => [paper, memo, file].map((record) => server.held(groupId, record, "purged"));
+    expect(trash()).toEqual(["A memo", "A paper"]);
+    return { server, it, other, paper, memo, file, trash, gone, lives };
+  };
+
+  test("hides all of them at once, and the server takes them under one number", () => {
+    const { it, other, memo, file, trash, gone, lives } = family();
+    it.one(gone);
+    expect(trash()).toEqual([]);
+    expect([memo, file].map((record) => it.record(record))).toEqual([null, null]);
+    it.sync();
+    it.sync();
+    const [first] = lives();
+    expect(lives()).toMatchObject(Array(3).fill({ value: "true", number: first?.number }));
+    expect([it.whys(), it.ask({ ask: "state" }).waiting]).toEqual([[], 0]);
+    other.sync();
+    expect([trash(), trash(other)]).toEqual([[], []]);
+  });
+
+  test("shows all of them again when another device changed one of them first", () => {
+    const { it, other, paper, memo, file, trash, gone, lives } = family();
+    const { base } = here(textOf(other.record(memo)));
+    other.one({ type: "note.set_text", note: memo, text: "A changed memo", base });
+    other.sync();
+    it.one(gone);
+    expect(trash()).toEqual([]);
+    it.sync();
+    it.sync();
+    expect(it.whys()).toEqual(["record.purge conflict"]);
+    expect(trash()).toEqual(["A changed memo", "A paper"]);
+    expect(lives()).toMatchObject(Array(3).fill({ value: "false" }));
+    const again = it.ask({ ask: "family", library: groupId, records: [paper] });
+    expect(again.map(({ record }) => record).toSorted()).toEqual([paper, memo, file].toSorted());
+  });
+
+  test("shows all of them again while it is put aside, and until the user gives it up", () => {
+    const { it, memo, file, trash, gone } = family();
+    const { id } = it.one(gone);
+    it.lose(refused(400));
+    it.lose(refused(400));
+    expect(it.whys()).toEqual(["record.purge 400"]);
+    expect(trash()).toEqual(["A memo", "A paper"]);
+    expect(it.record(file)?.record).toBe(file);
+    it.save([{ type: "record.trash", record: memo, trashed: false, base: none }], [id]);
+    expect(trash()).toEqual(["A paper"]);
+    expect(it.whys()).toEqual([]);
+  });
+
+  test("takes the answer to a change of a record below from the server, when it came later", () => {
+    const { it, other, memo, trash, gone, lives } = family();
+    const { base } = here(textOf(other.record(memo)));
+    it.one(gone);
+    other.one({ type: "note.set_text", note: memo, text: "A changed memo", base });
+    it.sync();
+    other.sync();
+    other.sync();
+    expect(other.whys()).toEqual(["note.set_text gone"]);
+    expect(lives()).toMatchObject(Array(3).fill({ value: "true" }));
+    expect([trash(), trash(other)]).toEqual([[], []]);
+  });
+});
+
 describe("a creation whose answer was lost", () => {
   test("is proved by a later edit of its record, also when it is too old to be decided", () => {
     const { server, device } = world();

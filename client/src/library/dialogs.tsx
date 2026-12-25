@@ -209,10 +209,7 @@ export function PurgeDialog({
       isReady={family !== null && family.length > 0}
       onConfirm={() => {
         close();
-        void onPurge(async () => {
-          const { count, why } = await purge(at, family ?? []);
-          return { count: Math.min(count, chosen.length), why };
-        });
+        void onPurge(() => purge(at, chosen, family ?? []));
         return null;
       }}
     >

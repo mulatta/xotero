@@ -108,6 +108,7 @@ export interface CellOfRecord {
 
 export interface FamilyRow {
   readonly record: RecordId;
+  readonly above: RecordId | null;
   readonly kind: Kind;
   readonly title: string;
   readonly seen: Seen;
@@ -515,8 +516,10 @@ function family(look: Look, at: ShownCopy, records: readonly RecordId[]): Family
     }
   };
   rows.forEach(visit);
-  return deepestFirst.map(({ uid, local, kind, title }) => ({
+  const ids = new Map(rows.map(({ local, uid }) => [local, uuid<RecordId>(uid)]));
+  return deepestFirst.map(({ uid, local, parent, kind, title }) => ({
     record: uuid(uid),
+    above: parent === null ? null : (ids.get(parent) ?? null),
     kind,
     title,
     seen: cellsOf(look, at, local).seen,

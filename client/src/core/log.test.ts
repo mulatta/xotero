@@ -395,6 +395,24 @@ describe("a conflict that the device knows", () => {
     expect(it.save(id(3), title("A", on(null), recordId(2)))).toEqual({ version: id(3) });
   });
 
+  test("is an edit of a record below a record whose purge waits", () => {
+    const it = device();
+    const note = recordId(2);
+    const below = [[note, versions(["purged", id(8)])]] as const;
+    it.save(id(1), {
+      type: "record.purge",
+      record: item,
+      seen: versions(["purged", id(9)]),
+      below,
+    });
+    refused(it, id(2), { type: "note.set_text", note, text: "t", base: on(null) });
+    refused(it, id(3), { type: "record.purge", record: note, seen: versions(["purged", id(8)]) });
+    it.sent();
+    it.hear([said(id(1), "conflict")]);
+    const text: Draft = { type: "note.set_text", note, text: "t", base: on(null) };
+    expect(it.save(id(4), text)).toEqual({ version: id(4) });
+  });
+
   test("is no edit of a record whose purge the server refused", () => {
     const it = device();
     it.save(id(1), purge(["purged", id(9)]));

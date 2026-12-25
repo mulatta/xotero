@@ -128,12 +128,21 @@ function epochAt(n: number): Epoch {
 
 const utf8 = (text: string) => new TextEncoder().encode(text);
 
-export function digestOf(cells: Iterable<readonly [name: string, version: CommandId]>) {
+type Sight = Iterable<readonly [name: string, version: CommandId]>;
+
+export function digestOf(cells: Sight, below: Iterable<readonly [RecordId, Sight]> = []) {
   const hash = sha256.create();
-  const sorted = Array.from(cells, ([name, version]) => ({ name: utf8(name), version }));
-  sorted.sort((a, b) => (hex(a.name) < hex(b.name) ? -1 : 1));
-  for (const { name, version } of sorted) {
-    hash.update(name).update(Uint8Array.of(0)).update(bytes(version));
+  const feed = (of: Sight) => {
+    const sorted = Array.from(of, ([name, version]) => ({ name: utf8(name), version }));
+    sorted.sort((a, b) => (hex(a.name) < hex(b.name) ? -1 : 1));
+    for (const { name, version } of sorted) {
+      hash.update(name).update(Uint8Array.of(0)).update(bytes(version));
+    }
+  };
+  feed(cells);
+  for (const [record, of] of [...below].sort(([a], [b]) => (a < b ? -1 : 1))) {
+    hash.update(Uint8Array.of(0)).update(bytes(record));
+    feed(of);
   }
   return hex(hash.digest()) as PurgeDigest;
 }
@@ -231,6 +240,17 @@ export function workOf(command: Command, library: LibraryId): Work {
   }
 }
 
+type Entering = readonly [record: RecordId, parent: RecordId];
+
+function enters(work: Work): Entering[] {
+  if (work.does === "create") {
+    return work.parent ? [[work.record, work.parent]] : [];
+  }
+  return work.does === "set" && work.needs?.as === "parent"
+    ? [[work.record as RecordId, work.needs.record]]
+    : [];
+}
+
 export function namesOf(work: Work): RecordId[] {
   switch (work.does) {
     case "create":
@@ -246,6 +266,7 @@ const invalid = (rule: Extract<Decided, { rule: unknown }>["rule"]): Decided => 
   result: "invalid",
   rule,
 });
+const CELLS_READ = 10_000;
 const BODY = 3_300_000;
 const FORM = 300_000;
 const WEEK = 7 * 86_400_000;
@@ -361,6 +382,25 @@ export function modelServer(clock: number): ModelServer {
     return life.value === "true" ? "purged" : life.kind;
   };
 
+  const parentOf = (held: ReadonlyMap<string, Held>): RecordId | null =>
+    JSON.parse(held.get("parent")?.value ?? "null");
+
+  const familyOf = (
+    library: Library,
+    heads: readonly RecordId[],
+    entering: readonly Entering[] = [],
+  ): Set<RecordId> => {
+    const stored = Array.from(library.cells, ([record, held]) => [record, parentOf(held)] as const);
+    const below = Map.groupBy([...stored, ...entering], ([, parent]) => parent);
+    const family = new Set(heads);
+    for (const record of family) {
+      for (const [child] of below.get(record) ?? []) {
+        family.add(child as RecordId);
+      }
+    }
+    return family;
+  };
+
   const inside = (library: Library, at: RecordId | null, record: Place): boolean =>
     at !== null &&
     (at === record ||
@@ -372,9 +412,9 @@ export function modelServer(clock: number): ModelServer {
     record: Place,
     kind: Held["kind"],
     values: Record<string, unknown>,
+    number = (library.head + 1) as ChangeNumber,
   ): Decided => {
-    library.head += 1;
-    const number = library.head as ChangeNumber;
+    library.head = number;
     const cells = library.cells.get(record) ?? new Map<string, Held>();
     library.cells.set(record, cells);
     for (const [cell, value] of Object.entries(values)) {
@@ -417,16 +457,25 @@ export function modelServer(clock: number): ModelServer {
       if (life === "absent" || life === "purged") {
         return { result: "gone" };
       }
-      const cells = known(library.cells.get(work.record));
-      const seen = Array.from(cells, ([name, { version }]) => [name, version] as const);
-      const inner = JSON.stringify(work.record);
-      const child = [...library.cells.values()].some((of) => of.get("parent")?.value === inner);
-      if (child || digestOf(seen) !== work.base) {
+      const cellsOf = (record: RecordId) => known(library.cells.get(record));
+      const seen = (record: RecordId) =>
+        Array.from(cellsOf(record), ([name, { version }]) => [name, version] as const);
+      const [, ...below] = familyOf(library, [work.record]);
+      const held = digestOf(
+        seen(work.record),
+        below.map((record) => [record, seen(record)]),
+      );
+      if (held !== work.base) {
         return { result: "conflict" };
       }
-      cells.clear();
-      texts.delete(work.record);
-      return put(library, by, work.record, life, { purged: true });
+      const number = (library.head + 1) as ChangeNumber;
+      for (const record of [work.record, ...below]) {
+        const kind = known(cellsOf(record).get("purged")).kind;
+        cellsOf(record).clear();
+        texts.delete(record);
+        put(library, by, record, kind, { purged: true }, number);
+      }
+      return { result: "applied", number, version: id };
     }
     const kind = work.record === library.id ? "library" : life;
     if (kind === "absent" || kind === "purged") {
@@ -488,9 +537,11 @@ export function modelServer(clock: number): ModelServer {
     const early = new Set<CommandId>();
     const unborn = new Set<Place>();
     const touched = new Set<Place>();
+    const entering: Entering[] = [];
     const leans = (work: Work) =>
       work.does === "purge"
-        ? touched.has(work.record)
+        ? touched.size > 0 &&
+          [...familyOf(library, [work.record], entering)].some((record) => touched.has(record))
         : namesOf(work).some((name) => unborn.has(name)) ||
           (work.does === "set" &&
             (unborn.has(work.record) || (work.base !== null && early.has(work.base))));
@@ -509,9 +560,13 @@ export function modelServer(clock: number): ModelServer {
       const work = workOf(command, library.id);
       if (time > now + limits.aheadMillis || leans(work)) {
         early.add(id);
-        touched.add(work.record);
+        entering.push(...enters(work));
         if (work.does === "create") {
           unborn.add(work.record);
+        }
+        const reached = work.does === "purge" ? familyOf(library, [work.record]) : [work.record];
+        for (const record of reached) {
+          touched.add(record);
         }
         return { id, result: "early" };
       }
@@ -537,48 +592,51 @@ export function modelServer(clock: number): ModelServer {
     const cells = [...library.cells]
       .flatMap(([record, held]) => Array.from(held, ([name, cell]) => ({ record, name, cell })))
       .filter(({ cell }) => cell.number > after);
-    const entries = Map.groupBy(cells, ({ cell }) => cell.number);
+    const numbers = Map.groupBy(cells, ({ cell }) => cell.number);
     const changes: Entry[] = [];
     let size = 0;
-    for (const number of [...entries.keys()].sort((a, b) => a - b)) {
-      const written = known(entries.get(number));
-      const { record, cell } = known(written[0]);
-      const large = written.filter(
-        ({ name, cell: { kind, value } }) =>
-          kind === "note" &&
-          name === "text" &&
-          utf8(JSON.parse(value)).length > limits.largeTextBytes,
-      );
-      const small = written.filter((one) => !large.includes(one));
-      const entry = {
-        number,
-        command: cell.version,
-        record,
-        kind: cell.kind,
-        account: cell.account,
-        ...(written.some(({ name }) => name === "purged") && {
-          time: rfc3339(cell.time),
-        }),
-        cells: Object.fromEntries(
-          small.map(({ name, cell: { value } }) => [name, JSON.parse(value)]),
-        ),
-        ...(large.length > 0 && { large: large.map(({ name }) => name) }),
-      } as Entry;
-      size += utf8(JSON.stringify(entry)).length;
-      if (
-        changes.length === server.pageEntries ||
-        (changes.length > 0 && size > limits.pageBytes)
-      ) {
+    let through = library.head as ChangeNumber;
+    for (const number of [...numbers.keys()].sort((a, b) => a - b)) {
+      const records = Map.groupBy(known(numbers.get(number)), ({ record }) => record);
+      const entries = [...records.keys()].sort().map((record) => {
+        const written = known(records.get(record));
+        const { cell } = known(written[0]);
+        const large = written.filter(
+          ({ name, cell: { kind, value } }) =>
+            kind === "note" &&
+            name === "text" &&
+            utf8(JSON.parse(value)).length > limits.largeTextBytes,
+        );
+        const small = written.filter((one) => !large.includes(one));
+        return {
+          number,
+          command: cell.version,
+          record,
+          kind: cell.kind,
+          account: cell.account,
+          ...(written.some(({ name }) => name === "purged") && {
+            time: rfc3339(cell.time),
+          }),
+          cells: Object.fromEntries(
+            small.map(({ name, cell: { value } }) => [name, JSON.parse(value)]),
+          ),
+          ...(large.length > 0 && { large: large.map(({ name }) => name) }),
+        } as Entry;
+      });
+      size += entries.reduce((sum, entry) => sum + utf8(JSON.stringify(entry)).length, 0);
+      const isOver =
+        changes.length + entries.length > server.pageEntries || size > limits.pageBytes;
+      if (changes.length > 0 && isOver) {
+        through = known(changes.at(-1)).number;
         break;
       }
-      changes.push(entry);
+      changes.push(...entries);
     }
-    const head = library.head as ChangeNumber;
     return {
       epoch: server.epoch,
       after: after as ChangeNumber,
-      through: changes.length < entries.size ? known(changes.at(-1)).number : head,
-      head,
+      through,
+      head: library.head as ChangeNumber,
       changes,
     };
   };
@@ -631,6 +689,13 @@ export function modelServer(clock: number): ModelServer {
       }
       if (body.epoch !== server.epoch) {
         return changed;
+      }
+      const works = body.commands.map((command) => workOf(command, library.id));
+      const heads = works.flatMap((work) => (work.does === "purge" ? [work.record] : []));
+      const read = heads.length === 0 ? [] : [...familyOf(library, heads, works.flatMap(enters))];
+      const cells = read.reduce((sum, record) => sum + (library.cells.get(record)?.size ?? 0), 0);
+      if (Math.max(read.length, cells) > CELLS_READ) {
+        return refused(413);
       }
       const outcomes = decideAll(library, account, body.commands);
       return answered({ epoch: server.epoch, outcomes }, library.time);

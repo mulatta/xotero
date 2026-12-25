@@ -15,6 +15,8 @@ import { addressOf } from "./plain.ts";
 import type { Stored } from "./typing.ts";
 
 const SLICE = 200;
+// The server reads at most this many cells for the purges of one request.
+const PURGED_CELLS = 10_000;
 
 export interface At {
   readonly client: Client;
@@ -63,23 +65,38 @@ export const whyOf = (stored: Stored): string | null => ("why" in stored ? store
 
 const lastOf = new WeakMap<Client, Promise<unknown>>();
 
-function inSlices<T>(
+function slicesOf<T>(all: readonly T[], weigh: (one: T) => number): T[][] {
+  const slices: T[][] = [];
+  let room = 0;
+  for (const one of all) {
+    if (weigh(one) > room) {
+      slices.push([]);
+      room = SLICE;
+    }
+    slices.at(-1)?.push(one);
+    room -= weigh(one);
+  }
+  return slices;
+}
+
+function inSlices<T, D extends Draft = Draft>(
   at: At,
   all: readonly T[],
-  draftsOf: (slice: readonly T[]) => Promise<readonly Draft[]> | readonly Draft[],
-  isCounted: (draft: Draft) => boolean = () => true,
+  draftsOf: (slice: readonly T[]) => Promise<readonly D[]> | readonly D[],
+  counted: (draft: D) => number = () => 1,
+  weigh: (one: T) => number = () => 1,
 ): Promise<Changed> {
   const work = async () => {
     let count = 0;
-    for (let from = 0; from < all.length; from += SLICE) {
-      const drafts = await draftsOf(all.slice(from, from + SLICE));
+    for (const slice of slicesOf(all, weigh)) {
+      const drafts = await draftsOf(slice);
       const [first, ...rest] = drafts;
       if (first !== undefined) {
         const why = whyOf(await store(at, first, ...rest));
         if (why !== null) {
           return { count, why };
         }
-        count += drafts.filter(isCounted).length;
+        count += drafts.reduce((sum, draft) => sum + counted(draft), 0);
       }
     }
     return { count, why: null };
@@ -112,7 +129,7 @@ export function trash(at: At, records: readonly RecordId[], trashed: boolean): P
     at,
     records,
     (slice) => trashDrafts(at, slice, chosen, trashed),
-    (draft) => "record" in draft && chosen.has(draft.record),
+    (draft) => Number("record" in draft && chosen.has(draft.record)),
   );
 }
 
@@ -158,10 +175,48 @@ export async function inTrash(
 export const familyOf = ({ client, library }: At, records: readonly RecordId[]) =>
   ask(client, { ask: "family", library, records });
 
-export const purge = (at: At, family: readonly FamilyRow[]): Promise<Changed> =>
-  inSlices(at, family, (slice) =>
-    slice.map(({ record, seen }) => ({ type: "record.purge", record, seen })),
+type Purge = Extract<Draft, { type: "record.purge" }>;
+
+function purgesOf(chosen: ReadonlySet<RecordId>, family: readonly FamilyRow[]): Purge[] {
+  const below = Map.groupBy(family, ({ above }) => above);
+  const taken = new Set<RecordId>();
+  return family.toReversed().flatMap((top): Purge[] => {
+    if (!chosen.has(top.record) || taken.has(top.record)) {
+      return [];
+    }
+    const part = [top];
+    taken.add(top.record);
+    for (const row of part) {
+      for (const child of below.get(row.record) ?? []) {
+        if (!taken.has(child.record)) {
+          taken.add(child.record);
+          part.push(child);
+        }
+      }
+    }
+    const cells = part.reduce((sum, { seen }) => sum + seen.length, 0);
+    const alone = ({ record, seen }: FamilyRow): Purge => ({ type: "record.purge", record, seen });
+    const rest = part.slice(1).map(({ record, seen }) => [record, seen] as const);
+    return cells > PURGED_CELLS ? part.toReversed().map(alone) : [{ ...alone(top), below: rest }];
+  });
+}
+
+const takenBy = ({ record, below = [] }: Purge) => [record, ...below.map(([lower]) => lower)];
+
+export function purge(
+  at: At,
+  records: readonly RecordId[],
+  family: readonly FamilyRow[],
+): Promise<Changed> {
+  const chosen = new Set(records);
+  return inSlices(
+    at,
+    purgesOf(chosen, family),
+    (slice) => slice,
+    (draft) => takenBy(draft).filter((record) => chosen.has(record)).length,
+    (draft) => takenBy(draft).length,
   );
+}
 
 export async function createItem(
   at: At,
