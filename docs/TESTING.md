@@ -31,15 +31,19 @@ yanked version. `nix flake update advisory-db` moves the pin, and nothing in
 the repository runs it on a schedule. A license that only one crate needs is
 an exception for that crate in `deny.toml`.
 
-`checks.x86_64-linux.client` runs the type check, `biome lint`, the Vitest tests
-and the Vite build of `client/`, without network and without a browser. It
-depends on the package `xotero`, whose tests fail when
-`client/src/api/generated.ts` differs from
+`checks.x86_64-linux.client` runs the type check, `biome lint` and the Vitest tests
+of `client/`, without network and without a browser. The package `xotero-client`
+runs the type check of the program and the Vite build, and no test. The check
+depends on the package. `checks.x86_64-linux.client-trial` runs the type check, the lint
+and the Vitest tests of `client/trial`.
+
+The tests of the package `xotero` fail when `client/src/api/generated.ts` differs from
 [what the server generates](DESIGN.md#types-from-the-server). A change of a
 command, or of any other part that the file is generated from, therefore stops
-this check in one of two places:
+in one of two places:
 
-- The generated file is out of date, and the build of `xotero` fails.
+- The generated file is out of date, and the build of `xotero` fails. Each check that
+  runs the server fails with it, and so does `backend-only-closure`.
 - The file is new and the client does not follow it, and the type check fails. The
   tests hold one example of every command, result and error code, so a new one
   fails there before any other code uses it.
@@ -120,7 +124,7 @@ To change the schema after a release:
 4. Keep the stored databases of the earlier schemas. A device can still hold any of them.
 5. Write the new number into the tests that name it: `schema()` in `client/src/host/whole.test.ts`,
    `schema` in `client/trial/check.test.ts`, and `killAndOpen` in `client/trial/restore.ts`. In
-   `restore.ts`, `updated` also names the list of the steps.
+   `client/trial/update.ts`, `updated` also names the list of the steps.
 6. Run `npm test`. If `next.ts` no longer fits the tables, change it with them.
 
 No schema has been released. Until the alpha, change the first step in place and write `1.sql` again
@@ -248,6 +252,55 @@ notes](#notes-in-a-browser).
 Both kinds of check use real PostgreSQL and RustFS. Put a test in the sandbox
 when it needs only the `xotero` binary, PostgreSQL, and RustFS. Put it in a
 NixOS VM only when it needs something that a deployment provides.
+
+#### What a change runs
+
+Nix builds a check again only when a file that the check reads has changed. `formatting` reads every
+file. For the other checks:
+
+| A change of | Runs again |
+| --- | --- |
+| one trial, such as `client/trial/groups.ts` | its check in each browser and `client-trial` |
+| `client/trial/restore.ts` | the three checks `client-restore-*` and `client-trial` |
+| `client/trial/run.ts` | the checks `client-faults-*` and `client-restore-*`, and `client-trial` |
+| a file that trials share | the checks of the trials that import it, and `client-trial` |
+| a unit test of the client | `client` |
+| the source of the client | `client`, `client-trial`, every trial, `demo` and `nixos-client` |
+| `tickets.qnt`, `uploads.qnt` or `uploads_test.qnt` | [the check of the model](#upload-and-write-checks) and `integration` |
+| `sync.qnt` | the five checks `quint-sync-*` and `integration` |
+| `sync_test.qnt` | `quint-sync-tests` and `integration` |
+| `sync_variants.qnt` | `quint-sync-variants` |
+| one module of `sync_instances.qnt` | the check of its group |
+| the server | every check that runs the server, `clippy` and `rust-dependencies` |
+| a document | nothing, except that `integration` reads `API.md` and [ADR 1005](adr/1005-accounts-and-devices.md) |
+
+Before, a change of any file in `client/trial` ran all 20 trials, and a change of any unit test ran the
+trials and the demo. One check ran all the models.
+
+The waits of these checks were shortened. The times are in seconds, with the median and the range of
+three runs, before and after in turn, on a machine with 48 cores and a load between 7 and 94:
+
+| Trial of a restore | Before | After |
+| --- | --- | --- |
+| Chromium | 183 (154 to 486) | 157 (146 to 185) |
+| Firefox | 503 (233 to 505) | 203 (202 to 233) |
+| The variant that must fail | 702 (678 to 705) | 189 (175 to 193) |
+
+Each run before that lost the text of a file with the backup waited 300 seconds for it.
+
+One run of all the models took 2,685 seconds at a load between 10 and 112. No instance takes most of it. The longest
+one took 119 seconds. Now the checks of the models can run beside each other. Built one after the other
+at a load between 1 and 55, they took:
+
+| Check | Seconds |
+| --- | --- |
+| `quint-uploads` | 607 |
+| `quint-sync-restores` | 531 |
+| `quint-sync-families` | 460 |
+| `quint-sync-edits` | 435 |
+| `quint-sync-variants` | 245 |
+| `quint-sync-tests` | 75 |
+| `quint-tickets` | 44 |
 
 #### Sandbox integration tests
 
@@ -949,8 +1002,7 @@ The trials in a browser below start, sign in, wait and report with the same file
 
 A trial does not read once what may still come. It asks again until a limit. A limit belongs to a
 kind of thing: a page, a start, a sync or a file. Each one is long enough for a machine with a
-load of 100. Only a trial that fails waits that long, except [after a
-restore](#the-client-across-a-restore-and-an-update). The `bounds` in the same file are
+load of 100. Only a trial that fails waits that long. The `bounds` in the same file are
 something else. They say how long a user may have to wait, so a trial fails when the client takes
 longer.
 
@@ -958,6 +1010,12 @@ A lost click is a fault of its scenario. The page moved a control between the pr
 of the mouse at one place, so the control got no click. Playwright reports nothing then. The runner
 listens in each tab, and the report names the control. The runner does not click again, because a
 user would have to. The client [holds the page still](DESIGN.md#the-page) while the mouse is down.
+
+The check of a trial gets the packaged client, the sources of the client without its tests, the file of
+the trial, and the files of `client/trial` and `client/test` that this file imports.
+[`imports.nix`](../nix/checks/imports.nix) finds them in the text of the files. It takes each name of a
+`.ts` or `.tsx` file in quotes and skips `import type`, because Node does the same. A trial that builds a
+path to such a file in another way fails when it starts, because the file is not there.
 
 `--only` takes a part of the name of a scenario and can be given several times. A part that no
 name has makes the trial fail. `--out` names a folder for the logs of the servers, the requests of each
@@ -1144,11 +1202,16 @@ attachment, and the device that chose the file has its edit as `applied` in the 
 log also has a row for each text of a file that the server stored. The search may miss the word
 of an attached file only if the text is in the lost part of the log and not in the kept part,
 the edit of the file is `applied` in the old epoch, and no device still has the text to send. The
-trial cannot see from outside whether such a text is lost or late, so a run that is right may wait the
-whole limit of a sync here. The program prints both numbers. RustFS keeps its objects during the restore, and its proxy makes no faults.
+trial waits for a missing word only while a device has a text to send. It asks the page of each device
+for the files that the device still keeps for the server. The program prints both numbers. RustFS keeps
+its objects during the restore, and its proxy makes no faults.
 
 `client-restore-variants` proves that the trial can fail. It puts the old epoch back after
-`xotero restored`, and the trial has to find copies that differ from the server.
+`xotero restored`, and the trial has to find copies that differ from the server. The devices then wait
+for changes whose numbers the server lost, so their files never arrive. The trial stops this wait when
+two things hold. The head of the library is below a number that the server gave out in the present
+epoch. For 90 seconds no device has sent anything except its regular questions for the libraries and
+the groups.
 
 These cases are not covered:
 
@@ -1806,6 +1869,21 @@ only a failing exit status. The [upload model](../spec/uploads.qnt) keeps
 19 such faulty variants, one for each rule of the design, and the check
 requires the named violation from each.
 
+[`quint.nix`](../nix/checks/quint.nix) has one check for the upload model, one for the ticket model, and five for the sync model:
+
+| Check | Reads | Does |
+| --- | --- | --- |
+| `quint-uploads` | `uploads.qnt`, `uploads_test.qnt` | the traces, the instances and the variants of the upload model |
+| `quint-tickets` | `tickets.qnt` | the instances and the variants of the ticket model |
+| `quint-sync-tests` | `sync.qnt`, `sync_test.qnt` | the traces of the sync model |
+| `quint-sync-edits` | `sync.qnt`, its modules of `sync_instances.qnt` | the instances with edits alone |
+| `quint-sync-restores` | the same | the instances with a restore or a ticket, and the one with every use |
+| `quint-sync-families` | the same | the instances with children and with the text of notes |
+| `quint-sync-variants` | `sync.qnt`, `sync_variants.qnt` | the variants of the sync model |
+
+A new module of `sync_instances.qnt` needs a line in the group of `quint.nix` that it belongs to. The
+evaluation of the checks fails for a module that no group names.
+
 ### Release verification
 
 Use the Tier 1 sandbox tests for backend and wire behavior and the Tier 1 VMs
@@ -1866,6 +1944,7 @@ The flake registers these checks on x86_64-linux:
 - `checks.x86_64-linux.client-restore-chromium`
 - `checks.x86_64-linux.client-restore-firefox`
 - `checks.x86_64-linux.client-restore-variants`
+- `checks.x86_64-linux.client-trial`
 - `checks.x86_64-linux.clippy`
 - `checks.x86_64-linux.demo`
 - `checks.x86_64-linux.formatting`
@@ -1876,7 +1955,13 @@ The flake registers these checks on x86_64-linux:
 - `checks.x86_64-linux.nixos-install-config`
 - `checks.x86_64-linux.nixos-operations`
 - `checks.x86_64-linux.nixos-translation`
-- `checks.x86_64-linux.quint`
+- `checks.x86_64-linux.quint-sync-edits`
+- `checks.x86_64-linux.quint-sync-families`
+- `checks.x86_64-linux.quint-sync-restores`
+- `checks.x86_64-linux.quint-sync-tests`
+- `checks.x86_64-linux.quint-sync-variants`
+- `checks.x86_64-linux.quint-tickets`
+- `checks.x86_64-linux.quint-uploads`
 - `checks.x86_64-linux.rust-dependencies`
 
 Structure status:
