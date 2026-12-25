@@ -206,6 +206,20 @@ Exit: each row of the alpha scope has a browser test in a personal and, where it
 applies, in a group library. What works offline is tested offline. What needs the server
 is tested to say so when offline.
 
+The phase ends with repairs that a review of the code and the tests asked for, in four stages:
+
+1. A failure that nobody sees. The client tries a failed install again, the log of the server
+   names the cause of a `500`, and no error of the client is dropped in silence.
+2. One job for each part. The largest file of the client is split, the worker for the text of a
+   PDF is taken apart from the reader, and the texts and questions go to their screens.
+3. Tests that cost less. The browser trials share one runner, and a change runs only the checks
+   that read it.
+4. One of each. One class saves what a user types, and a test compares the model server of the
+   client with the real one.
+
+Tasks 1311 to 1321 in [TASK.md](TASK.md#repairs-before-the-candidate) have the order. They come
+before the candidate, because its evidence has to hold for the code that is released.
+
 ### Phase 4: alpha candidate
 
 - README, DESIGN.md, API.md, TESTING.md and UPSTREAM.md describe the new generation only. The
@@ -422,6 +436,15 @@ Decided on 2026-12-24:
   [ADR 1002](adr/1002-commands-and-change-feed.md#verification) and
   [ADR 1004](adr/1004-files-in-the-bucket.md#consequences) list. Tasks 1113, 1114 and 1117
   test the rest.
+- P1. A failure that nobody sees: a first install of the service worker that is not tried again
+  for an hour, and a `500` of a management route without its cause in the log. Tasks 1311 to
+  1313.
+- P2. `client/src/host/owner.ts` holds seven jobs in one function of about 960 lines. Task 1314.
+- P2. The worker of the reader carries the byte count of the text of a PDF. Task 1315.
+- P2. Each browser trial has its own runner, and a comment in one of them runs all browser
+  checks. Tasks 1317 and 1318.
+- P2. The rules of the real server are copied by hand into the model server of the client tests,
+  and nothing says which copy is missing. Task 1320.
 - P2. The Quint check took 24 minutes in one run on a busy machine, after the model of
   versions went with the old API in task 1110.
 

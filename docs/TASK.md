@@ -99,6 +99,30 @@ only.
 annotation. A [trial](TESTING.md#the-pdf-reader-in-a-browser) plays each sentence of the row in Chromium and
 Firefox.
 
+### Repairs before the candidate
+
+A review of the code and the tests after 1305 found no fault in the structure of the server and
+three weak places in the client, and most of the debt in the tests. The tasks below repair them in
+four stages. They come before 1401, because the evidence for the candidate has to hold for the code
+that is released. No task here changes what the server answers.
+
+| Task | Stage | Work | Needs | Done when |
+| --- | --- | --- | --- | --- |
+| 1311 | 1, silent failures | A first install of the service worker that failed is tried again soon | 1301 | A device whose first install failed once starts offline without a reload, in Chromium and Firefox. The reason for the failures of the VM check is written down |
+| 1312 | 1 | The log names the cause of each `500` | 1117 | For each kind of management route a test breaks the database under a request and finds the SQLSTATE in the log. The answer stays as [API.md](API.md) has it |
+| 1313 | 1 | The places where the client drops an error | 1306, 1307, 1311 | Each one tells the user, tries again, or has a test that shows why nobody has to know |
+| 1314 | 2, one job for each part | Split `client/src/host/owner.ts` | 1306, 1307, 1313 | The session, the sync, the files, the room on the disk and the sign-out each hold their own state, and no test of today changed except for its imports |
+| 1315 | 2 | The worker that reads the text of a PDF apart from the worker of the reader | 1305 | The count of bytes and the replaced globals are not in the worker of the reader, and the tests of a hostile PDF hold |
+| 1316 | 2 | Questions, texts and words by screen | 1306, 1307 | A new screen adds files and does not edit those of another one. One thing has one name on every screen |
+| 1317 | 3, tests and CI | One runner for the browser trials | 1306, 1307 | Every trial uses it, the limits of time are in one place, and no trial reads once what it has to wait for |
+| 1318 | 3 | A change runs the checks that read it | 1317 | A comment in one trial rebuilds the checks of that trial alone, the client is built once, a change of one model checks that model alone, and a wait ends when its result is certain. The times before and after are in [TESTING.md](TESTING.md) |
+| 1319 | 4, one of each | One class saves what a user types | 1314, 1316 | Fields and notes use it, and the kill and refusal cases of both pass |
+| 1320 | 4 | The model server of the client tests against the real server | 1306 | A trace of `integration/tests/traces.rs` without its twin for the model server fails a test |
+| 1321 | 4 | The reader and the editor load when they are first opened | 1316 | The script before the sign-in holds neither, its size is in [GATE.md](GATE.md), and both open without a connection on a device that never opened them |
+
+Tasks of one stage that need nothing from each other run at the same time. 1311,
+1312 and 1315 do not wait for 1306 and 1307. The others change files that those two change.
+
 ## Phase 4: alpha candidate
 
 | Task | Work | Needs | Done when |
@@ -106,7 +130,7 @@ Firefox.
 | 1401 | Documentation, and the tests of the [security work](ROADMAP.md#security-work) on the candidate | All of phases 1 to 3 | A person installs and restores with the documentation alone, and every security row that is due before alpha has its test. The browser rows of the gate are run again on a laptop with the candidate |
 | 1402 | Alpha review | 1401 | Every alpha criterion has evidence on the candidate, and every [condition of the acceptance](ROADMAP.md#conditions-of-the-acceptance) that is due before alpha is closed |
 | 1403 | Compare S3 clients, SQLx 0.9 | 1110 | Decided from measurements |
-| 1404 | Demo of server and client on one machine | All of phase 3 | One command starts everything with made-up data, a person signs in with the account that it prints, and a check runs the same command |
+| 1404 | Demo of server and client on one machine | 1301 to 1307 | One command starts everything with made-up data, a person signs in with the account that it prints, and a check runs the same command |
 | 1405 | Replay sampled traces of the ticket model against the server | All of phase 1 | The integration check plays traces that another derivation sampled from `spec/tickets.qnt` with the limits of the server, compares the answers and the stored outcomes after each step, and fails for each fault in a list of planted ones |
 
 1403 is done. [GATE.md](GATE.md#1403-the-s3-client-and-sqlx-09) has the measurements and both decisions.
