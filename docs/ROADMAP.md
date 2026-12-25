@@ -195,8 +195,7 @@ the gate, with a test page as its only screen.
 
 ### Phase 3: client screens
 
-Done in tasks 1301 to 1307, 1311 to 1320 and 1322 to 1327. Task 1321, the last of the
-repairs, is open.
+Done in tasks 1301 to 1307 and 1311 to 1327.
 
 - The library, the item pane, notes, the trash, groups and conflicts.
 - The PDF reader with annotations.

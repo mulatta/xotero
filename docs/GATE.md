@@ -1441,8 +1441,8 @@ The editor makes the script of the first screen larger, and all stored files gro
 | The style sheet | 16,739 | 21,797 | 3,901 | 4,903 |
 
 The editor is part of the script of the page, so the sign-in loads it too. The trial of the page
-counted 196,178 bytes with gzip up to the sign-in, and 107,696 before. A part that loads with the
-first note would take this back. It is not built.
+counted 196,178 bytes with gzip up to the sign-in, and 107,696 before. Since then the editor
+[loads with the first note](#1321-the-reader-and-the-editor-load-when-they-are-opened).
 
 Not measured: the laptop, a person who types, an input method, a note with many images and the
 memory of the tab.
@@ -1502,3 +1502,78 @@ load in Firefox. The memory is read once a second, so a shorter peak does not sh
 The laptop is open. [TESTING.md](TESTING.md#the-browser-rows-on-a-laptop) has the steps, with
 the two rows that need a person: a full disk with a refused persistent storage, and the
 annotations.
+
+
+## 1321: the reader and the editor load when they are opened
+
+The reader and the editor of notes have [scripts of their own](DESIGN.md#parts-that-load-later). The
+script of the page has these sizes. The last column is what nginx sends with the settings of the
+NixOS module, which leave gzip at level 1.
+
+| Bytes | As built | With `gzip -9` | From nginx |
+| --- | --- | --- | --- |
+| The script of the page before | 709,577 | 232,190 | 331,244 |
+| The script of the page after | 417,789 | 136,983 | 193,696 |
+| The editor, with the first note | 237,059 | 75,022 | 109,992 |
+| The reader, with the first PDF | 60,759 | 23,021 | 31,498 |
+
+What was in the script before, in bytes as built: 222,715 of React, 217,887 of ProseMirror, 91,080
+of the library, 62,693 of the reader, 54,462 of the frame, 33,174 of the notes and 27,566 of the
+rest. The settings of a group with 8,989, the dialogs for new references with 6,866 and the changes
+to decide with 6,278 also serve one screen each. They stay, because the three together are 5% of the
+script that is left.
+
+The trial of the page counts all bytes up to the sign-in, with gzip at level 6: 144,961, and
+240,264 before. It fails above [160,000](TESTING.md#the-page-and-its-updates-in-a-browser).
+
+For the time, the old and the new build ran in turn against nginx, over a line of 1.6 Mbit a second
+with a round trip of 150 ms. All connections of the browser shared the line, in the order in which
+the bytes came. Each run had a new profile and no cache. The sign-in counts from the first request to
+its heading. The list counts from the return of the login page to the first row, in a library of 201
+entries, and loads the script of the page again. The times are medians and ranges.
+
+| | Chromium 156, before | after | Firefox 157, before | after |
+| --- | --- | --- | --- | --- |
+| Runs of each build | 25 | 25 | 7 | 7 |
+| The sign-in, seconds | 2.75, 2.72 to 2.89 | 2.06, 2.00 to 2.18 | 2.65, 2.58 to 2.68 | 1.93, 1.91 to 1.96 |
+| The list, seconds | 8.15, 8.06 to 8.47 | 7.42, 7.39 to 7.83 | 28.9, 28.8 to 29.2 | 28.3, 28.2 to 28.3 |
+| The first note opens, ms | 16, 10 to 42 | 41, 29 to 93 | 17, 11 to 26 | 60, 44 to 93 |
+| The second note opens, ms | 11, 6 to 47 | 11, 6 to 25 | 17, 8 to 24 | 20, 15 to 29 |
+| The first PDF opens, ms | 216, 182 to 360 | 236, 189 to 422 | 359, 232 to 495 | 319, 288 to 467 |
+| The second PDF opens, ms | 204, 163 to 343 | 208, 166 to 389 | 338, 247 to 557 | 337, 277 to 431 |
+
+The line decides the first two rows. The page needs 137,840 bytes less, which take 0.69 seconds on it.
+The openings were measured without the slow line, after a second start from the service worker. The
+script of the editor then comes from the disk and runs for the first time.
+
+In Firefox the list waits for the service worker. It asks for all 202 files before the page has the
+list, and about 5 MB pass the line first. A line that is shared more evenly shows the list sooner. In
+Chromium 0.8 MB pass before the list, most of them SQLite.
+
+In an earlier series one start of the new build in Chromium did not show its list within 120
+seconds. The series ended there, and nothing recorded why. 36 more starts of each build in
+Chromium showed the list. A later search made 692 starts of each build over the same line, with a
+record of each request. None lacked its list after the sign-in, and the slowest list took 11.4
+seconds. If one start in 37 failed, 692 starts would miss it with a chance of 6 in a billion. The
+cause of that one start is not known.
+
+The search found a fault in the line of the measurement and none in the client. The line delays
+each part of a connection with a timer of its own. Node ran the later of two timers first in 87 of
+200 rounds when they were due 0.1 ms apart. In 22 of the 1,384 starts two parts of one connection
+changed places, each time in a handshake of TLS, 0.58 to 0.63 seconds after the connection opened.
+Chromium ended each of these connections with `ERR_SSL_PROTOCOL_ERROR`. Nine starts lost their
+first page that way, six of the new build and three of the old one. In the other thirteen it was
+the connection on which the service worker fetches its files, after the list. A line that keeps
+the order of each connection had no such start in 120. The times above are of runs that the
+fault did not end.
+
+On slower lines that keep the order, without the cache of the browser as in all these runs, the
+list of the new build came after 37 seconds at 400 kbit a second with a round trip of 0.6 seconds,
+after 78 seconds at 200 kbit and 1.5 seconds, and after 156 seconds at 100 kbit and 3 seconds. The
+build before took 43 and 90 seconds on the first two. On the third it needed 73 seconds to load
+its script again after the login page, and the code of a sign-in lives 60 seconds. All of its
+starts ended with "The sign-in did not work. Start it again." These are 10 starts for each line
+and build.
+
+Other work ran on the machine, with a load average between 18 and 69 on 48 cores. Not measured: a
+real slow connection, a phone and the laptop.

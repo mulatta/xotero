@@ -212,8 +212,11 @@ causes it, and renders the page to text. `place.test.ts` starts the page on devi
 account, one and two, after a login, and with an account that does not open. `entry.test.tsx`
 renders the screens before the libraries. `update.test.ts` plays the look for an update, by the
 hour too, and the tries after a first install that failed, against service workers made by hand.
+`late.test.ts` in `client/src/host` loads a part that does not come, from a server with the same build,
+with another one and without an answer.
 `sw.test.ts` in `client/src/sw` installs the worker with a cache and a server made by hand, also with
-a server that never answers. No test in Node has a document, so the focus, the dialogs and the real
+a server that never answers. It makes a worker active beside the files of older builds, and beside
+those of a build that is being installed. No test in Node has a document, so the focus, the dialogs and the real
 service worker are left to the [trial in a browser](#the-page-and-its-updates-in-a-browser).
 
 **The library.** The tests in `client/src/library` cover what needs no document: the text of a
@@ -1298,7 +1301,9 @@ scenario runs the package `xotero-client`. The others need edits at chosen momen
 builds in which [`test-screen.tsx`](../client/trial/test-screen.tsx) takes the place of the
 library.
 
-- **A start offline.** The browser gets `SIGKILL`, and both servers stop. The next start shows
+- **A start offline.** The sign-in may need at most 160,000 bytes with gzip. It needs about 145,000,
+  and the smaller of the [parts that load later](DESIGN.md#parts-that-load-later) has 23,000, so either
+  part breaks the bound when it comes back. Then the browser gets `SIGKILL`, and both servers stop. The next start shows
   the library and asks nobody. Then the address of the API changes without a new build, and
   answers for `/config.json` without a policy or without JSON change nothing.
 - **Scripts in a note.** Five notes hold an inline script, an event handler, a `javascript:`
@@ -1421,6 +1426,24 @@ writes through the API makes what a scenario starts with.
   device shows both marks. Its reader is open when the first device puts the file into the trash,
   and the focus then goes to the list. The first device deletes the item for good. Afterwards
   neither device has an entry in the library or in the trash, and none has a change to decide.
+- **Parts that were never opened.** A device that opened neither a note nor a PDF starts without a
+  connection and opens both. After an update it does the same with the files of the next build. The
+  user keeps the PDF offline first. The bytes of an upload stay on the device only
+  [while something needs them](DESIGN.md#files), so without that the PDF opened only as long as
+  its text had not reached the server.
+- **Keys while a part loads.** The static server holds the scripts of the editor and the reader back.
+  A new note has the focus and takes keys, and its text reaches the server although the user leaves it
+  before the editor comes. In a second note the user clicks and types, in Chromium also with an input
+  method. The editor then has the text at that place, with the focus, and nothing has moved. Three keys
+  that came before the reader change the zoom twice and choose a tool. The second opening of a note loads
+  nothing.
+- **A part that does not load.** The static server answers `404` for both scripts, and later not at
+  all. The page says which of the two it is and keeps the typed text. "Try again" opens the part.
+- **A part of an older build.** The device has no files yet, and the static server changes to the
+  next build. The page says that the server has a newer version, in the note and in the reader.
+  "Reload" gets it.
+- **Parts without the box.** A tab without a stored copy has both parts soon after its list. The user
+  writes a note while the static server is away.
 - **A press while the page changes.** The mouse is down on a button for 11 seconds. Meanwhile the item
   gets a file, and the notice about the copy on the device is due. The page shows neither before the
   click, the click counts, and the page shows both afterwards.
@@ -1512,6 +1535,11 @@ and opens the reader. [`papers.ts`](../client/trial/papers.ts) makes the files. 
   pixels at 50 percent.
 - **A finger, the keyboard.** A finger marks, draws, scrolls and selects a word. Keys do everything
   except a drawing.
+- **Keys before the pages and the rights.** The screen of the trial holds the file back, and then the
+  answer that says what the user may do. Two keys that enlarge and one that chooses a tool come before
+  the pages. "0" and the key of the text cursor come when the pages have the focus. Once the rights are
+  there, the zoom fits the width and the cursor is on. So each key was done once, and the late keys after
+  the early ones.
 - **The mouse.** It moves and widens an area, selects a word and a line, copies them, and follows a link
   inside the file, a small page and a row of the list. A highlight that is too long is refused.
 - **A comment.** A text that is too long stays in its field, and the reader asks before it closes. The

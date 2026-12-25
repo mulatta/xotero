@@ -1206,16 +1206,18 @@ these functions in a browser.
 | `host/book.ts`, `host/desk.ts`, `host/ranges.ts` | A PDF that is open: the tab that asks for pages, the worker that answers, and the reads by range |
 | `host/paper.ts`, `host/glyphs.ts`, `host/shipped.ts` | Each use of PDF.js by the reader, the place of each letter, and the fonts and maps of the client |
 | `host/builds.ts` | The order in which the device met the builds of the client |
+| `host/late.ts` | A [part of the client](#parts-that-load-later) that loads later, and why it did not come |
 | `host/trusted.ts` | The addresses from which a worker may start |
 | `frame/` | The page: where it is, its notices, its updates, the groups and the changes to decide |
 | `library/` | The screens of a library: its sidebar, its list, the entry beside the list, and the edits that they make |
 | `note/` | The text of a note: its parser, its editor, its images and the comparison of two texts |
 | `reader/` | The [PDF reader](#the-pdf-reader) and its annotations |
-| `ui/` | The button, the menu, the dialog and the notice, in the style of shadcn/ui. `ui/live.ts` has the hooks that read a value of the tab, and `ui/press.ts` knows when the mouse is down. `ui/typing.ts` holds [what a user types](#what-a-user-types) until the device has it. `ui/texts.ts` and `ui/format.ts` have the [words](#words) that several screens use, and `ui/unsaved.ts` says where the text of a save is now, or why it was not saved |
+| `ui/` | The button, the menu, the dialog and the notice, in the style of shadcn/ui. `ui/live.ts` has the hooks that read a value of the tab, and `ui/press.ts` knows when the mouse is down. `ui/typing.ts` holds [what a user types](#what-a-user-types) until the device has it. `ui/texts.ts` and `ui/format.ts` have the [words](#words) that several screens use, and `ui/unsaved.ts` says where the text of a save is now, or why it was not saved. `ui/late.tsx` shows that a part did not load |
 | `sw/` | The service worker |
 
 `client/src/imports.test.ts` holds the table of the imports that each module may have. It also
-fails when the imports of code form a cycle. An import of a type alone does not count.
+fails when the imports of code form a cycle, and when the first script holds the reader or the
+editor. An import of a type alone does not count.
 
 The folders of the screens have an order: `ui`, then `note` and `reader`, then `library`, then
 `frame`. A module imports from its own folder and from those before it, types included. `note` and
@@ -2141,7 +2143,8 @@ again, so the line for an ended session tells the user to copy the identifiers.
 
 ### The PDF reader
 
-`Reader` in `client/src/reader/reader.tsx` shows the PDF of one attachment over the whole window.
+`Reader` in `client/src/reader/dialog.tsx` shows the PDF of one attachment over the whole window.
+It is the dialog. What is in it [loads later](#parts-that-load-later), from `reader/reader.tsx`.
 The [library](#the-library) opens it from the entry of a file. It draws the pages in the window and
 one page on each side. It has zoom, rotation, page labels, the table of contents, small pages, a
 search and a list of the annotations. Everything except a drawing works with the keyboard. The text
@@ -2447,7 +2450,7 @@ device" it stores nothing.
 
 The worker answers for `/`, for `/config.json` and for the files under `/assets/`. It answers for no
 other address, so the browser sends the requests to the API and the bucket itself. The worker stores
-every file that `sw.js` names: 201 files, 6.3 MB together. Of these, PDF.js needs 1.2 MB of
+every file that `sw.js` names: 203 files, 6.3 MB together. Of these, PDF.js needs 1.2 MB of
 character maps, 0.8 MB of fonts and 0.3 MB of decoders for pictures. Without them some files would
 miss text or pictures offline.
 
@@ -2499,12 +2502,61 @@ itself, because it would lose its session. It shows the notice.
 
 The worker deletes the files of older builds first and then notes its build as the current one.
 A full disk refuses this note, and the update goes on without it. The update after that may then
-delete the files of the build before.
+delete the files of the build before. A worker that becomes active while the worker of a third
+build is being installed, or waits, deletes nothing. It cannot tell the files of that build from
+those of an older one. The third worker deletes the older ones when it becomes active.
 
 A build whose page does not start cannot ask the user. The next worker therefore asks the open
 pages whether one of them is there. If none answers for 10 seconds, it takes over and loads them
 again. A tab without a stored copy that hangs for so long, with no other tab open, loses its
 session this way.
+
+### Parts that load later
+
+The script of the page holds the sign-in, the list and the entry beside it. Two parts have a script
+of their own, which the page loads when the user first opens one:
+
+| Part | Its first module | What stays in the script of the page |
+| --- | --- | --- |
+| The reader | `reader/reader.tsx` | The dialog with its button to close, in `reader/dialog.tsx` |
+| The editor of notes | `library/note.tsx` | The parser and the view of a note, and `note/early.tsx`, which takes the keys until the editor is there |
+
+A note that the user may only read, and a note in a change to decide, need no editor and load none.
+The styles of both parts are in the style sheet of the page. Vite does not fetch a style sheet again
+that failed once, so a part with its own would come back without its form.
+
+The service worker stores the scripts of both parts with the build, so they open without a
+connection on a device that never opened them, also after an update. A tab without a stored copy
+has no service worker. It loads both parts once its list is there. Otherwise the user of such a tab
+could write no note while the connection is away, or after the server got another build.
+
+**While a part loads.**
+
+- The dialog of the reader says that the file opens, and "Close the file" has the focus. Keys
+  without Ctrl, Alt or Meta that name a tool or a zoom wait. The reader does them in their order once
+  it has the pages, their size on the screen and the rights of the user. It does all of them in one
+  turn, each on the result of the key before. A key that the user presses while others wait goes
+  behind them, also when the pages are there already. Keys that scroll do nothing before there are
+  pages.
+- A note shows its text and the bar of the editor, both at the place that they have in the editor. A
+  text field takes what the user types. The editor puts it where the user clicked, and takes the
+  focus over. It waits for the end of a composition of an input method. A note that is left before
+  the editor came gets the typed text as its last paragraphs. A text that cannot be stored, or
+  that belongs to a note that [loses something by an edit](#notes), waits in the tab, and the
+  browser warns before the tab closes.
+
+**When a part does not come,** the page asks the server for `/` and reads the name of the build
+in it:
+
+| The server | What the page says and offers |
+| --- | --- |
+| does not answer, or something else answers | The server did not answer. "Try again" |
+| has the build of the page | The part did not load. "Try again" |
+| has another build | The part of the old version is gone. "Reload" |
+
+The third case is a page that is older than the files of the server and of the device. The worker
+of PDF.js is a file of the build too, and the reader tells its absence from a broken PDF in the same
+way. "Try again" imports the script once more. Chromium and Firefox then ask for it again.
 
 ### What the client does not do yet
 
