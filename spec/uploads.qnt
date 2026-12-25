@@ -70,7 +70,7 @@
 // preconditions on the file version, MD5 collisions, the PDF delta path, and
 // time that passes between the commit of the mark and the send of the delete.
 //
-// Update this model, and run checks.<system>.quint, before changing how
+// Update this model, and run checks.<system>.quint-uploads, before changing how
 // xotero names, registers, cleans up or retires stored objects.
 module steps {
   // The next generation of the protocol, docs/adr/1004 and 1008. The first

@@ -4,7 +4,6 @@
   buildNpmPackage,
   importNpmLock,
   emptyFile,
-  biome,
 }:
 
 let
@@ -12,6 +11,18 @@ let
   inherit (stdenv.hostPlatform.node) platform arch;
   runsHere =
     module: lib.elem platform (module.os or [ platform ]) && lib.elem arch (module.cpu or [ arch ]);
+  files = lib.fileset.unions [
+    (root + "/.npmrc")
+    (root + "/headers.json")
+    (root + "/index.html")
+    (root + "/package.json")
+    (root + "/package-lock.json")
+    (root + "/tsconfig.json")
+    (root + "/vite.config.ts")
+    (lib.fileset.fileFilter (file: !(lib.hasInfix ".test." file.name || file.hasExt "grit")) (
+      root + "/src"
+    ))
+  ];
 in
 buildNpmPackage {
   pname = "xotero-client";
@@ -19,18 +30,7 @@ buildNpmPackage {
 
   src = lib.fileset.toSource {
     inherit root;
-    fileset = lib.fileset.unions [
-      (root + "/.npmrc")
-      (root + "/biome.json")
-      (root + "/headers.json")
-      (root + "/index.html")
-      (root + "/package.json")
-      (root + "/package-lock.json")
-      (root + "/src")
-      (root + "/test")
-      (root + "/tsconfig.json")
-      (root + "/vite.config.ts")
-    ];
+    fileset = files;
   };
 
   inherit (importNpmLock) npmConfigHook;
@@ -43,26 +43,16 @@ buildNpmPackage {
     );
   };
 
-  doCheck = true;
-  nativeCheckInputs = [ biome ];
-  checkPhase = ''
-    runHook preCheck
-    if [ "$(npm config get ignore-scripts)" != true ]; then
-      echo "client/.npmrc lets the scripts of packages run"
-      exit 1
-    fi
-    npm run lint
-    npm test
-    runHook postCheck
-  '';
-
   installPhase = ''
     runHook preInstall
     cp -r dist "$out"
     runHook postInstall
   '';
 
-  passthru.headers = lib.importJSON (root + "/headers.json");
+  passthru = {
+    inherit files;
+    headers = lib.importJSON (root + "/headers.json");
+  };
 
   meta = {
     description = "Client of the xotero reference manager";

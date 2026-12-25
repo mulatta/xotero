@@ -10,10 +10,10 @@ import { askPage, type Context, type Tab } from "./browser.ts";
 import { limits, until } from "./limits.ts";
 import { addressOf } from "./place.ts";
 import { closeServer, listen, originOf } from "./proxy.ts";
-import { update } from "./restore.ts";
 import { buildClient, Way } from "./site.ts";
 import { Device, options, report, Stage, say, synced, Trial } from "./stage.ts";
 import type { Screen } from "./test-screen.tsx";
+import { update } from "./update.ts";
 
 const { values: given } = parseArgs({
   options: {

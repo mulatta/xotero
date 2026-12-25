@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest";
+import { cpuMillis } from "../../test/cpu.ts";
 import { limits, type Sha256 } from "../api/generated.ts";
 import {
   boundsOn,
@@ -91,9 +92,8 @@ describe("a position", () => {
   test("with a million points is refused before it is read", () => {
     const paths = [Array.from({ length: 2_000_000 }, (_, at) => at % 600)];
     const text = JSON.stringify({ v: 1, file, page: 0, width: 2, paths });
-    const from = performance.now();
-    expect(positionOf("ink", text)).toBeNull();
-    expect(performance.now() - from).toBeLessThan(5);
+    const millis = cpuMillis(() => expect(positionOf("ink", text)).toBeNull());
+    expect(millis).toBeLessThan(5);
   });
 
   test("without the file it was made on is still a position", () => {

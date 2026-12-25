@@ -80,7 +80,6 @@ testPkgs.testers.runNixOSTest {
         substituteInPlace src/frame/texts.ts \
           --replace-fail "Sign in to xotero" "Sign in to XOTERO"
       '';
-      doCheck = false;
     };
 
     environment = {
