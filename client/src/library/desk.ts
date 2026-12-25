@@ -15,7 +15,7 @@ export interface Desk {
   say(text: string | null): void;
   show(record: RecordId): void;
   toList(): void;
-  decide(): void;
+  decide(file?: RecordId): void;
 }
 
 const Shared = createContext<Desk | null>(null);

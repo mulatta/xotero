@@ -135,6 +135,11 @@ export const texts = {
     gone: (what: string) =>
       `An annotation of this library was deleted for good before the server had your change of ${what}:`,
     unsaved: "The text is still in the field of this annotation.",
+    waiting: (n: number) =>
+      n === 1
+        ? "1 change waits for your decision."
+        : `${n.toLocaleString("en")} changes wait for your decision.`,
+    decide: "Decide these changes",
     empties: "empty",
     fields: {
       comment: "the comment",

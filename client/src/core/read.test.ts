@@ -815,7 +815,7 @@ describe("what is kept for the user", () => {
   test("has each edit that waits for a decision, beside the value of the server", () => {
     let title = "";
     write((tx) => {
-      const item = entry(tx, 1);
+      const item = entry(tx, 1, { title: "Theirs" });
       cells(tx, item, { purged: false, title: "Theirs" });
       const states = ["refused", "aside", "expired", "waiting", "applied"] as const;
       for (const state of states) {
@@ -842,6 +842,7 @@ describe("what is kept for the user", () => {
         from: "server",
         kept: [title],
       },
+      entry: { kind: "item", title: "Theirs", parent: null },
       made: today,
     });
     expect(found.map(({ why }) => why)).toEqual([
@@ -856,6 +857,18 @@ describe("what is kept for the user", () => {
       [recordId(2), null],
       [recordId(3), null],
       [homeId, expect.objectContaining({ value: null, base: { version: null } })],
+    ]);
+    expect(found.slice(3).map(({ entry: named }) => named)).toEqual([null, null, null]);
+  });
+
+  test("names the entry of an edit and the entry above it", () => {
+    write((tx) => {
+      entry(tx, 4, { kind: "attachment", title: "Rivers.pdf" });
+      const mark = entry(tx, 5, { kind: "annotation", parent: 4, title: "A quote" });
+      step(tx, own(tx, mark, "comment", "Mine").seq, "refused");
+    });
+    expect(kept().edits.map(({ entry: named }) => named)).toEqual([
+      { kind: "annotation", title: "A quote", parent: recordId(4) },
     ]);
   });
 
@@ -874,10 +887,12 @@ describe("what is kept for the user", () => {
       upload(tx, home, 2, "stopped");
     });
     const { edits: found, files } = kept();
-    expect(found.map(({ library: of, why, server }) => [of, why, server])).toEqual([
-      [groupId, "lost", null],
-      [groupId, "lost", null],
-      [groupId, "conflict", null],
+    expect(
+      found.map(({ library: of, why, server, entry: named }) => [of, why, server, named]),
+    ).toEqual([
+      [groupId, "lost", null, null],
+      [groupId, "lost", null, null],
+      [groupId, "conflict", null, null],
     ]);
     expect(files).toEqual([
       expect.objectContaining({ library: groupId, attachment: recordId(1), why: "lost" }),

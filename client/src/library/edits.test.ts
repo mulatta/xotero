@@ -8,6 +8,7 @@ import type { Attached, Client, Saved } from "../host/tab.ts";
 import {
   addFiles,
   belowOf,
+  belowRestored,
   cleanedCreators,
   collect,
   countOf,
@@ -104,6 +105,22 @@ describe("a change of many records", () => {
         { type: "record.trash", record: recordId(1), trashed: false, base },
       ],
     ]);
+  });
+
+  test("names the changes below a record that a decision restores, and not the record", async () => {
+    const base = { version: "x" } as unknown as Base;
+    const cells = [cell(true, base), cell(null), cell(true, base), cell(false)].map((cell, n) => ({
+      ...{ record: recordId(n + 1), kind: "item" as const },
+      cell,
+    }));
+    const below = { [recordId(1)]: [2, 3].map(recordId), [recordId(4)]: [] };
+    const { at, batches } = opened(cells, {}, below);
+    expect(await belowRestored(at, recordId(1))).toEqual([
+      { type: "record.trash", record: recordId(2), trashed: false, base: none },
+      { type: "record.trash", record: recordId(3), trashed: true, base },
+    ]);
+    expect(await belowRestored(at, recordId(4))).toEqual([]);
+    expect(batches).toEqual([]);
   });
 
   test("waits for the change before it, so that a second click changes nothing", async () => {

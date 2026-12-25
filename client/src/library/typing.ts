@@ -110,13 +110,17 @@ export class Typing<V> {
   }
 }
 
-export class Texts {
-  readonly #open = new Map<string, Typing<unknown>>();
+interface Open {
+  get(): { readonly isOpen: boolean; readonly value?: unknown };
+}
 
-  of<V>(key: string, make: () => Typing<V>): Typing<V> {
-    const known = this.#open.get(key) as Typing<V> | undefined;
+export class Texts {
+  readonly #open = new Map<string, Open>();
+
+  of<T extends Open>(key: string, make: () => T): T {
+    const known = this.#open.get(key) as T | undefined;
     const typing = known ?? make();
-    this.#open.set(key, typing as Typing<unknown>);
+    this.#open.set(key, typing);
     return typing;
   }
 

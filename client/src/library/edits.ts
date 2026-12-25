@@ -89,25 +89,37 @@ function inSlices<T>(
   return changing;
 }
 
+async function trashDrafts(
+  at: At,
+  slice: readonly RecordId[],
+  chosen: ReadonlySet<RecordId>,
+  trashed: boolean,
+) {
+  const all = trashed ? slice : await withBelow(at, await inTrash(at, slice));
+  const question = { ask: "cell", library: at.library, records: all, cell: "trashed" } as const;
+  return (await ask(at.client, question)).flatMap(({ record, cell }) => {
+    const isTrashed = cell.text === "here" && cell.value === true;
+    const next = chosen.has(record) ? trashed : isTrashed;
+    return cell.text === "here" && (next !== isTrashed || !chosen.has(record))
+      ? [{ type: "record.trash" as const, record, trashed: next, base: cell.base }]
+      : [];
+  });
+}
+
 export function trash(at: At, records: readonly RecordId[], trashed: boolean): Promise<Changed> {
   const chosen = new Set(records);
   return inSlices(
     at,
     records,
-    async (slice) => {
-      const all = trashed ? slice : await withBelow(at, await inTrash(at, slice));
-      const question = { ask: "cell", library: at.library, records: all, cell: "trashed" } as const;
-      return (await ask(at.client, question)).flatMap(({ record, cell }) => {
-        const isTrashed = cell.text === "here" && cell.value === true;
-        const next = chosen.has(record) ? trashed : isTrashed;
-        return cell.text === "here" && (next !== isTrashed || !chosen.has(record))
-          ? [{ type: "record.trash" as const, record, trashed: next, base: cell.base }]
-          : [];
-      });
-    },
+    (slice) => trashDrafts(at, slice, chosen, trashed),
     (draft) => "record" in draft && chosen.has(draft.record),
   );
 }
+
+export const belowRestored = async (at: At, record: RecordId) =>
+  (await trashDrafts(at, [record], new Set([record]), false)).filter(
+    (draft) => draft.record !== record,
+  );
 
 const withBelow = async (at: At, records: readonly RecordId[]) =>
   (await familyOf(at, records)).map(({ record }) => record);
@@ -173,6 +185,15 @@ export async function createLink(
   const values = { url, title: title || (addressOf(url)?.host ?? url) };
   const draft: Draft = { type: "attachment.create", attachment, parent, values };
   return { attachment, why: whyOf(await store(at, draft)) };
+}
+
+export async function createNote(
+  at: At,
+  parent: RecordId | null,
+): Promise<{ note: RecordId; why: string | null }> {
+  const note = at.client.newRecord(at.library);
+  const draft: Draft = { type: "note.create", note, parent, values: {} };
+  return { note, why: whyOf(await store(at, draft)) };
 }
 
 export async function createCollection(

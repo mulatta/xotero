@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import http from "node:http";
 import https from "node:https";
 import { extname, join } from "node:path";
+import { text } from "node:stream/consumers";
 import { gzipSync } from "node:zlib";
 import { build, type Plugin } from "vite";
 import headers from "../headers.json" with { type: "json" };
@@ -152,6 +153,8 @@ export class Way {
   #hold: Hold | null = null;
   cut: RegExp | null = null;
   lowest = 1;
+  refuses: { readonly what: RegExp; readonly status: number; readonly code?: string } | null = null;
+  edits: { readonly what: RegExp; readonly edit: (answer: string) => string } | null = null;
 
   constructor(address: string, upstream: string) {
     this.origin = `http://${address}`;
@@ -186,15 +189,34 @@ export class Way {
       response.end(JSON.stringify({ code: "client_too_old", lowest: this.lowest }));
       return;
     }
-    const passed = http.request(this.#upstream + url, { method, headers }, (answer) => {
-      response.writeHead(answer.statusCode ?? 502, answer.headers);
-      answer.pipe(response);
+    const { refuses } = this;
+    if (method !== "OPTIONS" && refuses?.what.test(url)) {
+      response.writeHead(refuses.status, {
+        "Access-Control-Allow-Origin": "*",
+        "Content-Type": "application/json",
+      });
+      response.end(refuses.code === undefined ? "" : JSON.stringify({ code: refuses.code }));
+      return;
+    }
+    const edits = method === "GET" && this.edits?.what.test(url) ? this.edits : null;
+    const sent = edits === null ? headers : { ...headers, "accept-encoding": "identity" };
+    const passed = http.request(this.#upstream + url, { method, headers: sent }, (answer) => {
+      const { "content-length": length, ...others } = answer.headers;
+      response.writeHead(answer.statusCode ?? 502, edits === null ? answer.headers : others);
+      if (edits === null) {
+        answer.pipe(response);
+      } else {
+        void text(answer).then((whole) => response.end(edits.edit(whole)));
+      }
     });
     passed.once("error", () => request.socket.destroy());
     request.pipe(passed);
   }
 
   async start(): Promise<void> {
+    if (this.#server !== null) {
+      return;
+    }
     const server = http.createServer((request, response) => {
       this.#pass(request, response).catch(() => request.socket.destroy());
     });

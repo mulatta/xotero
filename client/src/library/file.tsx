@@ -36,7 +36,7 @@ function whyClosed(opened: Opened): string | null {
 const PDF = "application/pdf";
 
 function Reading({ attachment, opener }: { attachment: RecordId; opener: HTMLElement }) {
-  const { client, row, close, toList } = useDesk();
+  const { client, row, close, toList, decide } = useDesk();
   useEffect(
     () => () => {
       if (opener.isConnected) {
@@ -47,7 +47,15 @@ function Reading({ attachment, opener }: { attachment: RecordId; opener: HTMLEle
     },
     [],
   );
-  return <Reader client={client} library={row.library} attachment={attachment} onClose={close} />;
+  return (
+    <Reader
+      client={client}
+      library={row.library}
+      attachment={attachment}
+      onClose={close}
+      onDecide={() => decide(attachment)}
+    />
+  );
 }
 
 function Bytes({ answer, title }: { answer: Attachment; title: string }) {

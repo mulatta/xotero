@@ -88,6 +88,13 @@ starts before 1109, except 1111, 1116 and 1120.
 [trial](TESTING.md#the-library-in-a-browser) does the work of the row with and without a
 connection in Chromium and Firefox.
 
+1304 is done. [DESIGN.md](DESIGN.md#notes) describes the notes and the place for the changes to
+decide, and [GATE.md](GATE.md#1304-notes) has their times. A
+[trial](TESTING.md#notes-in-a-browser) opens the hostile notes and looks for each saved text after
+kills and refusals in Chromium and Firefox. It also decides the refused changes of annotations
+that the [reader](DESIGN.md#the-annotations) lists. A lost library has its lines in a Node test
+only.
+
 1305 is done. [DESIGN.md](DESIGN.md#the-pdf-reader) describes the reader and the form of an
 annotation. A [trial](TESTING.md#the-pdf-reader-in-a-browser) plays each sentence of the row in Chromium and
 Firefox.

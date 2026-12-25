@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
-import type { LibraryId } from "../api/generated.ts";
+import type { LibraryId, RecordId } from "../api/generated.ts";
 import type { LibraryRow } from "../core/read.ts";
 import { Alert } from "../ui/alert.tsx";
 import { Button } from "../ui/button.tsx";
 import { useLive } from "../ui/live.ts";
 import { Content } from "./content.tsx";
+import { Decide } from "./decide.tsx";
 import { type Action, noticesOf, type Situation, summaryOf } from "./notices.ts";
 import type { Frame, Place } from "./place.ts";
 import { SignOut } from "./sign-out.tsx";
@@ -47,12 +48,18 @@ export function Library({
   updates: Updates;
 }) {
   const state = useLive(liveState);
-  const rows = (useLive(liveLibraries) ?? [])
+  const all = useLive(liveLibraries) ?? [];
+  const rows = all
     .filter(({ state }) => state === "open" || state === "halted")
     .sort((a, b) => Number(b.kind === "personal") - Number(a.kind === "personal"));
   const update = useLive(updates.stage) ?? "none";
   const hadTimeToPersist = useTime(TIME_TO_PERSIST);
   const [picked, setPicked] = useState<LibraryId | "decide" | null>(null);
+  const [from, setFrom] = useState<RecordId | null | undefined>(undefined);
+  const decide = (file?: RecordId | null) => {
+    setFrom(file);
+    setPicked("decide");
+  };
   const [hidden, setHidden] = useState<readonly string[]>([]);
   const [side, setSide] = useState<Element | null>(null);
   const [isLeaving, setIsLeaving] = useState(false);
@@ -120,7 +127,7 @@ export function Library({
               type="button"
               className="entry-button"
               aria-current={isDeciding ? "page" : undefined}
-              onClick={() => setPicked("decide")}
+              onClick={() => decide()}
             >
               <span>{sidebar.decide}</span>
               <span className="badge">{state.undecided}</span>
@@ -186,26 +193,21 @@ export function Library({
             </Alert>
           ))}
         {isDeciding ? (
-          <Decide undecided={state.undecided} />
+          <Decide client={client} rows={all} nameOf={nameOf} from={from} />
         ) : row === undefined ? (
           <p className="empty">{content.loading}</p>
         ) : (
-          <Content client={client} row={row} side={side} onDecide={() => setPicked("decide")} />
+          <Content
+            client={client}
+            row={row}
+            side={side}
+            onDecide={(file) => decide(file ?? null)}
+          />
         )}
       </main>
       {isLeaving && (
         <SignOut client={client} isStored={state.stored} onClose={() => setIsLeaving(false)} />
       )}
-    </div>
-  );
-}
-
-function Decide({ undecided }: { undecided: number }) {
-  const { none, some, why } = texts.content.decide;
-  return (
-    <div className="empty">
-      <p>{undecided === 0 ? none : some({ changes: undecided, files: 0 })}</p>
-      {undecided > 0 && <p>{why}</p>}
     </div>
   );
 }

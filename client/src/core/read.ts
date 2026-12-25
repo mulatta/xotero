@@ -191,6 +191,11 @@ export interface KeptEdit {
   readonly command: Command;
   readonly why: Cause | "expired" | "lost";
   readonly server: Cell<unknown> | null;
+  readonly entry: {
+    readonly kind: Kind;
+    readonly title: string;
+    readonly parent: RecordId | null;
+  } | null;
   readonly made: ServerMs;
 }
 
@@ -842,7 +847,14 @@ function kept(look: Look): Answers["kept"] {
   return {
     edits: edits.map(({ local, cell, here, ...edit }) => {
       const library = uuid<LibraryId>(edit.library);
-      const at = here === 1 && cell !== null ? shownCopy(look, library) : undefined;
+      const copy = here === 1 ? shownCopy(look, library) : undefined;
+      const at = cell === null ? undefined : copy;
+      const entry = look.one<{ kind: Kind; title: string; parent: Id | null }>(
+        `select e.kind, coalesce(e.title, '') as title, p.uid as parent
+         from entry e left join record p on p.id = e.parent where e.copy = ? and e.record = ?`,
+        copy?.copy ?? null,
+        local,
+      );
       return {
         id: uuid(edit.id),
         library,
@@ -850,6 +862,8 @@ function kept(look: Look): Answers["kept"] {
         command: JSON.parse(edit.command),
         why: edit.why,
         server: at === undefined || cell === null ? null : cellsOf(look, at, local).cell(cell),
+        entry:
+          entry === undefined ? null : { ...entry, parent: entry.parent && uuid(entry.parent) },
         made: edit.made,
       };
     }),

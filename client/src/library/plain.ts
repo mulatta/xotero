@@ -24,16 +24,6 @@ export function sizeOf(bytes: number): string {
   return `${size.toLocaleString("en", { maximumFractionDigits: power === 0 || size >= 100 ? 0 : 1 })} ${units[power]}`;
 }
 
-export function textOfHtml(html: string): string {
-  const entities: Record<string, string> = { lt: "<", gt: ">", quot: '"', "#39": "'", nbsp: " " };
-  return html
-    .replace(/<\/(?:p|div|li|h\d|tr)>|<br\s*\/?>/gi, "\n")
-    .replace(/<[^>]*(?:>|$)/g, "")
-    .replace(/&(lt|gt|quot|#39|nbsp);/g, (_, name: string) => entities[name] ?? "")
-    .replaceAll("&amp;", "&")
-    .trim();
-}
-
 export function download(file: File, name: string): void {
   const bytes = new Blob([file], { type: "application/octet-stream" });
   const address = URL.createObjectURL(bytes);

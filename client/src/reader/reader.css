@@ -534,8 +534,13 @@
   background: var(--warning);
 }
 
-.reader-list > .mark-refused {
+.reader-list > .mark-refused,
+.mark-waiting {
   margin: 0 0.875rem 0.5rem;
+}
+
+.mark-waiting {
+  font-size: 0.8125rem;
 }
 
 .mark-refused blockquote {

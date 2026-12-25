@@ -1096,8 +1096,9 @@ these functions in a browser.
 | `host/paper.ts`, `host/glyphs.ts`, `host/shipped.ts` | Each use of PDF.js by the reader, the place of each letter, and the fonts and maps of the client |
 | `host/builds.ts` | The order in which the device met the builds of the client |
 | `host/trusted.ts` | The addresses from which a worker may start |
-| `frame/` | The page: where it is, its notices, its texts and its updates |
+| `frame/` | The page: where it is, its notices, its texts, its updates and the changes to decide |
 | `library/` | The screens of a library: its sidebar, its list, the entry beside the list, and the edits that they make |
+| `note/` | The text of a note: its parser, its editor, its images and the comparison of two texts |
 | `reader/` | The [PDF reader](#the-pdf-reader) and its annotations |
 | `ui/` | The button, the menu, the dialog and the notice, in the style of shadcn/ui. `ui/live.ts` has the hooks that read a value of the tab |
 | `sw/` | The service worker |
@@ -1249,7 +1250,8 @@ asks again when something that the answer depends on has changed.
 - A cell comes with its base, and an editor gives this base back with the edit. The text
   of a large note that has not arrived has no base, so the compiler refuses to edit it.
 - `kept` holds the edits that wait for a decision of the user, each beside the present
-  value of its cell. The cell of the record names them too.
+  value of its cell, and with the kind and the title of its record while the copy has the
+  record. The cell of the record names them too.
 - `record` of an attachment has `device`: whether the bytes are `here`, whether they are
   `pinned`, and the file that is `waiting` for the server. The cell `file` is what the
   server has.
@@ -1608,8 +1610,8 @@ first. It is a function without side effects. `frame/texts.ts` holds the texts o
 second language would be a second object of the same type. One text is in `index.html`, because
 the page shows it before a script runs.
 
-The page shows the number of changes that wait for a decision, and not the changes. A field with
-such a change says so and leads there.
+The page shows the number of changes that wait for a decision. A field with such a change says so
+and leads to [the place that lists them](#changes-to-decide).
 
 React draws the page. The components are plain functions over CSS with variables for the light
 and the dark theme, which follows the system. The dialog is the `<dialog>` of the browser, which
@@ -1678,10 +1680,11 @@ Only an item can be in a collection. The message says so when the selection hold
 note or file that was put there by itself is listed. If its item is in the trash too, restoring the
 note or file alone shows it with its item and not in the library.
 
-A restore also writes the cell `trashed` of everything below the record, with the value that it
-has. Each of them gets a new version. A permanent deletion that another device made before it knew
-of the restore then names old versions, and the server refuses it for the files as well as for the
-item. Any other change of the item protects only the item. The deletion then takes its notes and
+A restore also writes the cell `trashed` of everything below the record, with the value that it has.
+Each of them gets a new version. A refused restore that the user takes again in [Changes to
+decide](#changes-to-decide) does the same. A permanent deletion that another device made before it
+knew of the restore then names old versions, and the server refuses it for the files as well as for
+the item. Any other change of the item protects only the item. The deletion then takes its notes and
 files, and the item stays in the trash.
 
 **A permanent deletion.** The dialog names only records that are in the trash at that moment, and
@@ -1800,10 +1803,22 @@ stays readable. The list has the deleted ones at its end, with "Restore" and "De
 
 The changes of one reader go out one after the other. Each builds on the one before, also when the
 screen still shows the older value. The list shows a change that the server refused beside the value of
-the server. The user decides it in the same place as every other conflict. A refused change of an
+the server. The user decides it in [Changes to decide](#changes-to-decide), and the list of the
+reader follows that place, because both read the same answer of the device. A refused change of an
 annotation that somebody deleted for good has no row any more, so the list names it at its top. The
 device does not know to which file such an annotation belonged. Every file of the library therefore
-shows it.
+shows it until the user decides it.
+
+Each change that waits is one entry of the list. A new annotation that the server refused is one
+entry, and each change that the user made to it afterwards is another one below it. So the list has
+as many entries as the sidebar counts for the annotations of the file. One kind of change is
+missing from the list: the deletion of an annotation that is gone for good. The device cannot tell
+that its record was an annotation, so only the place for the changes lists it.
+
+Above these entries the list says how many they are, and "Decide these changes" leads to
+[Changes to decide](#changes-to-decide). The button closes the file as "Close the file" does, so
+the reader asks first when a comment is not saved. The reader shows the line only when a change
+waits and when the screen that opened it has such a place.
 
 A comment is saved one second after the last key, and when the user leaves its field. If it cannot be
 saved, because it is too long or the disk is full, the text stays in the field and the list says why.
@@ -1838,6 +1853,111 @@ open it. No annotation is dropped. The reader draws a mark from another version 
 that it had, and the list says that it may be wrong. A mark on a page that the new version does not
 have is in the list only.
 
+### Notes
+
+The text of a note is HTML that any member or program can write, so the client trusts none of it.
+
+**Reading.** `clean` in `note/tree.ts` reads the text with a parser of its own and returns a tree
+that holds only the elements, attributes and addresses of its lists. `note/show.tsx` makes one node
+of the page for each node of the tree. The browser never gets the text of a note as HTML, so it
+cannot read the text in another way than the client did. The client has no policy of trusted types
+for HTML.
+
+| The tree holds | What |
+| --- | --- |
+| Elements | Paragraphs, headings, quotes, lists, code, tables, rules, line breaks, links, images, and the marks for bold, italic, underlined, struck, inserted, deleted, marked, small, quoted, cited, keyboard, sample, variable, superscript and subscript text |
+| Attributes | `href` of a link, `start` of a list, `colspan` and `rowspan` of a cell, and `data-attachment`, `alt`, `width` and `height` of an image |
+| Addresses | `http`, `https` and `mailto` with a whole address. A relative address would point into the client |
+
+- An element that is not on the list goes, and its text stays. A script, a style, a frame, a form
+  control, SVG, MathML, a template and the like go with what is inside them.
+- A list item, a row or a cell stays only inside its list or table.
+- `style` is never kept. Bold, italic, underlined, struck, superscript and subscript in the style
+  of a `span` or `font` become the element of that form, because word processors write them so.
+- A tree has at most 64 levels and 20,000 elements. What is beyond them is shown as text.
+- A comment goes, and so does what HTML reads as one: a declaration, a processing instruction and
+  an end tag that begins with no letter. A tag that does not end goes with the text after it.
+- The area of a note has `contain: content`, so nothing in it is drawn outside.
+
+**An image.** The text names an image as
+`<img data-attachment="<id of an attachment>" alt="…" width="…" height="…">` and never has a `src`.
+The page asks the device for the file, as for any attachment, and shows the bytes from a `blob:`
+address when they begin like a PNG, a JPEG, a GIF or a WebP file and are at most 32 MiB. It does
+not look at the stored content type or the name. No address in a note is ever loaded.
+
+The server takes an attachment only under an item. The attachment of an image is therefore beside
+its note: under the item of the note, or without a parent. Adding an image counts as opening its
+file, so the bytes stay on the device after the upload, until the disk has no room.
+
+**Writing.** The editor is [ProseMirror](https://prosemirror.net). `note/doc.ts` has its schema:
+paragraphs, headings, quotes, lists, code, line breaks, images, links and seven marks. The editor
+makes its document from the tree and writes HTML from its document, so it uses no HTML of the
+browser either. ProseMirror reads pasted HTML through a policy of trusted types that admits
+anything. The client takes `paste` and `drop` before ProseMirror does and sends the HTML through
+`clean`.
+
+- A note that the editor can hold as a whole opens in the editor. Any other note opens for reading
+  and names what an edit removes: what `clean` took out, and what only the reader shows. That is
+  an element outside the schema, such as a table, a link, an image or a mark inside code, and
+  subscript around superscript or the reverse, of which the editor keeps the inner one. `<code>`
+  directly inside `<pre>` is not named, because both are shown as the same code. The stored text
+  changes with the first save after the user chose to edit.
+- A pasted image, a dropped or chosen file and an image that pasted HTML carries as `data:` become
+  attachments. An image with an address of another site is left out, and the page says so.
+- `Saving` in `note/saving.ts` holds the open note. The first save has the base of the text that
+  the editor was made from, and each later one the id of the save before. A save is one
+  `note.set_text` with the whole text. The page saves 1 second after the last key, 5 seconds after
+  the first unsaved key at the latest, and when the editor loses the focus, the tab is hidden or
+  the note is left. An unsent save is replaced in the outbox.
+- A note above 2 MiB is not saved. The text stays in the tab with the reason, and the page warns
+  from 90% on.
+- The text that the editor writes is well-formed. Half of a surrogate pair, which pasted text can
+  carry, becomes U+FFFD, because the server refuses such a text.
+
+**A newer version.** When another device changes the open note, the editor takes the new text only
+while it has neither the focus nor unsaved text. Otherwise the text stays and a line offers the
+newer version. The editor shows the newer version only once its own text is saved or equal to
+the stored one, so a text that could not be saved stays in the editor. A save on the older base
+is refused by the server and waits for a decision. Each later save of the same editor is refused
+by the device and waits beside it, until the user decides or takes the newer version. No save
+dismisses another one.
+
+### Changes to decide
+
+`frame/decide.tsx` lists every edit and every file of `kept`, for all libraries of the account. The
+sidebar and each cell with a kept edit lead there. `frame/kept.ts` makes the line of an edit: the
+record and the field, the value of the user, the present value, the reason and the time.
+
+| The user | What happens | Offered |
+| --- | --- | --- |
+| Uses their version | A new edit with the same value on the base of the present value. The kept edit goes in the same transaction | After `conflict`, after a refusal by the device and after 90 days, in a library that the user may write |
+| Keeps the version of the server, or gives the change up | The kept edit is dismissed, after a second click | Always |
+| Copies their text | The value goes to the clipboard, for a note as text and as cleaned HTML | Always |
+| Saves a file to the disk | The bytes that were not attached are downloaded | For each kept file |
+
+For a note the two texts stand beside each other. `note/diff.ts` compares their words together
+with their form, and marks the words that only one side has. It marks nothing when more than 2,000
+words differ. An edit of a record that was deleted has no title, because the copy has no row for
+it. An edit of a library that the user no longer reaches can be copied and given up.
+
+`kept` gives each edit the entry above its entry. The line of an annotation therefore names the
+words under the annotation and its file, such as "Comment of the annotation “…” in “Rivers.pdf”".
+A colour is shown by its name. A place is stored as JSON, so the line says only that the two
+places differ. The line of an annotation that was deleted for good says that the annotation is no
+longer on the device.
+
+When the user takes a refused restore again, the client also writes `trashed` of every record
+below, as a [restore in the list](#the-library) does.
+
+The place holds the focus like the pane of the library. When a decided entry goes, the place gets
+the focus. The question before a deletion puts the focus on "Cancel", and "Cancel" gives it back
+to the button that asked. "Use my version" stays in the tab order while it works.
+
+A button of the library or of the reader that leads here takes the focus along. From the reader
+the focus goes to the first change of an annotation of the file that was open. The place itself
+gets the focus when no change names that file, as after a deletion for good, and when the user
+came from a field of the library. The entry of the sidebar keeps the focus.
+
 ### What the static server sends
 
 The NixOS module configures nginx with everything in this section. With another web server the
@@ -1870,8 +1990,8 @@ connects to its own origin, the API and the bucket. It has no frames, no plugins
 
 Chromium and Firefox both take trusted types, so the policy asks for them. The browser then
 refuses any text as HTML. The one policy, in `host/trusted.ts`, lets a worker start from an
-address of the client. A screen that has to show the HTML of a note adds a policy with a name of
-its own, in `headers.json` and in the code.
+address of the client. [Notes](#notes) need no policy. Images come from the origin of the client
+and from `blob:` addresses, which only the client itself can make.
 
 ### Starting offline and updating
 
@@ -1879,10 +1999,11 @@ its own, in `headers.json` and in the code.
 file into `sw.js`. The client registers it once a stored copy is open. Without "Remember this
 device" it stores nothing.
 
-The worker answers for `/`, for `/config.json` and for the files under `/assets/`. It answers
-for no other address, so the browser sends the requests to the API and the bucket itself. The
-stored files are about 5.8 MB. PDF.js needs 1.2 MB of character maps, 0.8 MB of fonts and 0.3 MB of
-decoders for pictures. Without them some files would miss text or pictures offline.
+The worker answers for `/`, for `/config.json` and for the files under `/assets/`. It answers for no
+other address, so the browser sends the requests to the API and the bucket itself. The worker stores
+every file that `sw.js` names: 200 files, 6.3 MB together. Of these, PDF.js needs 1.2 MB of
+character maps, 0.8 MB of fonts and 0.3 MB of decoders for pictures. Without them some files would
+miss text or pictures offline.
 
 At each start the worker answers from the disk and asks for `/config.json` afterwards. It sets
 the policy of this answer on everything that it serves. So a new address of the API reaches the
@@ -1934,8 +2055,10 @@ session this way.
 - **The names of accounts and groups.** No answer of the server that the client reads holds
   them. The page shows the last six digits of the id of the library, and of the account that added
   an entry or made an annotation. For the account of the user it says "you".
-- **Notes.** The page shows the text of a note without its form, and creates and edits none. Task
-  1304 has the notes and the changes that wait for a decision.
+- **Notes.** The editor has no tables, rules or colours. A note that has them is shown, and an
+  edit removes them. Two people cannot write one note at once, and the client merges no texts.
+- **Images of a note.** The item of the note lists each image as a file, and a note that is deleted
+  leaves its images. An image is not resized, and its bytes are fetched whole.
 - **Moving a file.** A file or a note cannot be moved from one item to another.
 - **Dragging out of a collection.** An item goes into a collection by dragging, and leaves it by the
   menu, the button or the keys only.
