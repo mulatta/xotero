@@ -112,9 +112,9 @@ that is released. No task here changes what the server answers.
 | 1312 | 1 | The log names the cause of each `500` | 1117 | For each kind of management route a test breaks the database under a request and finds the SQLSTATE in the log. The answer stays as [API.md](API.md) has it |
 | 1313 | 1 | The places where the client drops an error | 1306, 1307, 1311 | Each one tells the user, tries again, or has a test that shows why nobody has to know |
 | 1314 | 2, one job for each part | Split `client/src/host/owner.ts` | 1306, 1307, 1313 | The session, the sync, the files, the room on the disk and the sign-out each hold their own state, and no test of today changed except for its imports |
-| 1315 | 2 | The worker that reads the text of a PDF apart from the worker of the reader | 1305 | The count of bytes and the replaced globals are not in the worker of the reader, and the tests of a hostile PDF hold |
+| 1315 | 2 | The count of bytes for the text of a PDF out of the worker of the reader | 1305 | The worker of the reader has the `Uint8Array` and the `Map` of the browser, and the tests of a hostile PDF hold |
 | 1316 | 2 | Questions, texts and words by screen | 1306, 1307 | A new screen adds files and does not edit those of another one. One thing has one name on every screen |
-| 1317 | 3, tests and CI | One runner for the browser trials | 1306, 1307 | Every trial uses it, the limits of time are in one place, and no trial reads once what it has to wait for |
+| 1317 | 3, tests and CI | One runner for the browser trials | 1306, 1307 | Every trial uses it, the limits of time are in one place, no trial reads once what it has to wait for, and the trial of the reader opens a picture with 1 GiB behind it within a bound of memory |
 | 1318 | 3 | A change runs the checks that read it | 1317 | A comment in one trial rebuilds the checks of that trial alone, the client is built once, a change of one model checks that model alone, and a wait ends when its result is certain. The times before and after are in [TESTING.md](TESTING.md) |
 | 1319 | 4, one of each | One class saves what a user types | 1314, 1316 | Fields and notes use it, and the kill and refusal cases of both pass |
 | 1320 | 4 | The model server of the client tests against the real server | 1306 | A trace of `integration/tests/traces.rs` without its twin for the model server fails a test |
@@ -122,6 +122,9 @@ that is released. No task here changes what the server answers.
 
 1312 is done. [DESIGN.md](DESIGN.md#the-log) says what the log holds of a `500`, and
 [`causes.rs`](TESTING.md#sandbox-integration-tests) cuts the database under each kind of route.
+
+1315 is done. Both jobs keep one file, because two would store PDF.js twice on each device, 1.8 MB
+more. [DESIGN.md](DESIGN.md#files) says what each of them bounds.
 
 Tasks of one stage that need nothing from each other run at the same time. 1311,
 1312 and 1315 do not wait for 1306 and 1307. The others change files that those two change.

@@ -211,7 +211,7 @@ The phase ends with repairs that a review of the code and the tests asked for, i
 1. A failure that nobody sees. The client tries a failed install again, the log of the server
    names the cause of a `500`, and no error of the client is dropped in silence.
 2. One job for each part. The largest file of the client is split, the worker for the text of a
-   PDF is taken apart from the reader, and the texts and questions go to their screens.
+   PDF keeps its byte count to itself, and the texts and questions go to their screens.
 3. Tests that cost less. The browser trials share one runner, and a change runs only the checks
    that read it.
 4. One of each. One class saves what a user types, and a test compares the model server of the
@@ -440,7 +440,6 @@ Decided on 2026-12-24:
   for an hour, and a `500` of a management route without its cause in the log. Tasks 1311 to
   1313.
 - P2. `client/src/host/owner.ts` holds seven jobs in one function of about 960 lines. Task 1314.
-- P2. The worker of the reader carries the byte count of the text of a PDF. Task 1315.
 - P2. Each browser trial has its own runner, and a comment in one of them runs all browser
   checks. Tasks 1317 and 1318.
 - P2. The rules of the real server are copied by hand into the model server of the client tests,

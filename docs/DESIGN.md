@@ -1402,8 +1402,10 @@ to about 32 MiB, because PDF.js doubles its array each time that it is full. The
 `DecompressionStream` away from PDF.js, because the browser would unpack a stream as a whole and
 outside of this count. A `Map` counts as 256 bytes, because PDF.js makes one for each
 dictionary. The count leaves out all other objects that PDF.js builds from the unpacked bytes.
-The count runs while a worker reads text. A worker of the [reader](#the-pdf-reader) draws pages
-without it and bounds a page by the number of its operations.
+The count starts when a worker reads a text. A worker of the [reader](#the-pdf-reader) never starts
+it and bounds a page by the number of its operations. It has no `DecompressionStream` either, so
+PDF.js unpacks only as far as it reads. With the one of the browser, a picture with 1 GiB behind it
+took about 2 GiB of memory, and takes less than 100 MiB so.
 [GATE.md](GATE.md#1204-the-text-of-a-pdf-on-the-device) has the memory that a hostile
 page still takes.
 
