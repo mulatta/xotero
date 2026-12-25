@@ -2028,11 +2028,16 @@ the policy of this answer on everything that it serves. So a new address of the 
 device at the second start, without a new build. An answer without a policy or without JSON
 changes nothing, and a client that never got a policy does not store itself.
 
+The browser drops a worker whose first install failed, and the device cannot start offline. The
+page writes the reason to its console and registers the worker again after 2 seconds. It doubles the
+pause after each failure, up to an hour, and also tries when the browser comes online. The worker
+waits for the answer to every file before it gives up. The files that arrived stay stored, so the
+next try fetches only the rest.
+
 An update goes through these steps:
 
 1. The browser looks for a new `sw.js` at each start. The page asks for it once an hour, when it
-   comes online, and after a `426`. If the first install of the worker failed, the same look
-   starts it again.
+   comes online, and after a `426`.
 2. The new worker fetches every file and compares its SHA-256. If one does not fit, the update
    ends, and the browser tries again later. So a server that has half of a new build is no
    update.

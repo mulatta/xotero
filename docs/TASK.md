@@ -120,6 +120,10 @@ that is released. No task here changes what the server answers.
 | 1320 | 4 | The model server of the client tests against the real server | 1306 | A trace of `integration/tests/traces.rs` without its twin for the model server fails a test |
 | 1321 | 4 | The reader and the editor load when they are first opened | 1316 | The script before the sign-in holds neither, its size is in [GATE.md](GATE.md), and both open without a connection on a device that never opened them |
 
+1311 is done. [DESIGN.md](DESIGN.md#starting-offline-and-updating) says when the client installs
+the service worker again, and [UPSTREAM.md](UPSTREAM.md#upstream-bugs) has the fault of Firefox that
+the VM check met.
+
 1312 is done. [DESIGN.md](DESIGN.md#the-log) says what the log holds of a `500`, and
 [`causes.rs`](TESTING.md#sandbox-integration-tests) cuts the database under each kind of route.
 

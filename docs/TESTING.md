@@ -202,8 +202,9 @@ login through the page of the server and the list of the accounts, with a page a
 causes it, and renders the page to text. `place.test.ts` starts the page on devices with no
 account, one and two, after a login, and with an account that does not open. `entry.test.tsx`
 renders the screens before the libraries. `update.test.ts` plays the look for an update, by the
-hour too, against service workers made by hand. No test in Node has a document, so the focus, the
-dialogs and the real service worker are left to the
+hour too, and the tries after a first install that failed, against service workers made by hand.
+`sw.test.ts` in `client/src/sw` installs the worker with a cache and a server made by hand. No test
+in Node has a document, so the focus, the dialogs and the real service worker are left to the
 [trial in a browser](#the-page-and-its-updates-in-a-browser).
 
 **The library.** The tests in `client/src/library` cover what needs no document: the text of a
@@ -1111,6 +1112,9 @@ library.
 - **A first install that is cut, a first install that finds another build.** A file is missing
   while the service worker installs. The page installs it later and starts offline, or offers the
   new build after a `426`.
+- **A first install that the server refuses for a while.** The server answers `404` for one file of
+  the build during three installs. Each new try asks for no other file of the build. Once the
+  server has the file, the device starts offline without a reload before it.
 - **An older page.** Files of two builds are not an update. A page of the older build that opens
   later does not take the database.
 - **A build that does not start.** The next one replaces it without a click.
