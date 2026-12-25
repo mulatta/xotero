@@ -2,7 +2,8 @@
 
 - Status: Accepted
 - Replaced by: [ADR 1004](1004-files-in-the-bucket.md). Task 1110 deleted the upload code that followed
-  this record. The retirement queue and the collector still follow it
+  this record. The retirement queue and the collector still follow it. ADR 1004 changes how long a
+  key is refused
 - Date: 2026-12-13
 - Supersedes: [ADR 0003](0003-direct-object-storage-uploads.md)
 

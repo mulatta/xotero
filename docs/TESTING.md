@@ -745,7 +745,7 @@ type `Next` has one field for each rule that
 [ADR 1008](adr/1008-restore-across-database-bucket-and-clients.md) add.
 `upload_rules.rs` holds a table with every one. A rule of the server names
 the tests that are there to fail when the server drops the rule. The table has
-17 rules. The four from `waitsForDeletes` to `queuesUnnamed` are rules of a
+19 rules. The four from `waitsForDeletes` to `queuesUnnamed` are rules of a
 restore.
 
 | Rule | What the server does | Test |
@@ -757,8 +757,10 @@ restore.
 | `MARK` | The mark is committed before the delete is sent | `sending` |
 | `RECHECK` | The collector looks again under the lock of the key | `recheck` |
 | `WAIT_FOR_SENT` | A mark stays while an earlier delete can still land | `early_answer` |
-| `REFUSE_DELETING` | `503` while the mark stands | `sending`, `lost_answer` |
+| `REFUSE_DELETING` | `503` while a delete can still land | `sending`, `lost_answer` |
 | `QUEUED_EXISTS` is false | A queued key is not `present` | `queued_reupload` |
+| `takesQuiet` | An upload takes a mark whose quiet time has passed, without a run of the collector | `quiet_mark` |
+| `dropsTaken` | The upload removes the row of that mark, so a later removal of the file waits its full time | `quiet_mark`, `answer_after_reupload` |
 | `TOKEN` | Only the answer to the last mark counts | `stale_answer` |
 | `finishedCounts` | A finished upload is a reference | `a_finished_upload_keeps_its_object_from_the_collector` |
 | `looksAtAttach` | The command looks for the file itself and trusts no `present` | `present_reserves_nothing` |
@@ -999,10 +1001,10 @@ command, deletes the upload in the database, and lets `xotero maintenance gc` de
 object. The command meets `file_missing`, and the client has to send the file again. Until
 the file arrives, the trial runs the collector once a second, as the timer of a deployment
 runs it once an hour. A run that got no answer from the bucket leaves a mark on the key, and
-the server refuses the upload with `503` until [a later run](DESIGN.md#the-collector) clears
-the mark. The faults of the proxies end at their time, also when this device is not done. A
-file that fails a fourth time waits 4 minutes, and faults that go on would use up the 300
-seconds.
+the server refuses the upload with `503` until a later run clears the mark or [its quiet
+time](DESIGN.md#the-collector) has passed. The faults of the proxies end at their time, also
+when this device is not done. A file that fails a fourth time waits 4 minutes, and faults that
+go on would use up the 300 seconds.
 
 `client-faults-variants` proves that the trial can fail. It breaks the server in two ways, in
 Chromium. One server forgets the outcomes, and the trial has to find a command that was decided
@@ -1715,7 +1717,7 @@ run.
 Require a counterexample to the intended property in a faulty model.
 A tool error does not count, so match the reported violation and not
 only a failing exit status. The [upload model](../spec/uploads.qnt) keeps
-17 such faulty variants, one for each rule of the design, and the check
+19 such faulty variants, one for each rule of the design, and the check
 requires the named violation from each.
 
 ### Release verification

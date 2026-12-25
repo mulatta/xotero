@@ -867,7 +867,7 @@ other key.
 | `400` | `{"code":"malformed"}` | The body has another form, or `size` is 0. |
 | `403` | `{"code":"denied"}` | The credential may not change files. |
 | `413` | `{"code":"file_too_large"}` | `size` is above 4,294,967,295. |
-| `503` | Empty | The bucket is deleting an object with this key. `Retry-After` holds the seconds until the deletion can no longer take effect, at most 51. A delete that got no answer keeps the key refused after that, until the next run of [the collector](DESIGN.md#the-collector). |
+| `503` | Empty | The bucket is deleting an object with this key. `Retry-After` holds the seconds until the deletion can no longer take effect, at most 51. A request after that gets a form, also when the bucket never answered the deletion. |
 
 ```json
 {

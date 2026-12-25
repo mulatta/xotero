@@ -502,8 +502,8 @@ checks the right of the credential before it looks for the upload or the attachm
   missing names the digest. It reserves nothing and does not compare the size, which the
   command does. An upload that is still open makes no digest present, because its bytes
   are not checked yet.
-- The answer is `503` with `Retry-After`, at most 51 seconds, while the object is being
-  deleted.
+- The answer is `503` with `Retry-After`, at most 51 seconds, until the bucket has
+  answered the signed delete of the object or the delete has expired.
 - An upload can be finished and used by the account that asked for it, in the library that
   it asked for. For another account or library, `finish` answers `404` and the command is
   `file_missing`.
