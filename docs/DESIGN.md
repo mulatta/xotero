@@ -820,6 +820,25 @@ no answer or any other answer leaves the mark. A marked key is taken again
 once its quiet time has passed, and the new mark's quiet time is never
 earlier than the old one. Several runs can overlap.
 
+Nothing is deleted from a bucket with a
+[foreign mark](#the-mark-in-the-bucket). A run reads the mark before its first
+delete, and again before a delete when the last read began 10 seconds ago or
+earlier. It checks the age of that read once it holds the lock of the key and
+before it changes the row. At a foreign mark the run ends its deletes and
+leaves the rest of the queue as it is. If the bucket does not give the mark, the run
+also ends its deletes, and exits with status 1. The deletes go on in the first run that
+finds the mark of this database again. They also go on when the bucket has no mark,
+or a mark of this database that is ahead of it.
+
+A take-over between the read of the mark and a delete is not noticed. The
+bucket has no delete that depends on another object, so a read for each key
+would shorten that time and not end it. A delete is signed less than 10 seconds
+after the read began, and it has ended 50 seconds after the signing. No delete
+of an object therefore takes effect later than 60 seconds after a take-over.
+Before the delete, the collector ends the unfinished multipart uploads of the
+key. xotero starts none, and another tool can lose one until the timeout of
+that delete has passed.
+
 An upload takes the row in the same way. No delete can take effect after the
 quiet time, so `POST …/uploads` treats a mark whose quiet time has passed like
 a queued key and issues the form. The key is therefore refused for at most 51
@@ -844,13 +863,18 @@ head of such an object again. If the mark in the bucket is
 and warns, because the objects that the database does not know may be the files
 of its own later days. It does the same when the bucket has no mark, the mark of
 another database or a mark that cannot be read, and the warning says which of them it
-met. A server leaves its own mark only in a bucket without one, and the collector then
-looks again. Without `xotero restored` after such a restore, the files that are newer
-than the backup go an hour later.
+met. At a foreign mark the warning also says that nothing is deleted, how many keys
+wait and which command ends it. A server leaves its own mark only in a bucket without
+one, and the collector then looks again. Without `xotero restored` after such a
+restore, the files that are newer than the backup go an hour later.
 
-The deletes from the queue do not depend on the mark. If two installations share a
-bucket and both have the same file, the collector of one deletes the object when its
-own database no longer uses it. The warning about a foreign mark says so.
+If two installations share a bucket, only the one that the mark names deletes. It
+deletes an object that both have when its own database no longer uses it, and the
+other installation then lacks the file. The warning about a foreign mark says so.
+Uploads do not depend on the mark. An upload to a key that the bucket has writes the
+same bytes again, and the object then carries the id of the last database that
+uploaded it. The collector of the other one does not find such an object when it
+looks for late ones.
 
 The insert into the queue takes no lock on the key. If a request names the key
 at the same time, the collector finds the name under the lock before it
@@ -873,7 +897,8 @@ gives the reasons and the measurements.
 - If the object names another database or cannot be read, the mark is foreign.
   The server warns, serves and leaves that mark alone, because the numbers of two
   databases cannot be compared. Only [`xotero restored`](#xotero-restored) with
-  `--take-over-bucket` replaces it.
+  `--take-over-bucket` replaces it. Until then [the collector](#the-collector)
+  deletes nothing, and the queue grows.
 - Every 60 seconds, and once more at a clean stop, the server reads the object
   again before it writes. A server whose bucket was taken over therefore does
   not undo that. It warns when it meets a foreign mark, and again only when the
@@ -920,13 +945,14 @@ shares. If it does not get both, it exits with status 1 and changes nothing.
 Then it works in this order:
 
 1. It reads the mark. If the mark names another database or cannot be read, the
-   command prints that and the id of this database, and stops before it changes
-   anything. Step 5 would otherwise queue the files of another installation. No
-   question confirms this, only the flag `--take-over-bucket`. With the flag the
-   command says that the files of the other installation will be deleted. A bucket
-   without a mark does not stop the command, because the operator leaves the mark
-   out when copying objects into a new bucket. The command then says that it cannot
-   tell whether another installation uses the bucket.
+   command prints that, the id of this database and the number of keys that wait
+   for their delete, and stops before it changes anything. Step 5 would otherwise
+   queue the files of another installation. No question confirms this, only the flag
+   `--take-over-bucket`. With the flag the command says that the files of the other
+   installation will be deleted. A bucket without a mark does not stop the command,
+   because the operator leaves the mark out when copying objects into a new bucket.
+   The command then says that it cannot tell whether another installation uses the
+   bucket.
 
    Then the command asks its questions about late uploads and passwords.
    The time that it names is 3,720 seconds after `served_ms`: the wait of a
@@ -2486,7 +2512,8 @@ NixOS module option.
 | Each lock wait of a statement on a server pool connection, answered with 503 | 10 s | `XOTERO_DB_LOCK_TIMEOUT_SECONDS` (`databaseLockTimeoutSeconds`) |
 | Object deletes in `maintenance gc` | The upload timeout per retired key, 300 s, then a warning. The mark stays and a later run retries | `XOTERO_UPLOAD_TIMEOUT` (`uploadTimeout`) |
 | Signed `DELETE` URL of the collector | 10 s, and the key stays marked until 50 s after the signing | Fixed |
-| Read or write of the mark in the bucket | 5 s, then a warning and another try | Fixed |
+| A read of the mark allows the collector to sign deletes | 10 s, then it reads the mark again | Fixed |
+| Read or write of the mark in the bucket | 5 s, then a warning and another try. A run of the collector ends its deletes instead | Fixed |
 | `/health/ready` runs `SELECT 1` and a one-key bucket listing, answered with 503 | 2 s for both | Fixed |
 | Password hashing and verification at once | One for each available CPU, waited for 2 s, then 503 with `Retry-After: 2` | Fixed |
 | Each object storage HTTP request | 60 s. A `HEAD`, a read or a listing that got no answer goes out once more after 1 s, about 121 s in all | Fixed |

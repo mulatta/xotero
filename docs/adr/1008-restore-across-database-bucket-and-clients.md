@@ -70,6 +70,14 @@ outbox is sent after the user has logged in again.
   command has run, so a restore of it before that is not noticed. The command also ends
   every session and API key. The server, the collector and the command each say what
   they met and what can be lost.
+- The collector deletes nothing from a bucket with such a mark until that command has
+  run. The owner decided this on 2026-12-25. Before, only the look for late objects
+  stopped, and the collector of one installation could delete an object that the other
+  one still named. The price is that a new database beside a bucket that is in use gets
+  no space back until then. A mark that the bucket does not give stops the deletes of
+  that run too. The rule protects the installation that the mark names. That one still
+  deletes what its own database no longer uses, also when the other one has the same
+  file.
 - A copy of an object often has no stored SHA-256, or one of its parts. The command
   then reads the object and computes the digest. Only the bytes prove that an object of
   the right size is another one.
