@@ -1,7 +1,7 @@
 machine.wait_for_unit("postgresql.target")
 machine.wait_for_unit("nginx.service")
 machine.wait_until_succeeds("aws s3 ls")
-machine.succeed("aws s3 mb s3://zotero")
+machine.succeed("aws s3 mb s3://xotero")
 machine.succeed(
     "install -m 0400 -o xotero /dev/stdin /run/admin-password <<< 'correct horse battery'",
     "sudo -u xotero env XOTERO_DATABASE_URL='postgres:///xotero?host=/run/postgresql' "
@@ -14,7 +14,7 @@ machine.wait_until_succeeds(
 
 with subtest("the bucket answers the question of a browser before an upload"):
     machine.succeed(
-        "curl -sS -o /dev/null -D - -X OPTIONS http://127.0.0.1:9000/zotero "
+        "curl -sS -o /dev/null -D - -X OPTIONS http://127.0.0.1:9000/xotero "
         "-H 'Origin: https://library.example.test' "
         "-H 'Access-Control-Request-Method: POST' | "
         "grep -i '^access-control-allow-origin: https://library.example.test'"

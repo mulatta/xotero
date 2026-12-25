@@ -818,7 +818,7 @@ try:
             "rustfsadmin:rustfsadmin",
             "-X",
             "PUT",
-            "http://127.0.0.1:9000/zotero",
+            "http://127.0.0.1:9000/xotero",
         ],
         check=True,
     )

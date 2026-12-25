@@ -5,6 +5,7 @@ use reqwest::StatusCode;
 use serde_json::json;
 
 use crate::authorize::{authorized, exchanged};
+use crate::bucket_mark::warned_of;
 use crate::support::api::Api;
 use crate::support::files::{attach, attachment, digest, issue, uploaded};
 use crate::support::ids::ApiToken;
@@ -21,6 +22,8 @@ use crate::support::sync::{alone, Desk};
 
 pub const COMMAND: [&str; 4] = ["restored", "--passwords", "keep", "--accept-late-uploads"];
 const MARK: &str = "xotero-mark";
+const WILL_DELETE: &str = "The collector deletes every file in the bucket that this database does \
+                           not name, also the files of another installation";
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn succeeded(run: &Finished) {
@@ -636,6 +639,97 @@ async fn the_command_prints_who_may_do_what_as_the_backup_has_it() {
             "{expected}: {}",
             run.log
         );
+    }
+}
+
+pub async fn on_bucket(stopped: &Stopped<'_>, bucket: &str, arguments: &[&str]) -> Finished {
+    let config = ServerConfig {
+        environment: vec![("XOTERO_S3_BUCKET", bucket.to_owned())],
+        ..ServerConfig::new()
+    };
+    let mut command = stopped.spawn(&config, arguments, "yes\nyes\nyes\nyes\n");
+    let status = command.wait(COMMAND_TIMEOUT).await.expect("it ends");
+    Finished {
+        status,
+        log: command.log(),
+    }
+}
+
+#[tokio::test]
+async fn a_bucket_of_another_installation_keeps_its_files_until_the_operator_takes_it_over() {
+    let (theirs, _) = with_files(&[b"a file of another installation"]).await;
+    let theirs = theirs.stop().await;
+    let (server, _) = with_files(&[b"a file of this installation"]).await;
+    let stopped = server.stop().await;
+    let bucket = theirs.bucket();
+    let (keys, marked) = (bucket.keys().await, bucket.get(MARK).await);
+    let before = epoch(&stopped);
+    let other = theirs.sql("select id from instance");
+    let own = stopped.sql("select id from instance");
+
+    let all = [&COMMAND[..], &["--accept-missing-files"]].concat();
+    for arguments in [&["restored"][..], &all] {
+        let run = on_bucket(&stopped, bucket.name(), arguments).await;
+        stopped_with(&run, "also the files of another installation");
+        warned_of(&run.log, &own, Some(&other));
+        assert!(run.log.contains("Nothing was changed"), "{}", run.log);
+        assert_eq!(queued(&stopped), Vec::<String>::new());
+        assert_eq!(epoch(&stopped), before);
+        assert_eq!(bucket.keys().await, keys);
+        assert_eq!(bucket.get(MARK).await, marked);
+    }
+
+    let confirmed = [&all[..], &["--take-over-bucket"]].concat();
+    let run = on_bucket(&stopped, bucket.name(), &confirmed).await;
+    succeeded(&run);
+    warned_of(&run.log, &own, Some(&other));
+    assert!(run.log.contains("replaces that mark"), "{}", run.log);
+    assert!(
+        run.log.contains("A server worked with this bucket"),
+        "{}",
+        run.log
+    );
+    assert!(run.log.contains(WILL_DELETE), "{}", run.log);
+    assert_eq!(
+        queued(&stopped),
+        [digest(b"a file of another installation")]
+    );
+    assert_ne!(epoch(&stopped), before);
+    let run = on_bucket(&stopped, bucket.name(), &all).await;
+    succeeded(&run);
+    assert!(!run.log.contains("another"), "{}", run.log);
+}
+
+#[tokio::test]
+async fn a_mark_that_cannot_be_read_stops_the_command_and_a_missing_one_does_not() {
+    let (server, _) = with_files(&[b"kept"]).await;
+    let stopped = server.stop().await;
+    let bucket = stopped.bucket();
+    let before = epoch(&stopped);
+    let own = stopped.sql("select id from instance");
+    for unreadable in [&b"not a mark"[..], b"", br#"{"number":1}"#] {
+        bucket.put(MARK, unreadable).await;
+        let run = stopped.run(&COMMAND).await;
+        stopped_with(&run, "also the files of another installation");
+        warned_of(&run.log, &own, None);
+        assert_eq!(epoch(&stopped), before);
+        assert_eq!(bucket.get(MARK).await.as_deref(), Some(unreadable));
+    }
+    let confirmed = [&COMMAND[..], &["--take-over-bucket"]].concat();
+    let run = stopped.run(&confirmed).await;
+    succeeded(&run);
+    warned_of(&run.log, &own, None);
+    assert!(run.log.contains(WILL_DELETE), "{}", run.log);
+    bucket.delete(MARK).await;
+    let run = stopped.run(&COMMAND).await;
+    succeeded(&run);
+    for words in [
+        "This bucket has no mark",
+        "cannot tell whether another installation uses it",
+        "Check the name of the bucket.",
+        WILL_DELETE,
+    ] {
+        assert!(run.log.contains(words), "{words}: {}", run.log);
     }
 }
 

@@ -5,10 +5,10 @@ use std::sync::Arc;
 use sqlx::PgConnection;
 
 use crate::s3::{
-    BucketMark, S3Error, Storage, UPLOAD_BODY_SECONDS, UPLOAD_POLICY_SECONDS,
+    BucketMark, LeftMark, S3Error, Storage, UPLOAD_BODY_SECONDS, UPLOAD_POLICY_SECONDS,
     UPLOAD_SETTLE_MARGIN_SECONDS,
 };
-use crate::store;
+use crate::store::{self, Whose};
 
 pub const MARK_EVERY_SECONDS: u32 = 60;
 const LATE_MS: i64 = (UPLOAD_POLICY_SECONDS
@@ -29,6 +29,7 @@ pub struct Answers {
     pub passwords: Option<Passwords>,
     pub accept_missing_files: bool,
     pub accept_late_uploads: bool,
+    pub take_over_bucket: bool,
 }
 
 impl Answers {
@@ -51,6 +52,7 @@ impl Answers {
                 "--accept-late-uploads" => {
                     std::mem::replace(&mut answers.accept_late_uploads, true)
                 }
+                "--take-over-bucket" => std::mem::replace(&mut answers.take_over_bucket, true),
                 _ => return None,
             };
             if repeated {
@@ -119,6 +121,8 @@ pub async fn run(
 ) -> Result<(), Stop> {
     let left = storage.read_mark().await?;
     let position = store::position(conn).await?;
+    own_bucket(answers, &left, &position.database)?;
+    let left = left.readable();
     let served_ms = left.as_ref().and_then(|mark| mark.served_ms);
     late_uploads(answers, served_ms, position.now_ms)?;
     let passwords = match answers.passwords {
@@ -156,6 +160,18 @@ pub async fn run(
     print_roles(&store::roles(conn).await?);
     store::begin_epoch(conn, number).await?;
     println!("The database has a new epoch. Start the server.");
+    Ok(())
+}
+
+fn own_bucket(answers: &Answers, left: &LeftMark, database: &str) -> Result<(), Stop> {
+    match Whose::of(left, database) {
+        Whose::Own(_) => {}
+        Whose::Foreign(foreign) if answers.take_over_bucket => {
+            println!("{}", foreign.taken_over());
+        }
+        Whose::Foreign(foreign) => return Err(Stop::Declined(foreign.stops_the_command())),
+        Whose::Nobody => println!("{}", store::unmarked_for_the_command()),
+    }
     Ok(())
 }
 
@@ -302,12 +318,14 @@ mod tests {
                 "--accept-late-uploads",
                 "--passwords",
                 "reset",
-                "--accept-missing-files"
+                "--accept-missing-files",
+                "--take-over-bucket"
             ]),
             Some(Answers {
                 passwords: Some(Passwords::Reset),
                 accept_missing_files: true,
                 accept_late_uploads: true,
+                take_over_bucket: true,
             })
         );
         for arguments in [
@@ -315,6 +333,7 @@ mod tests {
             &["--passwords", "new"],
             &["--passwords", "keep", "--passwords", "keep"],
             &["--accept-late-uploads", "--accept-late-uploads"],
+            &["--take-over-bucket", "--take-over-bucket"],
             &["now"],
         ] {
             assert_eq!(parse(arguments), None, "{arguments:?}");

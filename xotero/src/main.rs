@@ -204,7 +204,7 @@ fn main() {
         "Usage: xotero user set-password --username USERNAME --password-file PATH";
     const INVITE_USAGE: &str = "Usage: xotero user invite --username USERNAME --display-name NAME";
     const RESTORED_USAGE: &str = "Usage: xotero restored [--passwords keep|reset] \
-         [--accept-missing-files] [--accept-late-uploads]";
+         [--accept-missing-files] [--accept-late-uploads] [--take-over-bucket]";
     let arguments: Vec<OsString> = std::env::args_os().skip(1).collect();
     if matches!(arguments.as_slice(), [help] if help == "--help") {
         println!("{USAGE}\n{INIT_USAGE}\n{SET_PASSWORD_USAGE}\n{INVITE_USAGE}\n{RESTORED_USAGE}");
@@ -408,10 +408,11 @@ async fn collect_garbage() {
         Ok(store::Looked::Behind(behind)) => {
             tracing::warn!(%behind, "did not look for late uploads");
         }
+        Ok(store::Looked::Foreign(foreign)) => {
+            tracing::warn!("{}", foreign.at_the_collector());
+        }
         Ok(store::Looked::Unmarked) => {
-            tracing::warn!(
-                "did not look for late uploads, because the bucket has no mark of this database"
-            );
+            tracing::warn!("{}", store::UNMARKED_FOR_THE_COLLECTOR);
         }
         Err(store::Fault::Database(error)) => {
             tracing::error!(%error, "look for late uploads in the database");

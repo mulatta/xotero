@@ -171,6 +171,10 @@ The server part of 1322 is done. [API.md](API.md#a-new-group) describes the id o
 1327 is done. [DESIGN.md](DESIGN.md#changes-to-decide) says what a refused note holds until the user
 decides.
 
+1324 is done. [DESIGN.md](DESIGN.md#the-mark-in-the-bucket) says who replaces the mark in a bucket.
+
+1325 is done. [ADR 1004](adr/1004-files-in-the-bucket.md) has the rule.
+
 ## Phase 4: alpha candidate
 
 | Task | Work | Needs | Done when |

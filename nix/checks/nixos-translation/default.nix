@@ -137,7 +137,6 @@ testPkgs.testers.runNixOSTest {
       s3 = {
         inherit (common.s3) endpoint accessKeyFile secretKeyFile;
         region = "us-east-1";
-        bucket = "zotero";
       };
     };
 

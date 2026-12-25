@@ -2,7 +2,7 @@ use sqlx::postgres::PgRow;
 use sqlx::{AssertSqlSafe, Connection, PgConnection, Row};
 
 use super::Db;
-use crate::s3::{BucketMark, S3Error, Storage};
+use crate::s3::{BucketMark, LeftMark, S3Error, Storage};
 
 pub struct Behind {
     pub database: i64,
@@ -21,8 +21,102 @@ impl std::fmt::Display for Behind {
     }
 }
 
+pub enum Whose<'a> {
+    Own(&'a BucketMark),
+    Foreign(ForeignMark),
+    Nobody,
+}
+
+impl<'a> Whose<'a> {
+    pub fn of(left: &'a LeftMark, database: &str) -> Self {
+        let theirs = match left {
+            LeftMark::Mark(mark) if mark.database == database => return Self::Own(mark),
+            LeftMark::Mark(mark) => Some(mark.database.clone()),
+            LeftMark::Unreadable => None,
+            LeftMark::Nothing => return Self::Nobody,
+        };
+        Self::Foreign(ForeignMark {
+            ours: database.to_owned(),
+            theirs,
+        })
+    }
+}
+
+#[derive(PartialEq)]
+pub struct ForeignMark {
+    ours: String,
+    theirs: Option<String>,
+}
+
+const CHECK: &str = "Check the name of the bucket. Run xotero restored --take-over-bucket only if \
+                     no other installation uses it.";
+const WILL_DELETE: &str = "The collector deletes every file in the bucket that this database does \
+                           not name, also the files of another installation, about an hour after \
+                           this command. Check the name of the bucket. If it is wrong, set the \
+                           right one and run this command again before that hour is over.";
+pub const UNMARKED_FOR_THE_COLLECTOR: &str =
+    "The bucket has no mark. The collector did not look for late uploads. A server that serves \
+     leaves a mark within a minute.";
+
+impl std::fmt::Display for ForeignMark {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.theirs {
+            Some(theirs) => write!(
+                formatter,
+                "The mark in this bucket is of another database. It names {theirs:?}."
+            )?,
+            None => write!(
+                formatter,
+                "The mark in this bucket cannot be read, so it may be of another database."
+            )?,
+        }
+        write!(formatter, " This database is {:?}.", self.ours)
+    }
+}
+
+impl ForeignMark {
+    pub fn at_the_server(&self) -> String {
+        format!(
+            "{self} If another installation uses this bucket, each of the two can delete files of \
+             the other. The server goes on and leaves that mark alone. Until that \
+             mark is replaced, a restore of this database is not noticed. {CHECK}"
+        )
+    }
+
+    pub fn at_the_collector(&self) -> String {
+        format!(
+            "{self} The collector did not look for late uploads. It still deletes each file that \
+             this database no longer uses, also when another installation uses the same file. \
+             {CHECK}"
+        )
+    }
+
+    pub fn stops_the_command(&self) -> String {
+        format!(
+            "{self} Stopped. Nothing was changed. After this command the collector would delete \
+             every file in the bucket that this database does not name, also the files of another \
+             installation. {CHECK}"
+        )
+    }
+
+    pub fn taken_over(&self) -> String {
+        format!(
+            "{self} --take-over-bucket replaces that mark. It is only for a bucket that no other \
+             installation uses. {WILL_DELETE}"
+        )
+    }
+}
+
+pub fn unmarked_for_the_command() -> String {
+    format!(
+        "This bucket has no mark, so this command cannot tell whether another installation uses \
+         it. {WILL_DELETE}"
+    )
+}
+
 enum State {
     Unread,
+    Foreign(ForeignMark),
     Due,
     Left { quiet: String },
 }
@@ -70,36 +164,37 @@ impl MarkKeeper {
     }
 
     async fn step(&mut self, db: Db<'_>, storage: &Storage) -> Result<Option<Behind>, Fault> {
-        if !self.has_read() {
-            let mark = storage.read_mark().await?;
-            let position = position(&mut *db.acquire().await?).await?;
-            match mark {
-                Some(mark) if mark.database != position.database => tracing::warn!(
-                    "the bucket has the mark of another database; each database needs a bucket \
-                     of its own"
-                ),
-                Some(mark) if mark.number > position.number => {
-                    return Ok(Some(Behind {
-                        database: position.number,
-                        bucket: mark.number,
-                    }));
+        let left = storage.read_mark().await?;
+        let row = sqlx::query(AssertSqlSafe(format!(
+            "select {MARK}, pg_current_snapshot()::text as snapshot from instance"
+        )))
+        .fetch_one(&mut *db.acquire().await?)
+        .await?;
+        let own = mark(&row)?;
+        let starts = matches!(self.state, State::Unread | State::Foreign(_));
+        match Whose::of(&left, &own.database) {
+            Whose::Foreign(foreign) => {
+                if !matches!(&self.state, State::Foreign(known) if *known == foreign) {
+                    tracing::warn!("{}", foreign.at_the_server());
                 }
-                None if position.number > 0 => tracing::warn!(
-                    "the bucket has no mark of this database; if either was restored from a \
-                     backup, stop the server and run xotero restored"
-                ),
-                _ => {}
+                self.state = State::Foreign(foreign);
+                return Ok(None);
             }
-            self.state = State::Due;
+            Whose::Own(mark) if starts && mark.number > own.number => {
+                return Ok(Some(Behind {
+                    database: own.number,
+                    bucket: mark.number,
+                }));
+            }
+            Whose::Nobody if starts && own.number > 0 => tracing::warn!(
+                "the bucket has no mark of this database; if either was restored from a \
+                 backup, stop the server and run xotero restored"
+            ),
+            Whose::Own(_) | Whose::Nobody => {}
         }
         if let State::Left { quiet } = &self.state {
-            let row = sqlx::query(AssertSqlSafe(format!(
-                "select {MARK}, pg_current_snapshot()::text as snapshot from instance"
-            )))
-            .fetch_one(&mut *db.acquire().await?)
-            .await?;
             if row.try_get::<String, _>("snapshot")? == *quiet {
-                storage.write_mark(mark(&row)?).await?;
+                storage.write_mark(own).await?;
                 return Ok(None);
             }
         }

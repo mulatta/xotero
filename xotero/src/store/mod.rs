@@ -28,7 +28,10 @@ pub use auth::{
 };
 #[cfg(test)]
 pub use auth::{CopyOrder, ListedSession};
-pub use bucket_mark::{begin_epoch, position, Fault, MarkKeeper};
+pub use bucket_mark::{
+    begin_epoch, position, unmarked_for_the_command, Fault, MarkKeeper, Whose,
+    UNMARKED_FOR_THE_COLLECTOR,
+};
 pub use caller::AdminDenial;
 pub use files::{
     ask_upload, finish_upload, held_file, pending_upload, put_text, search_text, Asked, Found,
