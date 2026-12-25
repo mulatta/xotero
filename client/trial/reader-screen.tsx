@@ -60,7 +60,7 @@ const trial = {
     if (answer?.file.text !== "here") {
       throw new Error("the attachment is not on the device");
     }
-    const file = new File([papers[name](large)], `${name}.pdf`, { type: "application/pdf" });
+    const file = new File([await papers[name](large)], `${name}.pdf`, { type: "application/pdf" });
     const given = await client.attach(row.library, attachment, answer.file.base, file);
     if (!given.saved) {
       throw new Error(`the file is not stored: ${given.why}`);

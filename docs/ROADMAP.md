@@ -465,8 +465,7 @@ Decided on 2026-12-25:
 - P1. A failure that nobody sees: a first install of the service worker that is not tried again
   for an hour, and a `500` of a management route without its cause in the log. Tasks 1311 to
   1313.
-- P2. Each browser trial has its own runner, and a comment in one of them runs all browser
-  checks. Tasks 1317 and 1318.
+- P2. A comment in one browser trial runs all browser checks. Task 1318.
 - P2. The Quint check took 24 minutes in one run on a busy machine, after the model of
   versions went with the old API in task 1110.
 

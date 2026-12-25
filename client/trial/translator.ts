@@ -4,7 +4,7 @@ import http from "node:http";
 import { connect } from "node:net";
 import { join } from "node:path";
 import { text } from "node:stream/consumers";
-import { patient } from "./place.ts";
+import { patient } from "./limits.ts";
 
 export interface Reply {
   readonly status?: number;

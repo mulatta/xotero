@@ -1,11 +1,9 @@
-import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, openSync, readFileSync, writeFileSync } from "node:fs";
-import { rm } from "node:fs/promises";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { parseArgs, promisify } from "node:util";
+import { parseArgs } from "node:util";
 import type { Plugin } from "vite";
 import type {
   Command,
@@ -20,30 +18,22 @@ import type {
 } from "../src/api/generated.ts";
 import type { Draft, Many } from "../src/core/command.ts";
 import type { AccountDir } from "../src/host/disk.ts";
-import { makeBucket, openBucket } from "./bucket.ts";
+import { askPage, type Context, killBrowser as killOwn, openBrowser, type Tab } from "./browser.ts";
 import { across, check, type End, type Fault, isExpected } from "./check.ts";
-import { addressOf, bundle as bundleOf, childrenOf, killTree, patient, Service } from "./place.ts";
+import { limits, patient, until } from "./limits.ts";
+import {
+  bundle as bundleOf,
+  childrenOf,
+  killTree,
+  openServer,
+  password,
+  removeFolder,
+  type Service,
+} from "./place.ts";
 import type { Saved } from "../src/host/tab.ts";
 import { FIRST_PAUSE, IN_A_ROW, LONGEST_PAUSE } from "../src/core/sync.ts";
 import type { Trial } from "./page.ts";
 import { type Chance, chances, ILL_APPLIES, openFiles, openProxy, type Proxy } from "./proxy.ts";
-
-export interface Tab {
-  goto(url: string): Promise<unknown>;
-  evaluate<R, A>(work: (given: A) => R, given: A): Promise<Awaited<R>>;
-  waitForFunction(work: () => boolean): Promise<unknown>;
-  on(event: "pageerror", heard: (error: Error) => void): void;
-  on(event: "console", heard: (said: { type(): string; text(): string }) => void): void;
-  close(): Promise<void>;
-}
-interface Context {
-  newPage(): Promise<Tab>;
-  close(): Promise<void>;
-}
-interface Launcher {
-  launchPersistentContext(profile: string, options: object): Promise<Context>;
-}
-type Playwright = Record<"chromium" | "firefox", Launcher>;
 
 const { values: given } = parseArgs({
   options: {
@@ -55,15 +45,13 @@ const { values: given } = parseArgs({
     out: { type: "string" },
   },
 });
-const browser = given.browser === "firefox" ? "firefox" : "chromium";
+const browsers = await openBrowser(given.browser);
+const browser = browsers.name;
 const seconds = Number(given.seconds);
-const quietSeconds = 150;
-const fileSeconds = 300;
 const pausesOfACount = Array.from({ length: IN_A_ROW - 1 }, (_, wait) =>
   Math.min(LONGEST_PAUSE, FIRST_PAUSE * 2 ** wait),
 ).reduce((sum, pause) => sum + pause);
-const asideMargin = 60_000;
-const asideWithin = (2 + ILL_APPLIES) * pausesOfACount + asideMargin;
+const asideWithin = (2 + ILL_APPLIES) * pausesOfACount + limits.page;
 const variants: Record<string, string | null> = {
   none: null,
   "forgets outcomes": "a command is decided once",
@@ -75,20 +63,8 @@ if (expected === undefined) {
   throw new Error(`the variants are ${Object.keys(variants).join(", ")}`);
 }
 
-function needed(name: string): string {
-  const value = process.env[name];
-  if (value === undefined) {
-    throw new Error(`${name} is not set`);
-  }
-  return value;
-}
-const playwright = (await import(join(needed("PLAYWRIGHT_DRIVER"), "index.mjs")))
-  .default as Playwright;
-
 const isDropped =
   /^Failed to load resource|Cross-Origin Request Blocked: .*CORS request did not succeed/;
-const run = promisify(execFile);
-const password = "correct horse battery";
 const work = mkdtempSync(join(tmpdir(), "trial-"));
 const pages = join(work, "pages");
 const bundle = (outDir: string, plugins?: () => Plugin[]) => bundleOf("page.ts", outDir, plugins);
@@ -232,11 +208,9 @@ export interface World {
   readonly all: readonly Device[];
   readonly pool: RecordId[];
   readonly use: Call;
-  within<T>(ms: number, what: string, answer: Promise<T>): Promise<T>;
   readonly proxy: Proxy;
   path: string;
   readonly bundle: typeof bundle;
-  readonly patient: typeof patient;
   readonly mint: typeof mint;
   readonly itemId: typeof itemId;
   sql(text: string, database?: string): Promise<string>;
@@ -282,74 +256,19 @@ async function trial(
     events.push(`${((Date.now() - began) / 1000).toFixed(1)} ${what}`);
   };
 
-  const address = addressOf(index);
-  const upstream = `http://${address}`;
-  const storage = `http://${addressOf(index, 9000)}`;
-  const keys = { access: "trialaccess", secret: "trialsecret" };
   const requests: string[] = [];
   const hear = (what: string) => {
     requests.push(`${((Date.now() - began) / 1000).toFixed(1)} ${what}`);
   };
   heard.set(seed, [events, requests]);
-  const bucket = await openBucket(storage, chances(seed, 9), hear);
-  const env = {
-    PATH: process.env["PATH"],
-    NO_COLOR: "1",
-    XOTERO_BIND: address,
-    XOTERO_PUBLIC_URL: upstream,
-    XOTERO_DATABASE_URL: `postgres:///xotero?host=${home}&user=postgres`,
-    XOTERO_S3_ENDPOINT: bucket.origin,
-    XOTERO_S3_REGION: "us-east-1",
-    XOTERO_S3_BUCKET: "trial",
-    XOTERO_S3_ACCESS_KEY: keys.access,
-    XOTERO_S3_SECRET_KEY: keys.secret,
-    RUSTFS_CONSOLE_ENABLE: "false",
-    RUSTFS_CORS_ALLOWED_ORIGINS: "*",
-    RUST_LOG: "warn,rustfs=error",
-    HOME: home,
-  };
-  const start = (name: string, command: string, args: string[]) => {
-    const log = openSync(join(out, `${name}.log`), "a");
-    return spawn(command, args, { env, stdio: ["ignore", log, log] });
-  };
-  const sql = async (text: string, database = "xotero") => {
-    const args = ["--host", home, "--username=postgres", "--dbname", database, "--no-psqlrc"];
-    const options = { maxBuffer: 2 ** 30 };
-    const psql = [...args, "--set=ON_ERROR_STOP=1", "-A", "-t", "-c", text];
-    return (await run("psql", psql, options)).stdout.trim();
-  };
-  const postgres = new Service(
-    () =>
-      start("postgres", "postgres", [
-        ...["-D", join(home, "data"), "-k", home],
-        ...["-c", "listen_addresses=", "-c", "fsync=off"],
-      ]),
-    () => sql("select 1", "postgres"),
-  );
-  mkdirSync(join(home, "objects"));
-  const rustfs = new Service(
-    () =>
-      start("rustfs", "rustfs", [
-        ...["--address", addressOf(index, 9000)],
-        ...["--access-key", keys.access, "--secret-key", keys.secret],
-        join(home, "objects"),
-      ]),
-    async () => {
-      const response = await fetch(`${storage}/health/ready`);
-      if (!response.ok) {
-        throw new Error("the bucket is not ready");
-      }
-    },
-  );
-  const server = new Service(
-    () => start("xotero", "xotero", ["serve"]),
-    async () => {
-      const response = await fetch(`${upstream}/health/live`);
-      if (!response.ok) {
-        throw new Error("the server is not ready");
-      }
-    },
-  );
+  const servers = await openServer({
+    home,
+    logs: out,
+    index,
+    chance: chances(seed, 9),
+    note: hear,
+  });
+  const { origin: upstream, files: bucket, services, sql, xotero } = servers;
 
   async function ask<T>(method: string, path: string, body: unknown, token?: string): Promise<T> {
     const response = await fetch(upstream + path, {
@@ -369,29 +288,24 @@ async function trial(
   const login = (username: string, remember = true) =>
     ask<Tokens>("POST", "/v1/auth/login", { username, password, remember });
 
-  await run("initdb", ["--pgdata", join(home, "data"), "--username=postgres", "--auth=trust"]);
-  await Promise.all([postgres.start(), rustfs.start()]);
-  await patient(() => makeBucket(storage, "trial", keys));
-  await sql("create database xotero", "postgres");
-  writeFileSync(join(home, "password"), password);
-  const xotero = (...args: string[]) => run("xotero", args, { env });
-  const secret = ["--password-file", join(home, "password")];
-  await xotero("migrate");
-  await xotero("init", "--username", "ann", "--display-name", "Ann", ...secret);
-  const bob = await sql(`
-    with someone as (insert into users(username, display_name) values('bob', 'Bob') returning id),
-      home as (insert into library(kind) values('personal') returning id),
-      link as (insert into personal_libraries(user_id, library_id)
-        select someone.id, home.id from someone, home)
-    select id from someone`).then((text) => text.split("\n")[0] ?? "");
-  await xotero("user", "set-password", "--username", "bob", ...secret);
+  await servers.addUser("ann");
+  await servers.addUser("bob");
+  const bob = await sql("select id from users where username = 'bob'");
   await sql(auditSql);
   if (given.variant === "forgets outcomes") {
     await sql(forgetSql);
   }
-  await server.start();
 
-  let { accessToken: own } = await login("ann");
+  let own = "";
+  let renewsAt = 0;
+  // An access token of the server lasts 10 minutes.
+  const program = async () => {
+    if (Date.now() > renewsAt) {
+      ({ accessToken: own } = await login("ann"));
+      renewsAt = Date.now() + 300_000;
+    }
+    return own;
+  };
   const homeOf = async (username: string) =>
     (await sql(
       `select library_id from personal_libraries p join users u on u.id = p.user_id
@@ -402,7 +316,7 @@ async function trial(
     "POST",
     "/v1/groups",
     { groupID: crypto.randomUUID(), name: "Trial" },
-    own,
+    await program(),
   );
   const library = group.libraryID;
   const version = await sql(`select version from groups where id = '${group.groupID}'`);
@@ -411,7 +325,7 @@ async function trial(
     headers: {
       "Content-Type": "application/json",
       "Xotero-Client": "1",
-      Authorization: `Bearer ${own}`,
+      Authorization: `Bearer ${await program()}`,
       "If-Match": `"${version}"`,
     },
     body: JSON.stringify({ role: "member" }),
@@ -421,7 +335,8 @@ async function trial(
   async function send(commands: Command[]): Promise<Outcomes> {
     const batch: CommandBatch = { epoch, commands };
     seeded.push(...commands.map(({ id }) => id));
-    return patient(() => ask("POST", `/v1/libraries/${library}/commands`, batch, own));
+    const path = `/v1/libraries/${library}/commands`;
+    return patient(async () => ask("POST", path, batch, await program()));
   }
   const { outcomes } = await send(seeds());
   if (!outcomes.every(({ result }) => result === "applied")) {
@@ -465,37 +380,17 @@ async function trial(
   }
   const all = devices.map(open);
 
-  async function within<T>(ms: number, what: string, answer: Promise<T>): Promise<T> {
-    const stop = new AbortController();
-    const late = sleep(ms, null, { signal: stop.signal }).then(() => {
-      throw new Error(`${what} took more than ${ms} ms`);
-    });
-    try {
-      return await Promise.race([answer, late]);
-    } finally {
-      stop.abort();
-      late.catch(() => {});
-    }
-  }
-  function evaluate<K extends keyof Trial>(tab: Tab, name: K, args: Parameters<Trial[K]>) {
-    return tab.evaluate(
-      ([name, args]) =>
-        (window.trial[name] as (...args: unknown[]) => ReturnType<Trial[K]>)(...args),
-      [name, args] as [K, unknown[]],
-    );
-  }
   function use<K extends keyof Trial>(
     tab: Tab,
     name: K,
     ...args: Parameters<Trial[K]>
   ): Promise<Awaited<ReturnType<Trial[K]>>> {
-    return within(30_000, name, evaluate(tab, name, args));
+    // A browser syncs its own records of a new file many times, and a busy disk slows each sync.
+    const limit = name === "attach" ? "file" : name === "edit" ? "sync" : "page";
+    return askPage(tab, "trial", name, args, limit) as never;
   }
-  async function edit(tab: Tab, drafts: Many<Draft>, settles: CommandId[] = []) {
-    const waitsForPage = (await use(tab, "lists", library)) === "loading";
-    const limit = waitsForPage ? quietSeconds * 1000 : 30_000;
-    return within(limit, "edit", evaluate(tab, "edit", [library, drafts, settles]));
-  }
+  const edit = (tab: Tab, drafts: Many<Draft>, settles: CommandId[] = []) =>
+    use(tab, "edit", library, drafts, settles);
 
   const accountOf = (name: DeviceName) => homes[userOf(name)] as string as AccountDir;
   async function blankTab(context: Context, name: DeviceName): Promise<Tab> {
@@ -534,26 +429,16 @@ async function trial(
     device.tabs[at] = tab;
     await show(device, at);
   }
-  const launchBrowser = ({ profile }: Device) =>
-    playwright[browser].launchPersistentContext(profile, {
-      headless: true,
-      args: browser === "chromium" ? ["--no-sandbox"] : [],
-    });
+  const launchBrowser = ({ profile }: Device) => browsers.launch(profile);
   async function launch(device: Device): Promise<void> {
     device.context = await launchBrowser(device);
     await openTab(device, 0);
     await openTab(device, 1);
   }
   function killBrowser(device: Device): void {
-    const own = childrenOf(process.pid).filter((pid) =>
-      readFileSync(`/proc/${pid}/cmdline`, "utf8").includes(device.profile),
-    );
-    if (own.length !== 1) {
-      throw new Error(`${device.name} has ${own.length} browsers`);
-    }
+    killOwn(device.profile);
     device.context = null;
     device.tabs = [null, null];
-    own.forEach(killTree);
   }
   async function closeTab(device: Device, at: number): Promise<void> {
     const tab = device.tabs[at];
@@ -594,17 +479,17 @@ async function trial(
     const tab = tabs[shown] as Tab;
     const began = Date.now();
     let posted: number | null = null;
-    proxy.ill(name, 30_000);
+    proxy.ill(name, limits.sync);
     while ((await use(tab, "aside")) === 0) {
       if (posted === null && (proxy.counts["500 to commands from an ill server"] ?? 0) > 0) {
         posted = Date.now();
       }
-      const ends = posted === null ? began + quietSeconds * 1000 : posted + asideWithin;
+      const ends = posted === null ? began + limits.sync : posted + asideWithin;
       if (Date.now() > ends) {
         found.push({ rule: "the trial did its work", about: "no edit was put aside" });
         break;
       }
-      proxy.ill(name, 30_000);
+      proxy.ill(name, limits.sync);
       await sleep(500);
     }
     counts["milliseconds until the first post to the ill server"] = (posted ?? Date.now()) - began;
@@ -617,16 +502,15 @@ async function trial(
     proxy.tooOld(name, true);
     const isTold = async () => {
       const tab = tabs[shown];
-      return tab && (await use(tab, "state")).tooOld;
+      return tab != null && (await use(tab, "state")).tooOld;
     };
-    const ends = Date.now() + quietSeconds * 1000;
-    while (!(await isTold())) {
-      if (Date.now() > ends) {
-        found.push({ rule: "426 stops the sync", about: `${name} was not told` });
-        break;
-      }
-      await sleep(100);
-    }
+    await until(`${name} is too old`, isTold, "sync").catch((failure) => {
+      found.push({
+        rule: "426 stops the sync",
+        about: `${name} was not told`,
+        detail: `${failure}`,
+      });
+    });
     const heard = Date.now();
     proxy.tooOld(name, false);
     await sleep(2000);
@@ -649,14 +533,11 @@ async function trial(
       const tab = device.tabs[0] as Tab;
       const wrong = (about: string, detail?: unknown) =>
         found.push({ rule: "without the box nothing is written", about, detail });
-      await patient(async () => {
-        if ((await use(tab, "lists", library)) !== "loaded") {
-          throw new Error("the device without the box has not loaded the library");
-        }
-      });
+      const isLoaded = async () => (await use(tab, "lists", library)) === "loaded";
+      await until("the library on the device without the box", isLoaded, "sync");
       const item = await use(tab, "newRecord", library);
       const title = "Without the box";
-      proxy.offline(name, quietSeconds * 1000);
+      proxy.offline(name, limits.file);
       const answer = await edit(tab, [
         { type: "item.create", item, values: { type: "book", title } },
       ]);
@@ -666,11 +547,8 @@ async function trial(
       if (stored || saved) {
         wrong("an edit counts as saved before the server has it", { stored, saved });
       }
-      await patient(async () => {
-        if (!(await use(tab, "state")).saved) {
-          throw new Error("the edit without the box was not sent");
-        }
-      });
+      const isSaved = async () => (await use(tab, "state")).saved;
+      await until("the end of the edit without the box", isSaved, "sync");
       const held = await sql(
         `select value from cells where record_id = '${item}' and field = 'title'`,
       );
@@ -705,9 +583,7 @@ async function trial(
       chosen.push({ device, attachment, sha256: null, word });
       throw failure;
     };
-    // A browser syncs its own records of a new file many times, and a busy disk slows each sync.
-    const call = evaluate(tab, "attach", [library, attachment, base, word, padding]);
-    const attached = within(fileSeconds * 1000, "attach", call);
+    const attached = use(tab, "attach", library, attachment, base, word, padding);
     const { answer, sha256 } = await attached.catch(unheard);
     if (!answer.saved) {
       count(`not attached: ${answer.why}`);
@@ -726,7 +602,7 @@ async function trial(
   }
   const isFound = async (word: string, attachment: RecordId) => {
     const path = `/v1/libraries/${library}/search?q=${word}`;
-    const { attachments } = await ask<Matches>("GET", path, undefined, own);
+    const { attachments } = await ask<Matches>("GET", path, undefined, await program());
     return attachments.includes(attachment);
   };
   const fileOf = async (attachment: RecordId) => {
@@ -739,34 +615,27 @@ async function trial(
   async function travels(device: Device): Promise<void> {
     const wrong = (about: string, detail?: unknown) =>
       found.push({ rule: "a file chosen offline arrives", about, detail });
-    const until = async (what: string, holds: () => Promise<boolean>) => {
-      const ends = Date.now() + fileSeconds * 1000;
-      while (!(await holds().catch(() => false))) {
-        if (Date.now() > ends) {
-          throw new Error(`${what} did not happen in ${fileSeconds} seconds`);
-        }
-        await sleep(200);
-      }
-    };
+    const arrival = (what: string, holds: () => Promise<boolean>) =>
+      until(what, () => holds().catch(() => false), "file");
     const arrives = async (
       attachment: RecordId,
       { word, sha256 }: { word: string; sha256: Sha256 },
     ) => {
-      await until("the file at the server", async () => (await fileOf(attachment)) === sha256);
-      await until("the word in the search", () => isFound(word, attachment));
+      await arrival("the file at the server", async () => (await fileOf(attachment)) === sha256);
+      await arrival("the word in the search", () => isFound(word, attachment));
     };
     const tab = () => device.tabs[0] as Tab;
     try {
       const loaded = async () => (await use(tab(), "lists", library)) === "loaded";
-      await until("the library", loaded);
+      await arrival("the library", loaded);
       const { attachment, answer } = await newPaper(tab());
       seeded.push(...(answer.saved ? answer.fates.map(({ id }) => id) : []));
-      proxy.offline(traveller, fileSeconds * 1000);
+      proxy.offline(traveller, limits.file);
       const first = await attach(tab(), traveller, attachment, 3_000_000);
       killBrowser(device);
       device.context = await launchBrowser(device);
       await openTab(device, 0);
-      await until("the file in the state", async () => (await use(tab(), "state")).files === 1);
+      await arrival("the file in the state", async () => (await use(tab(), "state")).files === 1);
       if (
         first === null ||
         (await use(tab(), "file", library, attachment, false)) !== first.sha256
@@ -776,14 +645,14 @@ async function trial(
       }
       proxy.offline(traveller, 0);
       await arrives(attachment, first);
-      await until(
+      await arrival(
         "the file is no more on its way",
         async () => (await use(tab(), "state")).files === 0,
       );
       const opened = async () =>
         (await use(tab(), "file", library, attachment, true)) === first.sha256;
-      await until("the same bytes from the bucket", opened);
-      proxy.offline(traveller, fileSeconds * 1000);
+      await arrival("the same bytes from the bucket", opened);
+      proxy.offline(traveller, limits.file);
       if (!(await opened())) {
         wrong("a pinned file does not open offline");
       }
@@ -796,7 +665,7 @@ async function trial(
         return;
       }
       const { sha256 } = second;
-      await until(
+      await arrival(
         "the command of the file",
         async () => (proxy.counts["commands held back"] ?? 0) > 0,
       );
@@ -990,9 +859,9 @@ async function trial(
       await service.start();
     };
     return [
-      chain(times(4, ["kill the server", restarts(server)])),
-      chain(times(3, ["kill PostgreSQL", restarts(postgres)])),
-      chain(times(3, ["kill the bucket", restarts(rustfs)])),
+      chain(times(4, ["kill the server", restarts(services.xotero)])),
+      chain(times(3, ["kill PostgreSQL", restarts(services.postgres)])),
+      chain(times(3, ["kill the bucket", restarts(services.rustfs)])),
       ...all.map((device, d) => {
         const { name } = device;
         const either = () => (chance() < 0.5 ? 0 : 1);
@@ -1027,20 +896,23 @@ async function trial(
     ];
   }
 
-  async function filesArrive(): Promise<void> {
-    const ends = Date.now() + fileSeconds * 1000;
+  async function filesArrive(): Promise<boolean> {
     const tabs = all.flatMap((device) => device.tabs.flatMap((tab) => tab ?? []));
-    const left = async () => {
+    const isEmpty = async () => {
       const states = await Promise.all(tabs.map((tab) => use(tab, "state")));
-      return states.some(({ files }) => files > 0);
+      return states.every(({ files }) => files === 0);
     };
-    while ((await left()) && Date.now() < ends) {
-      await sleep(500);
+    try {
+      await until("the end of the files", isEmpty, "file");
+      return true;
+    } catch (failure) {
+      note(`${failure}`);
+      return false;
     }
   }
 
   async function quiet(): Promise<boolean> {
-    const ends = Date.now() + quietSeconds * 1000;
+    const ends = Date.now() + limits.sync;
     const tabs = all.flatMap((device) => device.tabs.flatMap((tab) => (tab === null ? [] : [tab])));
     const soon = async (all: (tab: Tab) => Promise<boolean>) => {
       while (Date.now() < ends) {
@@ -1097,18 +969,17 @@ async function trial(
       seconds,
       variant: given.variant,
       library,
-      server,
+      server: services.xotero,
       all,
       pool,
       use,
-      within,
       proxy,
     },
     path: "",
     ...{ sql, xotero, send, accountOf, launch, openTab, closeTab, killBrowser, killOnceTold },
-    ...{ count, note, bundle, patient, mint, itemId },
+    ...{ count, note, bundle, mint, itemId },
     enter: async () => {
-      ({ accessToken: own } = await login("ann"));
+      renewsAt = 0;
       epoch = (await sql("select epoch from instance")) as End["epoch"];
     },
     tokensOf: (name) => login(userOf(name)),
@@ -1117,7 +988,7 @@ async function trial(
     wrong: (rule, about, detail) => found.push({ rule, about, detail }),
   };
 
-  async function stored(): Promise<End["held"]> {
+  async function stored(isEqual: boolean): Promise<End["held"]> {
     const cells = await sql(
       `select coalesce(json_agg(json_build_object('attachment', record_id, 'value', value)), '[]')
        from cells where field = 'file'`,
@@ -1126,7 +997,7 @@ async function trial(
       attachment: cell.attachment,
       sha256: JSON.parse(cell.value).sha256 as Sha256,
     }));
-    const ends = Date.now() + quietSeconds * 1000;
+    const ends = Date.now() + (isEqual ? limits.sync : 0);
     return Promise.all(
       files.map(async ({ attachment, sha256 }) => {
         const word = chosen.find((one) => one.sha256 === sha256)?.word;
@@ -1135,7 +1006,7 @@ async function trial(
           await sleep(500);
         }
         const path = `/v1/libraries/${library}/files/${attachment}`;
-        const { url } = await ask<{ url: string }>("GET", path, undefined, own);
+        const { url } = await ask<{ url: string }>("GET", path, undefined, await program());
         const bytes = Buffer.from(await (await fetch(url)).arrayBuffer());
         return {
           attachment,
@@ -1167,7 +1038,7 @@ async function trial(
     const travelling = isPlain ? travels(far) : null;
     const chains = isPlain ? planned().map((chain) => chain()) : [];
     const more = await (isPlain ? sleep(seconds * 1000) : scenario.play(world));
-    const latest = Date.now() + quietSeconds * 1000;
+    const latest = Date.now() + limits.sync;
     while (told.length < seconds && Date.now() < latest) {
       await sleep(500);
     }
@@ -1178,11 +1049,10 @@ async function trial(
     await travelling;
     await Promise.all([...chains, ...editors]);
     const stopped = Date.now();
-    await filesArrive();
-    ({ accessToken: own } = await login("ann"));
-    const equal = await quiet();
+    const haveArrived = await filesArrive();
+    const equal = haveArrived && (await quiet());
     counts["milliseconds until the copies are equal"] = Date.now() - stopped;
-    const held = await stored();
+    const held = await stored(equal);
     const ends: End["devices"] = [];
     for (const { name, context, tabs } of all) {
       const reader = await blankTab(context as Context, name);
@@ -1209,7 +1079,7 @@ async function trial(
     writeFileSync(join(out, "end.json"), JSON.stringify(end));
     const faults = [...check(end), ...found];
     if (!equal) {
-      const about = `${quietSeconds} seconds`;
+      const about = `${limits.sync / 1000} seconds`;
       faults.unshift({ rule: "the copies become equal in time", about });
     }
     if (told.length < seconds) {
@@ -1238,11 +1108,8 @@ async function trial(
     writeFileSync(join(out, "warnings.txt"), warnings.join("\n"));
     await Promise.all(all.map(({ context }) => context?.close().catch(() => {})));
     proxy.close();
-    bucket.close();
     files.close();
-    await server.kill();
-    await rustfs.kill();
-    await postgres.kill();
+    await servers.close();
     await scenario?.close();
   }
 }
@@ -1282,7 +1149,7 @@ const results: Result[] = await Promise.all(
     .map((seed, index) => trial(seed, index, scenario?.(seed) ?? null).catch(broken(seed))),
 );
 childrenOf(process.pid).forEach(killTree);
-await rm(work, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+await removeFolder(work);
 let failed = false;
 for (const { seed, faults, counts } of results) {
   const rules: Record<string, number> = {};

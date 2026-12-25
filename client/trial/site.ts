@@ -101,6 +101,9 @@ export class Site {
   }
 
   async start(): Promise<void> {
+    if (this.#server !== null) {
+      return;
+    }
     const server = https.createServer(this.#tls, ({ url = "/", headers }, response) => {
       const path = new URL(url, this.origin).pathname;
       this.asked.push(path);
@@ -148,6 +151,7 @@ interface Hold {
 export class Way {
   readonly origin: string;
   readonly asked: string[] = [];
+  readonly answers: string[] = [];
   readonly #upstream: string;
   #server: http.Server | null = null;
   #hold: Hold | null = null;
@@ -171,6 +175,10 @@ export class Way {
     const { method = "GET", url = "/", headers } = request;
     const what = `${method} ${url.split("?")[0]}`;
     this.asked.push(what);
+    response.once("close", () => {
+      const isWhole = response.writableFinished;
+      this.answers.push(`${what} ${isWhole ? response.statusCode : "cut"}`);
+    });
     if (this.cut?.test(what)) {
       request.socket.destroy();
       return;

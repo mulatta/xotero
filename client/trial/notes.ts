@@ -1,32 +1,31 @@
-import { readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { readFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { crc32, deflateSync } from "node:zlib";
 import { call, type Server } from "../src/api/call.ts";
 import type { LibraryId, RecordId } from "../src/api/generated.ts";
-import { limits } from "../src/api/generated.ts";
+import { limits as bytes } from "../src/api/generated.ts";
 import { attacks, mulberry, nested } from "../test/hostile.ts";
 import { line, pdf } from "../test/pdf.ts";
+import type { Tab } from "./browser.ts";
 import {
   choose,
   create,
   gridOf,
+  groupIn,
+  isOpen,
   lineOf,
   newId,
-  options,
   paneOf,
-  password,
   press,
+  programIn,
   type Sent,
-  Stage,
   select,
-  synced,
-  type Tab,
-  type Trial,
-  until,
+  ScreenTrial as Trial,
   write,
 } from "./devices.ts";
+import { bounds, limits, until } from "./limits.ts";
+import { options, report, Stage, synced } from "./stage.ts";
 
 declare global {
   interface Window {
@@ -61,17 +60,23 @@ const names = [
   "pictures",
 ] as const;
 type Name = (typeof names)[number];
-const stage = await Stage.open("notes", given, {
+const stage = await Stage.open(given, {
+  name: "notes",
   names,
-  devices: 3,
-  hasClipboard: true,
+  sites: 3,
+  isOpen,
+  launch:
+    given.browser === "chromium" ? { permissions: ["clipboard-read", "clipboard-write"] } : {},
   prepare: () => {
     const ranBy: string[] = [];
     window.ranBy = ranBy;
     Object.defineProperty(window, "ran", { value: (name: string) => ranBy.push(name) });
   },
 });
-const { browser, server, faults, program, programOf, group } = stage;
+const { server, programOf } = stage;
+const browser = stage.browser.name;
+const program = programIn.bind(null, stage);
+const group = groupIn.bind(null, stage);
 
 const measured: string[] = [];
 const spread = (all: readonly number[]) => {
@@ -293,7 +298,7 @@ async function hostileNotes(at: Trial): Promise<void> {
   const device = at.device(0);
   const to = await program(at.user);
   const reader = await programOf(at.user);
-  const longest = nested(limits.noteTextBytes - 64);
+  const longest = nested(bytes.noteTextBytes - 64);
   const all = [...attacks, { name: "the longest note of nesting", html: longest }];
   const item = newId<RecordId>();
   const notes = all.map(({ name, html }) => ({ name, html, note: newId<RecordId>() }));
@@ -314,6 +319,7 @@ async function hostileNotes(at: Trial): Promise<void> {
   await until(
     "each note below its item",
     async () => (await paneOf(tab).locator("[data-child]").count()) === notes.length,
+    "sync",
   );
   await synced(tab);
   await paneOf(tab)
@@ -325,7 +331,7 @@ async function hostileNotes(at: Trial): Promise<void> {
       const shown = await tab.evaluate(() => document.querySelector(".pane .note-text") !== null);
       return shown && (await paneOf(tab).getByText("on its way").count()) === 0;
     },
-    120_000,
+    "sync",
   );
   await sleep(2_000);
   const before = device.requests.length;
@@ -370,7 +376,7 @@ async function hostileNotes(at: Trial): Promise<void> {
   at.equal(asked, [], "no note asks the network");
   at.holds(edited > 50, "most hostile notes open through the question", edited);
   at.holds(
-    Math.max(...times) < 10_000,
+    Math.max(...times) < bounds.noteOpens,
     "each note opens in time",
     times.toSorted((a, b) => b - a).slice(0, 5),
   );
@@ -407,7 +413,7 @@ async function hostilePaste(at: Trial): Promise<void> {
   );
   const took = Date.now() - began;
   at.equal(await tab.evaluate(unsound), [], "pasted and harmless: 10 MB of nesting");
-  at.holds(took < 20_000, "10 MB of nesting are pasted in time", took);
+  at.holds(took < bounds.pastes, "10 MB of nesting are pasted in time", took);
   await editorOf(tab).press(`${MOD}+a`);
   await editorOf(tab).press("Backspace");
   await tab.keyboard.type("still usable");
@@ -531,17 +537,24 @@ async function byKeyboard(at: Trial): Promise<void> {
   await key("Enter");
   await tab.getByText("A link needs a web address").waitFor();
   await key("Escape");
-  const inNote = await editorOf(tab).evaluate((element) => element === document.activeElement);
-  at.holds(inNote, "Escape leaves the address for the note");
-  await key("Alt+F10");
-  const inBar = await tab.evaluate(
-    () => document.activeElement?.closest("[role=toolbar]") !== null,
+  await at.becomes(
+    () => editorOf(tab).evaluate((element) => element === document.activeElement),
+    (is) => is,
+    "Escape leaves the address for the note",
   );
-  at.holds(inBar, "a key reaches the bar of the editor");
+  await key("Alt+F10");
+  await at.becomes(
+    () => tab.evaluate(() => document.activeElement?.closest("[role=toolbar]") !== null),
+    (is) => is,
+    "a key reaches the bar of the editor",
+  );
   await key("ArrowRight");
   await key("ArrowRight");
-  const label = await tab.evaluate(() => document.activeElement?.getAttribute("aria-label"));
-  at.equal(label, "Italic (Ctrl+I)", "the arrows move along the bar");
+  await at.becomesEqual(
+    () => tab.evaluate(() => document.activeElement?.getAttribute("aria-label")),
+    "Italic (Ctrl+I)",
+    "the arrows move along the bar",
+  );
   await key("Escape");
   await saved(tab);
   await tab.keyboard.type("!");
@@ -600,16 +613,22 @@ async function byKeyboard(at: Trial): Promise<void> {
   await at.named(tab, "a note in the editor");
   await synced(tab);
   await openNote(other, "Reading notes");
-  await until("the words that were typed when the note was left, on the second device", async () =>
-    (await textOfEditor(other).catch(() => "")).includes("! hidden away left"),
+  await until(
+    "the words that were typed when the note was left, on the second device",
+    async () => (await textOfEditor(other).catch(() => "")).includes("! hidden away left"),
+    "sync",
   ).catch(async () => {
     at.holds(false, "a note that is left is saved", await textOfEditor(other).catch(() => ""));
   });
-  await until("the same note on the second device", async () => {
-    return (
-      (await htmlOfEditor(other).catch(() => "")) === (await htmlOfEditor(tab).catch(() => "x"))
-    );
-  }).catch(async () => {
+  await until(
+    "the same note on the second device",
+    async () => {
+      return (
+        (await htmlOfEditor(other).catch(() => "")) === (await htmlOfEditor(tab).catch(() => "x"))
+      );
+    },
+    "sync",
+  ).catch(async () => {
     at.equal(
       await htmlOfEditor(other),
       await htmlOfEditor(tab),
@@ -647,8 +666,8 @@ async function pastedText(at: Trial): Promise<void> {
     ((await gridOf(tab).getAttribute("aria-label")) ?? "").endsWith("Shelf"),
   );
   await newNote(tab);
-  at.equal(
-    await gridOf(tab).getAttribute("aria-label"),
+  await at.becomesEqual(
+    () => gridOf(tab).getAttribute("aria-label"),
     "Items in All items",
     "a new note is shown where it is, and no collection holds a note",
   );
@@ -706,7 +725,7 @@ async function pastedText(at: Trial): Promise<void> {
   await editorOf(tab).press(`${MOD}+z`);
   at.holds(!(await htmlOfEditor(tab)).includes("middle"), "undo takes pasted text back");
   await clear();
-  const room = limits.noteTextBytes;
+  const room = bytes.noteTextBytes;
   await paste(tab, { text: "n".repeat(Math.floor(room * 0.95)) });
   await saved(tab);
   await paneOf(tab).getByText("fills 9").waitFor();
@@ -716,8 +735,9 @@ async function pastedText(at: Trial): Promise<void> {
   await clear();
   await tab.keyboard.type("short again");
   await saved(tab);
-  at.holds(
-    (await paneOf(tab).getByText("too long").count()) === 0,
+  await at.becomesEqual(
+    () => paneOf(tab).getByText("too long").count(),
+    0,
     "a shorter note is saved again",
   );
 }
@@ -805,6 +825,7 @@ async function images(at: Trial): Promise<void> {
   await until(
     "the note below its item on the second device",
     async () => (await paneOf(other).locator(".kind-note").count()) === 1,
+    "sync",
   );
   await paneOf(other)
     .locator(".children li")
@@ -816,6 +837,7 @@ async function images(at: Trial): Promise<void> {
     async () =>
       JSON.stringify(await picturesOf(other)) ===
       JSON.stringify(Array.from({ length: count }, () => ["blob", true])),
+    "sync",
   ).catch(async () => {
     at.equal(await picturesOf(other), shownOffline, "the second device shows each image");
   });
@@ -841,7 +863,11 @@ async function images(at: Trial): Promise<void> {
   await again.locator("#pane-back").click();
   const children = paneOf(again).locator(".children li");
   await children.first().waitFor();
-  at.equal(await children.count(), 1, "the item lists its note and none of the images");
+  await at.becomesEqual(
+    () => children.count(),
+    1,
+    "the item lists its note and none of the images",
+  );
   const note = await children.locator(".child").getAttribute("data-child");
   const below = await server.sql(
     `select string_agg(quote_literal(record_id), ',') from cells
@@ -867,21 +893,22 @@ async function images(at: Trial): Promise<void> {
   await until(
     "the images gone with their note at the server",
     async () => (await filesOfNote()) === "0",
+    "sync",
   );
   at.equal(await decideOf(again).count(), 0, "the server refuses no deletion of a note");
 }
 
 async function withoutFiles(at: Trial): Promise<void> {
   const owner = `${at.user}owner`;
-  await server.addUser(owner, password);
+  await server.addUser(owner);
   await group(owner, at.user, { libraryEditing: "members", fileEditing: "none" });
   const tab = await at.device(0).open(at.user);
   const offer = () => paneOf(tab).getByRole("button", { name: "Image", exact: true }).count();
   await newNote(tab);
-  at.equal(await offer(), 1, "a library with the right to files offers to add an image");
+  await at.becomesEqual(offer, 1, "a library with the right to files offers to add an image");
   await tab.getByRole("button", { name: /^Group / }).click();
   await newNote(tab);
-  at.equal(await offer(), 0, "a library without the right to files does not offer it");
+  await at.becomesEqual(offer, 0, "a library without the right to files does not offer it");
   await tab.keyboard.type("No picture ");
   await drop(tab, [fileOf("dropped.png", "image/png", png(40, 40, 5))]);
   await tab
@@ -1000,8 +1027,10 @@ async function newer(at: Trial): Promise<void> {
 
   await typeAtEnd(other, " by two");
   await saved(other);
-  await until("a note without a cursor follows the newer version", async () =>
-    (await textOfEditor(tab)).includes("by two"),
+  await until(
+    "a note without a cursor follows the newer version",
+    async () => (await textOfEditor(tab)).includes("by two"),
+    "sync",
   );
   at.equal(await noticeOf(tab).count(), 0, "a note that follows says nothing");
 
@@ -1023,13 +1052,13 @@ async function newer(at: Trial): Promise<void> {
   await until("the newer version on request", async () =>
     (await textOfEditor(tab)).includes("again"),
   );
-  at.equal(await noticeOf(tab).count(), 0, "the notice goes with the newer version");
+  await at.becomesEqual(() => noticeOf(tab).count(), 0, "the notice goes with the newer version");
   await at.focused(tab, "after the button for the newer version went away");
   await synced(tab);
 
   await editorOf(tab).click();
   await tab.keyboard.press(`${MOD}+End`);
-  await paste(tab, { text: ` unsaved ${"m".repeat(Math.floor(limits.noteTextBytes * 1.05))}` });
+  await paste(tab, { text: ` unsaved ${"m".repeat(Math.floor(bytes.noteTextBytes * 1.05))}` });
   await paneOf(tab).getByText("This note is too long to be saved").waitFor();
   await typeAtEnd(other, " once more");
   await saved(other);
@@ -1052,15 +1081,18 @@ async function newer(at: Trial): Promise<void> {
   await saved(tab);
   await typeAtEnd(other, " theirs");
   await saved(other);
-  await until("the text of the second device at the server", async () =>
-    ((await textOf(await programOf(at.user), to.library, note)) ?? "").includes("theirs"),
+  await until(
+    "the text of the second device at the server",
+    async () =>
+      ((await textOf(await programOf(at.user), to.library, note)) ?? "").includes("theirs"),
+    "sync",
   );
   await one.connect(tab, true);
   await paneOf(tab).getByText("so the server did not take your text").waitFor();
   at.holds((await textOfEditor(tab)).endsWith("mine"), "the text of the user stays in the editor");
   await decideOf(tab).waitFor();
-  at.equal(
-    await decideOf(tab).locator(".badge").innerText(),
+  await at.becomesEqual(
+    () => decideOf(tab).locator(".badge").innerText(),
     "1",
     "the refused text waits for a decision",
   );
@@ -1084,11 +1116,10 @@ async function newer(at: Trial): Promise<void> {
   await paneOf(tab).getByRole("button", { name: "Decide" }).first().click();
   const mine = tab.getByRole("region", { name: "Your version" });
   await mine.first().waitFor();
-  const latest = await mine.allInnerTexts();
-  at.holds(
-    latest.length === 1 && latest[0]?.includes("Written anew") === true,
+  await at.becomes(
+    () => mine.allInnerTexts(),
+    (latest) => latest.length === 1 && latest[0]?.includes("Written anew") === true,
     "the change has the latest text of the user",
-    latest,
   );
   const before = await tab.locator(".decide-earlier").allInnerTexts();
   at.holds(
@@ -1099,10 +1130,13 @@ async function newer(at: Trial): Promise<void> {
   await at.named(tab, "a refused note with an earlier text");
   await at.picture(tab, "earlier-text");
   const theirs = tab.getByRole("region", { name: "On the server now" }).first();
-  at.holds((await theirs.innerText()).includes("theirs"), "the place shows the text of the server");
+  await at.becomes(
+    () => theirs.innerText(),
+    (text) => text.includes("theirs"),
+    "the place shows the text of the server",
+  );
   await tab.getByRole("button", { name: "Use my version" }).click();
-  await until("the decision", async () => (await waitingOf(tab)) === 0, 5_000).catch(() => {});
-  at.equal(await waitingOf(tab), 0, "one decision ends the change with all its texts");
+  await at.becomesEqual(() => waitingOf(tab), 0, "one decision ends the change with all its texts");
   await synced(tab);
   const chosen = (await textOf(await programOf(at.user), to.library, note)) ?? "";
   at.holds(chosen.includes("Written anew"), "the server has the latest text of the user", chosen);
@@ -1132,13 +1166,17 @@ async function away(at: Trial): Promise<void> {
   }
   const began = Date.now();
   await to.send({ type: "record.trash", record: note, trashed: true, base: null });
-  await until("the note of the device is in the trash", async () => {
-    if ((await editorOf(tab).count()) === 0) {
-      return true;
-    }
-    await key();
-    return false;
-  });
+  await until(
+    "the note of the device is in the trash",
+    async () => {
+      if ((await editorOf(tab).count()) === 0) {
+        return true;
+      }
+      await key();
+      return false;
+    },
+    "sync",
+  );
   const took = Date.now() - began;
   await paneOf(tab).getByText("This entry is in the trash").waitFor();
   const words = typed.slice(0, -1).join("");
@@ -1146,7 +1184,7 @@ async function away(at: Trial): Promise<void> {
   await until(
     "the words that were typed when the note went away, at the server",
     async () => ((await textOf(reader, to.library, note)) ?? "").includes(words),
-    20_000,
+    "sync",
   ).catch(async () => {
     at.holds(false, "a note that goes away is saved", {
       words,
@@ -1156,7 +1194,11 @@ async function away(at: Trial): Promise<void> {
     });
   });
   await synced(tab);
-  at.holds((await shownOf(tab).innerText()).includes(words), "the note in the trash has the words");
+  await at.becomes(
+    () => shownOf(tab).innerText(),
+    (text) => text.includes(words),
+    "the note in the trash has the words",
+  );
   at.equal(await decideOf(tab).count(), 0, "nothing waits for a decision");
 }
 
@@ -1281,8 +1323,11 @@ async function conflicts(at: Trial): Promise<void> {
   await other.keyboard.press("Delete");
   await other.getByText("1 entry moved to the trash").waitFor();
   await press(other, "All items");
-  await until("the text of the second device at the server", async () =>
-    ((await textOf(reader, to.library, note as RecordId)) ?? "").includes("Their words"),
+  await until(
+    "the text of the second device at the server",
+    async () =>
+      ((await textOf(reader, to.library, note as RecordId)) ?? "").includes("Their words"),
+    "sync",
   );
   await sleep(1_500);
   await synced(other);
@@ -1295,7 +1340,7 @@ async function conflicts(at: Trial): Promise<void> {
       const badge = decideOf(tab).locator(".badge");
       return (await badge.count()) === 1 && (await badge.innerText()) === "8";
     },
-    60_000,
+    "sync",
   ).catch(async (error: unknown) => {
     await decideOf(tab).click();
     const there = await tab.locator(".decide-entry h3").allInnerTexts();
@@ -1305,9 +1350,9 @@ async function conflicts(at: Trial): Promise<void> {
   const entries = tab.locator(".decide-entry");
   const entry = (text: string | RegExp) => entries.filter({ hasText: text }).first();
   await until("the list of the changes", async () => (await entries.count()) === 8);
-  const titles = await tab.locator(".decide-entry h3").allInnerTexts();
-  at.equal(
-    titles.toSorted(),
+  const titles = async () => (await tab.locator(".decide-entry h3").allInnerTexts()).toSorted();
+  await at.becomesEqual(
+    titles,
     [
       "File refused.txt for “refused.txt”",
       "Link between an entry that is no longer on this device and “Other paper”",
@@ -1320,7 +1365,7 @@ async function conflicts(at: Trial): Promise<void> {
     ].toSorted(),
     "each kept change has a line",
   );
-  const whole = await tab.locator(".decide").innerText();
+  const whole = () => tab.locator(".decide").innerText();
   for (const text of [
     "Another device changed it first.",
     "The entry or the entry above it was deleted.",
@@ -1331,7 +1376,7 @@ async function conflicts(at: Trial): Promise<void> {
     "My library",
     "Made on 20",
   ]) {
-    at.holds(whole.includes(text), `the place says: ${text}`, whole.slice(0, 3_000));
+    await at.becomes(whole, (all) => all.includes(text), `the place says: ${text}`);
   }
   const versionBelow = () =>
     server.sql(
@@ -1346,6 +1391,7 @@ async function conflicts(at: Trial): Promise<void> {
   await until(
     "a restore that is taken again gives the note below a new version",
     async () => (await versionBelow()) !== before,
+    "sync",
   ).catch(() =>
     at.holds(false, "a restore that is taken again gives the note below a new version", before),
   );
@@ -1354,13 +1400,13 @@ async function conflicts(at: Trial): Promise<void> {
     sides.getByRole("region", { name: "Your version" }),
     sides.getByRole("region", { name: "On the server now" }),
   ];
-  at.equal(
-    await mine.locator("mark.differs").allInnerTexts(),
+  await at.becomesEqual(
+    () => mine.locator("mark.differs").allInnerTexts(),
     ["My own"],
     "the words of the user are marked",
   );
-  at.equal(
-    await theirs.locator("mark.differs").allInnerTexts(),
+  await at.becomesEqual(
+    () => theirs.locator("mark.differs").allInnerTexts(),
     ["Their"],
     "the words of the server are marked",
   );
@@ -1385,18 +1431,22 @@ async function conflicts(at: Trial): Promise<void> {
   await until("the change is settled", async () => (await entries.count()) === 6);
   await sides.getByRole("button", { name: "Keep the version of the server" }).click();
   at.equal(await entries.count(), 6, "nothing goes before the user confirms");
-  at.holds(
-    await sides
-      .getByRole("button", { name: "Cancel" })
-      .evaluate((button) => button === document.activeElement),
+  await at.becomes(
+    () =>
+      sides
+        .getByRole("button", { name: "Cancel" })
+        .evaluate((button) => button === document.activeElement),
+    (is) => is,
     "the question before a deletion has the focus on Cancel",
   );
   await at.picture(tab, "decide-sure");
   await sides.getByRole("button", { name: "Cancel" }).click();
-  at.holds(
-    await sides
-      .getByRole("button", { name: "Keep the version of the server" })
-      .evaluate((button) => button === document.activeElement),
+  await at.becomes(
+    () =>
+      sides
+        .getByRole("button", { name: "Keep the version of the server" })
+        .evaluate((button) => button === document.activeElement),
+    (is) => is,
     "Cancel gives the focus back",
   );
   await sides.getByRole("button", { name: "Keep the version of the server" }).click();
@@ -1531,7 +1581,11 @@ async function annotations(at: Trial): Promise<void> {
   await markOf(other, goes).getByRole("button", { name: "Delete", exact: true }).click();
   await other.getByText("Deleted, 1").click();
   await markOf(other, goes).getByRole("button", { name: "Delete for good" }).click();
-  await until("one mark on the second device", async () => (await marksOf(other).count()) === 1);
+  await until(
+    "one mark on the second device",
+    async () => (await marksOf(other).count()) === 1,
+    "sync",
+  );
   await synced(other);
 
   await one.connect(tab, true);
@@ -1539,17 +1593,17 @@ async function annotations(at: Trial): Promise<void> {
   await until(
     "both changes of annotations wait for a decision",
     async () => (await badge.count()) === 1 && (await badge.innerText()) === "2",
-    60_000,
+    "sync",
   );
   await tab
     .getByText(/^An annotation of this library was deleted for good before the server had your/)
-    .waitFor({ timeout: 60_000 });
+    .waitFor({ timeout: limits.sync });
   await markOf(tab, stays)
     .getByText("The server did not take your change of the comment:")
     .waitFor();
-  at.equal(
-    await refusedOf(tab).count(),
-    Number(await badge.innerText()),
+  await at.becomes(
+    async () => [await refusedOf(tab).count(), Number(await badge.innerText())],
+    ([listed, counted]) => listed === counted,
     "the reader lists as many changes as the sidebar counts",
   );
   await at.picture(tab, "reader-refused");
@@ -1564,23 +1618,23 @@ async function annotations(at: Trial): Promise<void> {
   await toDecide.click();
   const entries = tab.locator(".decide-entry");
   await until("both changes in the place to decide", async () => (await entries.count()) === 2);
-  at.equal(await reader.count(), 0, "the button of the reader closes the file");
-  at.equal(
-    await focusOf(),
+  await at.becomesEqual(() => reader.count(), 0, "the button of the reader closes the file");
+  await at.becomesEqual(
+    focusOf,
     `Comment of the annotation “${quote}” in “Rivers.pdf”`,
     "the focus is on the first change of the file that was open",
   );
-  at.equal(
-    (await tab.locator(".decide-entry h3").allInnerTexts()).toSorted(),
+  await at.becomesEqual(
+    async () => (await tab.locator(".decide-entry h3").allInnerTexts()).toSorted(),
     [
       "Comment of an annotation that is no longer on this device",
       `Comment of the annotation “${quote}” in “Rivers.pdf”`,
     ].toSorted(),
     "a change of an annotation has a line that names it and its file",
   );
-  const whole = await tab.locator(".decide").innerText();
+  const whole = () => tab.locator(".decide").innerText();
   for (const text of ["Mine, offline", "Theirs", "Mine under a mark that goes"]) {
-    at.holds(whole.includes(text), `the place says: ${text}`, whole.slice(0, 2_000));
+    await at.becomes(whole, (all) => all.includes(text), `the place says: ${text}`);
   }
   await at.named(tab, "the changes of annotations to decide");
   await at.picture(tab, "decide-annotations");
@@ -1590,7 +1644,7 @@ async function annotations(at: Trial): Promise<void> {
     .dblclick();
   await until("the comment is taken again", async () => (await entries.count()) === 1);
   await at.focused(tab, "after the comment was taken again");
-  at.equal(await badge.innerText(), "1", "the sidebar counts what is left");
+  await at.becomesEqual(() => badge.innerText(), "1", "the sidebar counts what is left");
 
   await tab.locator(".sidebar .entry-button").first().click();
   await select(tab, "Rivers");
@@ -1628,15 +1682,15 @@ async function annotations(at: Trial): Promise<void> {
     async () => (await entries.count()) === 1,
   );
   at.equal(asked.length, 1, "a reader with nothing to lose asks nothing");
-  at.equal(
-    await focusOf(),
+  await at.becomesEqual(
+    focusOf,
     "Changes to decide",
     "the focus is on the place when no change there names the file",
   );
   await tab.keyboard.press("Tab");
-  at.equal(await focusOf(), "Give up my change", "the keys go on from the place");
+  await at.becomesEqual(focusOf, "Give up my change", "the keys go on from the place");
   await tab.keyboard.press("Enter");
-  at.equal(await focusOf(), "Cancel", "the question before a deletion has the focus");
+  await at.becomesEqual(focusOf, "Cancel", "the question before a deletion has the focus");
   await tab.keyboard.press("Shift+Tab");
   await tab.keyboard.press("Enter");
   await tab.getByText("No change waits for a decision.").waitFor();
@@ -1646,11 +1700,15 @@ async function annotations(at: Trial): Promise<void> {
   await select(tab, "Rivers");
   await read(tab, 1);
   await markOf(tab, stays).getByText("Mine, shorter").waitFor();
-  at.equal(await refusedOf(tab).count(), 0, "a decided change leaves the list of the reader");
-  at.equal(await toDecide.count(), 0, "the reader has no button when nothing waits");
+  await at.becomesEqual(
+    () => refusedOf(tab).count(),
+    0,
+    "a decided change leaves the list of the reader",
+  );
+  await at.becomesEqual(() => toDecide.count(), 0, "the reader has no button when nothing waits");
   await synced(tab);
   at.equal(await decideOf(tab).count(), 0, "a second click on a decision made no other change");
-  await markOf(other, stays).getByText("Mine, shorter").waitFor({ timeout: 60_000 });
+  await markOf(other, stays).getByText("Mine, shorter").waitFor({ timeout: limits.sync });
 }
 
 async function killed(at: Trial): Promise<void> {
@@ -1706,7 +1764,7 @@ async function killed(at: Trial): Promise<void> {
     const ms = lost[0] === undefined ? 0 : end - lost[0].began;
     lostMs.push(ms);
     lostChars.push(lost.reduce((sum, { token }) => sum + token.length, 0));
-    at.holds(ms <= 5_000 + 2_500, "a kill costs the typing of the last seconds at most", {
+    at.holds(ms <= bounds.typingLost, "a kill costs the typing of the last seconds at most", {
       run,
       ms,
       rest,
@@ -1740,7 +1798,7 @@ async function large(at: Trial): Promise<void> {
   const paragraph = () =>
     `<p>${Array.from({ length: 90 }, () => words[Math.floor(random() * words.length)]).join(" ")}.</p>`;
   let text = "<h1>The longest note</h1>";
-  while (text.length < limits.noteTextBytes * 0.97) {
+  while (text.length < bytes.noteTextBytes * 0.97) {
     text += paragraph();
   }
   text += "<p>the last line</p>";
@@ -1762,7 +1820,7 @@ async function large(at: Trial): Promise<void> {
         (await editorOf(tab).count()) === 1
       );
     },
-    120_000,
+    "sync",
   );
   const runs = Number(given.runs);
   const opens: number[] = [];
@@ -1827,7 +1885,11 @@ async function large(at: Trial): Promise<void> {
     keysAtStart.push(...(await keyTimes()));
     const began = Date.now();
     await saved(tab);
-    at.holds(Date.now() - began < 15_000, "the large note is saved in time", Date.now() - began);
+    at.holds(
+      Date.now() - began < bounds.noteSaves,
+      "the large note is saved in time",
+      Date.now() - began,
+    );
   }
   await paneOf(tab)
     .getByText(/fills 9\d%/)
@@ -1840,7 +1902,7 @@ async function large(at: Trial): Promise<void> {
     "the edits of the large note reach the server",
   );
   at.holds(
-    stored.length > limits.noteTextBytes * 0.97,
+    stored.length > bytes.noteTextBytes * 0.97,
     "the large note keeps its length",
     stored.length,
   );
@@ -1854,7 +1916,7 @@ async function large(at: Trial): Promise<void> {
   measured.push(said);
   console.log(said);
   at.holds(
-    Math.max(...keysAtEnd, ...keysAtStart) < 2_000,
+    Math.max(...keysAtEnd, ...keysAtStart) < bounds.keyShows,
     "a key in the large note reaches the screen",
     said,
   );
@@ -1962,7 +2024,7 @@ async function nothingLost(at: Trial): Promise<void> {
     await at.device(device).connect(tab, true);
   }
   for (const tab of tabs) {
-    await tab.getByText(/Nothing waits for the server/).waitFor({ timeout: 90_000 });
+    await tab.getByText(/Nothing waits for the server/).waitFor({ timeout: limits.sync });
   }
   const texts = [
     (await textOf(reader, to.library, first)) ?? "",
@@ -1981,7 +2043,10 @@ async function nothingLost(at: Trial): Promise<void> {
       continue;
     }
     await decide.click();
-    await tab.locator(".decide-entry").first().waitFor();
+    await until("every change to decide", async () => {
+      const many = await tab.locator(".decide-entry").count();
+      return many > 0 && many === (await waitingOf(tab));
+    });
     const mine = await tab
       .locator('.decide-entry [aria-label="Your version"], .decide-values dd:first-of-type')
       .allInnerTexts();
@@ -2017,26 +2082,8 @@ const scenarios: Partial<Record<Name, (at: Trial) => Promise<void>>> = {
   "a large note": large,
   "a note without the right to files": withoutFiles,
   "the changes of an annotation": annotations,
-  pictures,
+  ...(given.pictures === undefined ? {} : { pictures }),
 };
 
-const waiting = names.filter((name) =>
-  given.only === ""
-    ? name !== "pictures" || given.pictures !== undefined
-    : given.only.split(",").includes(name),
-);
-const passed = await stage.run(waiting, scenarios);
-const said = `${browser}\n${passed.join("\n")}\n${measured.join("\n")}`;
-if (given.out !== undefined) {
-  writeFileSync(join(stage.out, "result.txt"), said);
-}
-console.log(said);
-const shown = new Map<string, number>();
-for (const { scenario, about, detail } of faults) {
-  const count = (shown.get(scenario) ?? 0) + 1;
-  shown.set(scenario, count);
-  if (count <= 8) {
-    console.log(`WRONG ${scenario}: ${about}\n  ${JSON.stringify(detail)?.slice(0, 1_500)}`);
-  }
-}
-process.exit(faults.length === 0 ? 0 : 1);
+await stage.run(scenarios, (name) => new Trial(stage, name));
+report(given, [stage], measured);

@@ -1,6 +1,5 @@
 import { readFile } from "node:fs/promises";
 import http from "node:http";
-import https from "node:https";
 import type { AddressInfo } from "node:net";
 import { extname, join, normalize } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -73,18 +72,15 @@ export interface Proxy {
   close(): void;
 }
 
-export async function listen(
-  handler: http.RequestListener,
-  tls: https.ServerOptions | null = null,
-): Promise<http.Server> {
-  const server = tls === null ? http.createServer(handler) : https.createServer(tls, handler);
+export async function listen(handler: http.RequestListener): Promise<http.Server> {
+  const server = http.createServer(handler);
   server.listen(0, "127.0.0.1");
   await new Promise((ready) => server.once("listening", ready));
   return server;
 }
 
 export const originOf = (server: http.Server) =>
-  `${server instanceof https.Server ? "https" : "http"}://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 
 export function closeServer(server: http.Server): void {
   server.close();
@@ -391,10 +387,8 @@ export interface Files {
   close(): void;
 }
 
-export async function openFiles(
-  folder: string,
-  tls: https.ServerOptions | null = null,
-): Promise<Files> {
+export async function openFiles(folder: string, ...servers: string[]): Promise<Files> {
+  const allowed = [policy, ...servers].join(" ");
   const server = await listen((request, response) => {
     const path = normalize(new URL(request.url ?? "/", "http://files").pathname);
     const ahead = path.startsWith("/ahead/");
@@ -402,12 +396,12 @@ export async function openFiles(
     readFile(join(folder, name === "/" ? "index.html" : name)).then(
       (file) => {
         const type = types[extname(name)] ?? "text/html";
-        response.writeHead(200, { "Content-Type": type, "Content-Security-Policy": policy });
+        response.writeHead(200, { "Content-Type": type, "Content-Security-Policy": allowed });
         const before = type === "text/javascript" ? traced + (ahead ? aheadClock : "") : "";
         response.end(before === "" ? file : before + file);
       },
       () => response.writeHead(404).end(),
     );
-  }, tls);
+  });
   return { origin: originOf(server), close: () => closeServer(server) };
 }

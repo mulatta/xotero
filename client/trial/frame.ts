@@ -1,92 +1,60 @@
-import { execFile } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { parseArgs, promisify } from "node:util";
+import { parseArgs } from "node:util";
 import type { Plugin } from "vite";
-import { call, type Server } from "../src/api/call.ts";
+import { call } from "../src/api/call.ts";
 import type { Command, LibraryId, RecordId } from "../src/api/generated.ts";
 import { nextEdits } from "../test/migrations/next.ts";
-import { addressOf, childrenOf, killTree, openServer } from "./place.ts";
+import { askPage, type Context, type Tab } from "./browser.ts";
+import { limits, until } from "./limits.ts";
+import { addressOf } from "./place.ts";
 import { closeServer, listen, originOf } from "./proxy.ts";
 import { update } from "./restore.ts";
-import { buildClient, Site, Way } from "./site.ts";
+import { buildClient, Way } from "./site.ts";
+import { Device, options, report, Stage, say, synced, Trial } from "./stage.ts";
 import type { Screen } from "./test-screen.tsx";
-
-interface Locator {
-  click(): Promise<void>;
-  check(): Promise<void>;
-  fill(value: string): Promise<void>;
-  waitFor(options?: { state?: "visible" | "hidden"; timeout?: number }): Promise<void>;
-  count(): Promise<number>;
-  innerText(): Promise<string>;
-}
-interface Tab {
-  goto(url: string): Promise<unknown>;
-  reload(): Promise<unknown>;
-  evaluate<R, A = undefined>(work: (given: A) => R, given?: A): Promise<Awaited<R>>;
-  waitForFunction(work: () => boolean): Promise<unknown>;
-  waitForURL(url: RegExp | string): Promise<void>;
-  getByRole(role: string, options?: { name?: string | RegExp }): Locator;
-  getByLabel(text: string | RegExp): Locator;
-  getByText(text: string | RegExp): Locator;
-  url(): string;
-  addInitScript(script: () => void): Promise<void>;
-  screenshot(options: { path: string; fullPage?: boolean }): Promise<unknown>;
-  setViewportSize(size: { width: number; height: number }): Promise<void>;
-  emulateMedia(options: { colorScheme: "light" | "dark" }): Promise<void>;
-  on(event: "pageerror", heard: (error: Error) => void): void;
-  on(event: "console", heard: (said: { type(): string; text(): string }) => void): void;
-  on(event: "dialog", heard: (dialog: { accept(): Promise<void> }) => void): void;
-  readonly keyboard: { press(key: string): Promise<void> };
-  close(): Promise<void>;
-}
-interface Session {
-  send(method: string, given: object): Promise<unknown>;
-}
-interface Context {
-  newPage(): Promise<Tab>;
-  newCDPSession(tab: Tab): Promise<Session>;
-  waitForEvent(event: "page"): Promise<Tab>;
-  addInitScript(script: () => void): Promise<void>;
-  close(): Promise<void>;
-}
-interface Launcher {
-  launchPersistentContext(profile: string, options: object): Promise<Context>;
-}
 
 const { values: given } = parseArgs({
   options: {
-    browser: { type: "string", default: "chromium" },
-    only: { type: "string", default: "" },
-    client: { type: "string" },
+    ...options,
     items: { type: "string", default: "200" },
     starts: { type: "string", default: "2" },
-    pictures: { type: "string" },
-    out: { type: "string" },
   },
 });
-const browser = given.browser === "firefox" ? "firefox" : "chromium";
-const driver = process.env["PLAYWRIGHT_DRIVER"];
-if (driver === undefined) {
-  throw new Error("PLAYWRIGHT_DRIVER is not set");
-}
-const { default: playwright }: { default: Record<typeof browser, Launcher> } = await import(
-  join(driver, "index.mjs")
-);
-
-const work = mkdtempSync(join(tmpdir(), "frame-"));
-const out = given.out ?? join(work, "out");
-mkdirSync(out, { recursive: true });
-const patience = 60_000;
-const password = "correct horse battery";
-const dropped =
-  /^Failed to load resource|favicon\.ico|Cross-Origin Request Blocked: .*CORS request did not succeed|WebSocket|ERR_CONNECTION|NetworkError|service worker|ServiceWorker/i;
-
-const faults: { scenario: string; about: string; detail?: unknown }[] = [];
 const numbers: Record<string, number | number[]> = {};
+
+const names = [
+  "a start offline",
+  "scripts in a note",
+  "an update that is killed",
+  "an update waits for its tabs",
+  "an older page",
+  "a build that does not start",
+  "a client that is too old",
+  "without the box",
+  "the end of a session and of a copy",
+  "two accounts",
+  "a file",
+  "a start offline with many items",
+  "what the headers forbid",
+  "what the screens say",
+  "a first install that is cut",
+  "a first install that the server refuses for a while",
+  "a first install that finds another build",
+  "an update of the worker alone",
+  "an update on a full disk",
+] as const;
+type Name = (typeof names)[number];
+const heading = (tab: Tab, name: string | RegExp) =>
+  tab.getByRole("heading", { name }).waitFor({ timeout: limits.sync });
+const stage = await Stage.open(given, {
+  name: "frame",
+  names,
+  isOpen: (tab) => heading(tab, "My library"),
+});
+const { packaged, server } = stage;
+const browser = stage.browser.name;
 
 const replaced =
   (file: RegExp, from: string | RegExp, to: string): (() => Plugin[]) =>
@@ -114,13 +82,14 @@ const both =
   (...parts: (() => Plugin[])[]) =>
   () =>
     parts.flatMap((part) => part());
+const inWork = (name: string) => join(stage.work, name);
 const folders = {
-  first: join(work, "first"),
-  second: join(work, "second"),
-  third: join(work, "third"),
-  schema: join(work, "schema"),
-  worker: join(work, "worker"),
-  broken: join(work, "broken"),
+  first: inWork("first"),
+  second: inWork("second"),
+  third: inWork("third"),
+  schema: inWork("schema"),
+  worker: inWork("worker"),
+  broken: inWork("broken"),
 };
 const speaking = (n: number) =>
   both(
@@ -138,158 +107,48 @@ const builds: Record<keyof typeof folders, () => Plugin[]> = {
     replaced(/src\/main\.tsx$/, "const root =", 'throw new Error("a broken build");\nconst root ='),
   ),
 };
-const site = (n: number) => addressOf(10 + n, 8443);
-const names = [
-  "a start offline",
-  "scripts in a note",
-  "an update that is killed",
-  "an update waits for its tabs",
-  "an older page",
-  "a build that does not start",
-  "a client that is too old",
-  "without the box",
-  "the end of a session and of a copy",
-  "two accounts",
-  "a file",
-  "a start offline with many items",
-  "what the headers forbid",
-  "what the screens say",
-  "a first install that is cut",
-  "a first install that the server refuses for a while",
-  "a first install that finds another build",
-  "an update of the worker alone",
-  "an update on a full disk",
-] as const;
-type Name = (typeof names)[number];
-
-const [key, cert] = [join(work, "key.pem"), join(work, "cert.pem")];
-const hosts = names.map((_, n) => `IP:${site(n).split(":")[0]}`).join(",");
-await promisify(execFile)("openssl", [
-  ...["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes"],
-  ...["-subj", "/CN=trial", "-addext", `subjectAltName=${hosts}`, "-days", "2"],
-  ...["-keyout", key, "-out", cert],
-]);
-const tls = { key: readFileSync(key), cert: readFileSync(cert) };
 for (const name of Object.keys(folders) as (keyof typeof folders)[]) {
   await buildClient(folders[name], builds[name]);
 }
-const packaged = given.client ?? join(work, "packaged");
-if (given.client === undefined) {
-  await buildClient(packaged);
-}
-const home = join(work, "server");
-mkdirSync(home);
-const server = await openServer({
-  home,
-  logs: out,
-  uiOrigins: names.map((_, n) => `https://${site(n)}`).join(","),
-});
 
 async function count(which: string): Promise<number> {
   return Number(await server.sql(`select count(*) from cells where ${which}`));
 }
 
-class Scenario {
-  readonly name: Name;
-  readonly user: string;
-  readonly site: Site;
-  readonly way: Way;
-  readonly #profile: string;
-  #context: Context | null = null;
-  #isExpected = dropped;
+class Scenario extends Trial {
+  readonly #device = new Device(this);
 
-  constructor(name: Name) {
-    const n = names.indexOf(name);
-    this.name = name;
-    this.user = `user${n}`;
-    this.#profile = join(work, `profile-${n}`);
-    this.way = new Way(addressOf(100 + n), server.origin);
-    const addresses = { api: this.way.origin, bucket: server.bucket };
-    this.site = new Site(site(n), folders.first, addresses, tls);
-  }
-
-  holds(isRight: boolean, about: string, detail?: unknown): void {
-    if (!isRight) {
-      faults.push({ scenario: this.name, about, detail });
-    }
-  }
-
-  expects(more: RegExp): void {
-    this.#isExpected = new RegExp(`${this.#isExpected.source}|${more.source}`, "i");
-  }
-
-  async until(what: string, holds: () => boolean | Promise<boolean>, ms = patience): Promise<void> {
-    const ends = Date.now() + ms;
-    while (!(await holds())) {
-      if (Date.now() > ends) {
-        throw new Error(`${what} did not happen in ${ms / 1000} seconds`);
-      }
-      await sleep(50);
-    }
-  }
-
-  async online(): Promise<void> {
-    await Promise.all([this.site.start(), this.way.start()]);
-  }
-
-  offline(): void {
-    this.site.stop();
-    this.way.stop();
-  }
-
-  async launch(): Promise<void> {
-    this.#context = await playwright[browser].launchPersistentContext(this.#profile, {
-      headless: true,
-      ignoreHTTPSErrors: true,
-      args: browser === "chromium" ? ["--no-sandbox", "--ignore-certificate-errors"] : [],
-    });
-    // Chromium calls itself offline in the sandbox of Nix, which has the loopback only.
-    await this.#context.addInitScript(() => {
-      Object.defineProperty(navigator, "onLine", { get: () => window.isOffline !== true });
-    });
+  constructor(name: string) {
+    super(stage, name);
+    this.site.folder = folders.first;
   }
 
   get context(): Context {
-    if (this.#context === null) {
-      throw new Error("no browser runs");
-    }
-    return this.#context;
+    return this.#device.context;
   }
 
-  async tab(path = "/"): Promise<Tab> {
-    const tab = await this.context.newPage();
-    const heard = (text: string) => {
-      this.holds(this.#isExpected.test(text), "a page has no error", text);
-    };
-    tab.on("pageerror", (error) => heard(String(error)));
-    tab.on("console", (said) => said.type() === "error" && heard(said.text()));
-    await tab.goto(this.site.origin + path);
-    return tab;
+  launch(): Promise<void> {
+    return this.#device.launch();
   }
 
-  async signIn(tab: Tab, remember = true, user = this.user): Promise<void> {
-    await tab.getByRole("button", { name: /^Sign in/ }).click();
-    await tab.waitForURL(/\/v1\/auth\/authorize\?/);
-    await tab.getByLabel("Username").fill(user);
-    await tab.getByLabel("Password").fill(password);
-    if (remember) {
-      await tab.getByLabel("Remember this device").check();
-    }
-    await this.picture(tab, "login-page-of-the-server");
-    await tab.getByRole("button", { name: "Log in" }).click();
-    await this.isOpen(tab);
+  tab(path = "/"): Promise<Tab> {
+    return this.#device.newTab(path);
   }
 
-  async isOpen(tab: Tab): Promise<void> {
-    await tab.getByRole("heading", { name: "My library" }).waitFor({ timeout: patience });
+  signIn(tab: Tab, remember = true, user = this.user): Promise<void> {
+    return this.#device.signIn(tab, user, remember);
   }
 
-  async loaded(tab: Tab): Promise<void> {
-    await tab.getByText("The library is loaded").waitFor({ timeout: patience });
+  isOpen(tab: Tab): Promise<void> {
+    return heading(tab, "My library");
+  }
+
+  loaded(tab: Tab): Promise<void> {
+    return tab.getByText("The library is loaded").waitFor({ timeout: limits.sync });
   }
 
   async kept(tab: Tab): Promise<void> {
-    await this.until("a stored client", () =>
+    await until("a stored client", () =>
       tab.evaluate(async () => {
         const found = await navigator.serviceWorker.getRegistration();
         return found?.active?.state === "activated";
@@ -304,25 +163,16 @@ class Scenario {
   }
 
   notice(tab: Tab, title: string | RegExp): Promise<void> {
-    return tab.getByRole("heading", { name: title }).waitFor({ timeout: patience });
+    return heading(tab, title);
   }
 
-  async use<K extends keyof Screen>(
+  use<K extends keyof Screen>(
     tab: Tab,
     name: K,
     ...args: Parameters<Screen[K]>
   ): Promise<Awaited<ReturnType<Screen[K]>>> {
-    const answer = tab.evaluate(
-      ([name, given]) => {
-        const all = window.screenOfTrial as unknown as Record<string, (...a: unknown[]) => unknown>;
-        return all[name]?.(...given);
-      },
-      [name, args] as [string, unknown[]],
-    );
-    const late = sleep(patience, null, { ref: false }).then(() => {
-      throw new Error(`${name} got no answer`);
-    });
-    return (await Promise.race([answer, late])) as never;
+    const limit = name === "attach" ? "file" : "page";
+    return askPage(tab, "screenOfTrial", name, args, limit) as never;
   }
 
   async fill(tab: Tab, word: string, many: number): Promise<void> {
@@ -334,7 +184,7 @@ class Scenario {
 
   async arrive(word: string, many: number): Promise<void> {
     const which = `field = 'title' and value like '"${word} %'`;
-    await this.until(`${many} edits at the server`, async () => (await count(which)) >= many);
+    await until(`${many} edits at the server`, async () => (await count(which)) >= many, "sync");
     this.holds((await count(which)) === many, "an edit arrives once", word);
   }
 
@@ -354,47 +204,8 @@ class Scenario {
     }, visible);
   }
 
-  async connect(tab: Tab, isOnline: boolean): Promise<void> {
-    await tab.evaluate((isOnline) => {
-      window.isOffline = !isOnline;
-      window.dispatchEvent(new Event(isOnline ? "online" : "offline"));
-    }, isOnline);
-  }
-
-  async picture(tab: Tab, name: string): Promise<void> {
-    if (given.pictures === undefined) {
-      return;
-    }
-    mkdirSync(given.pictures, { recursive: true });
-    for (const colorScheme of ["light", "dark"] as const) {
-      await tab.emulateMedia({ colorScheme });
-      for (const width of [1440, 1024]) {
-        await tab.setViewportSize({ width, height: width === 1440 ? 900 : 768 });
-        const file = `${name}-${colorScheme}-${width}-${browser}.png`;
-        await tab.screenshot({ path: join(given.pictures, file) });
-      }
-    }
-  }
-
-  async closeBrowser(): Promise<void> {
-    await this.#context?.close();
-    this.#context = null;
-  }
-
   killBrowser(): void {
-    const own = childrenOf(process.pid).filter((pid) =>
-      readFileSync(`/proc/${pid}/cmdline`, "utf8").includes(this.#profile),
-    );
-    if (own.length !== 1) {
-      throw new Error(`${this.name} has ${own.length} browsers`);
-    }
-    this.#context = null;
-    own.forEach(killTree);
-  }
-
-  async finish(): Promise<void> {
-    await this.closeBrowser().catch(() => {});
-    this.offline();
+    this.#device.killBrowser();
   }
 }
 
@@ -409,7 +220,7 @@ async function startsOffline(at: Scenario): Promise<void> {
   await at.kept(tab);
   numbers["bytes of the whole client, with gzip"] = at.site.sent;
   await at.notice(tab, "My library");
-  await tab.getByText("Nothing waits for the server").waitFor({ timeout: patience });
+  await synced(tab);
   await at.picture(tab, "library");
   const kept = await tab.evaluate(async () => {
     const found: string[] = [];
@@ -438,10 +249,10 @@ async function startsOffline(at: Scenario): Promise<void> {
   const again = await at.tab();
   await at.isOpen(again);
   at.holds(at.site.asked.length === asked, "a start offline asks nobody");
-  await at.connect(again, false);
+  await say(again, false);
   await at.notice(again, "You are offline");
   await at.picture(again, "offline");
-  await at.connect(again, true);
+  await say(again, true);
 
   const next = new Way(addressOf(200), server.origin);
   await next.start();
@@ -449,20 +260,20 @@ async function startsOffline(at: Scenario): Promise<void> {
   await at.site.start();
   await again.goto(at.site.origin);
   await at.isOpen(again);
-  await at.until("the new address on the device", async () => {
+  await until("the new address on the device", async () => {
     const settings = await again.evaluate(async () => (await fetch("/config.json")).text());
     return settings.includes(next.origin);
   });
   await again.goto(at.site.origin);
   await at.isOpen(again);
-  await at.until("a request to the new address", () => next.asked.length > 0);
+  await until("a request to the new address", () => next.asked.length > 0);
 
   at.site.policy = () => null;
   for (let start = 0; start < 2; start += 1) {
     const { length } = at.site.asked;
     await again.goto(at.site.origin);
     await at.isOpen(again);
-    await at.until("a question for the settings", () =>
+    await until("a question for the settings", () =>
       at.site.asked.slice(length).includes("/config.json"),
     );
     await sleep(500);
@@ -473,7 +284,7 @@ async function startsOffline(at: Scenario): Promise<void> {
     const { length } = at.site.asked;
     await again.goto(at.site.origin);
     await at.isOpen(again);
-    await at.until("a question for the settings", () =>
+    await until("a question for the settings", () =>
       at.site.asked.slice(length).includes("/config.json"),
     );
     await sleep(500);
@@ -513,27 +324,36 @@ async function scriptsInNotes(at: Scenario): Promise<void> {
     at.holds(answer.saved, "a note is stored", answer);
     notes.push(note);
   }
-  const ran = async () => {
+  const ran = () => tab.evaluate(() => (window.ran ?? []).sort());
+  const refusedAndRan = async () => {
     const refused = await at.use(tab, "putAsHtml", notes);
     await sleep(1_000);
-    return { refused, ran: await tab.evaluate(() => (window.ran ?? []).sort()) };
+    return { refused, ran: await ran() };
   };
-  const control = await ran();
-  at.holds(
-    control.ran.length === values.length,
+  await at.use(tab, "putAsHtml", notes);
+  await at.becomes(
+    ran,
+    ({ length }) => length === values.length,
     "every note runs its script without the policy",
-    control,
   );
   const again = async () => {
     await tab.goto(at.site.origin);
     await at.loaded(tab);
-    await sleep(1_000);
+    await until("the policy of now on the device", () =>
+      tab.evaluate(async () => {
+        const policies = ["/config.json", "/text"].map(async (path) =>
+          (await fetch(path)).headers.get("Content-Security-Policy"),
+        );
+        const [kept, sent] = await Promise.all(policies);
+        return kept === sent;
+      }),
+    );
     await tab.goto(at.site.origin);
     await at.loaded(tab);
   };
   at.site.policy = (policy) => policy.replace(/; require-trusted-types-for.*/, "");
   await again();
-  const without = await ran();
+  const without = await refusedAndRan();
   at.holds(
     without.ran.length === 0 && without.refused.length === 0,
     "the policy stops a script of a note that is in the page",
@@ -541,7 +361,7 @@ async function scriptsInNotes(at: Scenario): Promise<void> {
   );
   at.site.policy = (policy) => policy;
   await again();
-  const sent = await ran();
+  const sent = await refusedAndRan();
   at.holds(
     sent.ran.length === 0 && sent.refused.length === values.length,
     "a browser with trusted types takes no note as HTML",
@@ -550,7 +370,7 @@ async function scriptsInNotes(at: Scenario): Promise<void> {
   at.offline();
   await tab.goto(at.site.origin);
   await at.loaded(tab);
-  const offline = await ran();
+  const offline = await refusedAndRan();
   at.holds(
     offline.ran.length === 0 && offline.refused.length === values.length,
     "the stored client has the policy too",
@@ -568,7 +388,7 @@ const nameOf = (folder: string) =>
 
 async function onBuild(at: Scenario, tab: Tab, folder: string): Promise<void> {
   const wanted = nameOf(folder);
-  await at.until("the new build in a tab", async () => {
+  await until("the new build in a tab", async () => {
     return (await at.build(tab).catch(() => "")) === wanted;
   });
   await at.loaded(tab);
@@ -605,14 +425,14 @@ async function killedUpdate(at: Scenario): Promise<void> {
   await press(one, "Update now");
   let died = 0;
   for (const after of [0, 150, 300]) {
-    await at.until("the start of the migration", watching.begins);
+    await until("the start of the migration", watching.begins);
     await sleep(after);
     at.killBrowser();
     await at.launch();
     watching = await observer(at);
     const tab = await at.tab();
     const isOpen = async () => (await tab.getByText("The library is loaded").count()) > 0;
-    await at.until("the next start", async () => (await watching.begins()) || (await isOpen()));
+    await until("the next start", async () => (await watching.begins()) || (await isOpen()));
     if (!(await watching.begins())) {
       break;
     }
@@ -739,7 +559,7 @@ async function olderPage(at: Scenario): Promise<void> {
 
   at.site.old = folders.first;
   const old = await at.tab("/old/");
-  await old.getByText(/A newer version/).waitFor({ timeout: patience });
+  await old.getByText(/A newer version/).waitFor();
   await at.picture(old, "older-page");
   await sleep(1_000);
   await at.fill(one, "after", 2);
@@ -760,7 +580,7 @@ async function brokenBuild(at: Scenario): Promise<void> {
   await at.askForUpdate(one);
   await at.notice(one, isReady);
   await press(one, "Update now");
-  await one.getByText("xotero is starting").waitFor({ timeout: patience });
+  await one.getByText("xotero is starting").waitFor();
   await at.picture(one, "a-build-that-does-not-start");
   at.site.folder = folders.second;
   at.way.cut = null;
@@ -781,7 +601,7 @@ async function tooOld(at: Scenario): Promise<void> {
   await at.fill(one, "later", 2);
   await at.picture(one, "too-old");
   await press(one, "Look for the update");
-  await at.until("the end of a look without an update", () =>
+  await until("the end of a look without an update", () =>
     one.evaluate(() =>
       [...document.querySelectorAll("button:enabled")].some(
         ({ textContent }) => textContent === "Look for the update",
@@ -791,14 +611,14 @@ async function tooOld(at: Scenario): Promise<void> {
   at.site.folder = folders.second;
   await press(one, "Look for the update");
   await at.notice(one, "This version is too old for the server");
-  await one.getByRole("button", { name: "Update now" }).waitFor({ timeout: patience });
+  await one.getByRole("button", { name: "Update now" }).waitFor();
   const looks = () => at.site.asked.filter((path) => path === "/sw.js").length;
   const before = looks();
   await press(one, "Update now");
   await onBuild(at, one, folders.second);
   await Promise.all([at.arrive("early", 2), at.arrive("later", 2)]);
 
-  await at.until("the look that a browser takes after a start", () => looks() > before);
+  await until("the look that a browser takes after a start", () => looks() > before);
   await sleep(1_000);
   const own = looks();
   at.site.folder = folders.third;
@@ -806,7 +626,7 @@ async function tooOld(at: Scenario): Promise<void> {
   await at.fill(one, "last", 1);
   await at.notice(one, "This version is too old for the server");
   // Chromium looks again by itself after 30 seconds.
-  await at.until("the look of the client after a 426", () => looks() > own, 10_000);
+  await until("the look of the client after a 426", () => looks() > own, "look");
   await press(one, "Update now");
   await onBuild(at, one, folders.third);
   await at.arrive("last", 1);
@@ -839,18 +659,21 @@ async function withoutTheBox(at: Scenario): Promise<void> {
   await at.picture(tab, "online-only");
   at.way.cut = /\/commands$/;
   await at.fill(tab, "guest", 1);
-  await tab.getByText("1 change waits for the server").waitFor({ timeout: patience });
+  await tab.getByText("1 change waits for the server").waitFor();
   const left = await storage(tab);
   at.holds(left.length === 0, "nothing is written without the box", left);
   await press(tab, "Sign out");
   await tab.getByRole("dialog", { name: "Sign out and lose 1 change?" }).waitFor();
   await press(tab, "Cancel");
   await tab.getByRole("dialog").waitFor({ state: "hidden" });
-  const focused = await tab.evaluate(() => document.activeElement?.textContent);
-  at.holds(focused === "Sign out", "a dialog gives the focus back", focused);
+  await at.becomesEqual(
+    () => tab.evaluate(() => document.activeElement?.textContent),
+    "Sign out",
+    "a dialog gives the focus back",
+  );
   at.way.cut = null;
   await at.arrive("guest", 1);
-  await tab.getByText("Nothing waits for the server").waitFor({ timeout: patience });
+  await synced(tab);
   await press(tab, /^Hide/);
   await press(tab, "Sign out");
   await tab.getByRole("dialog", { name: "Sign out?" }).waitFor();
@@ -858,20 +681,11 @@ async function withoutTheBox(at: Scenario): Promise<void> {
   await tab.getByText("Everything is on the server.").waitFor();
   await tab.keyboard.press("Tab");
   await tab.keyboard.press("Enter");
-  await tab.getByText("You are signed out.").waitFor({ timeout: patience });
-}
-
-async function programOf(user: string): Promise<Server> {
-  const body = { username: user, password, remember: false };
-  const login = await call({ origin: server.origin, token: null }, "login", { body });
-  if (!login.ok) {
-    throw new Error(`the login of a program: ${JSON.stringify(login.failure)}`);
-  }
-  return { origin: server.origin, token: login.answer.accessToken };
+  await tab.getByText("You are signed out.").waitFor();
 }
 
 async function accountPage(user: string) {
-  const to = await programOf(user);
+  const to = await stage.programOf(user);
   const listed = await call(to, "sessions", {});
   const id = listed.ok
     ? listed.answer.find((one) => one.remember && one.copyOrder === undefined)?.id
@@ -899,19 +713,19 @@ async function theEnd(at: Scenario): Promise<void> {
   await at.notice(tab, "You are signed out, and 2 changes wait");
   at.way.stop();
   await press(tab, "Sign in");
-  await tab.getByText(/The server did not answer/).waitFor({ timeout: patience });
+  await tab.getByText(/The server did not answer/).waitFor();
   await at.isOpen(tab);
   await at.way.start();
   const health = at.way.hold(/^GET \/health\/live$/);
   await press(tab, "Sign in");
   await health.caught;
   await tab.getByText(/The server did not answer/).waitFor({ state: "hidden" });
-  await tab.getByText(/The server did not answer/).waitFor({ timeout: patience });
+  await tab.getByText(/The server did not answer/).waitFor();
   health.release();
   await at.signIn(tab);
   at.way.cut = null;
   await at.arrive("mine", 2);
-  await tab.getByText("Nothing waits for the server").waitFor({ timeout: patience });
+  await synced(tab);
 
   at.way.cut = /\/commands$/;
   await at.fill(tab, "lost", 1);
@@ -927,7 +741,7 @@ async function theEnd(at: Scenario): Promise<void> {
   await tab.getByRole("dialog").waitFor({ state: "hidden" });
   await (await accountPage(at.user)).order();
   for (const each of [tab, two]) {
-    await each.getByText(/2 changes had not reached the server/).waitFor({ timeout: patience });
+    await each.getByText(/2 changes had not reached the server/).waitFor();
   }
   await at.picture(tab, "copy-deleted-by-order");
   at.way.cut = null;
@@ -952,12 +766,12 @@ async function theEnd(at: Scenario): Promise<void> {
   await tab.getByText(/Everything is on the server/).waitFor();
   await tab.keyboard.press("Tab");
   await tab.keyboard.press("Enter");
-  await tab.getByText(/The copy on this device is deleted/).waitFor({ timeout: patience });
+  await tab.getByText(/The copy on this device is deleted/).waitFor();
 }
 
 async function twoAccounts(at: Scenario): Promise<void> {
   const other = `${at.user}b`;
-  await server.addUser(other, password);
+  await server.addUser(other);
   await at.launch();
   const one = await at.tab();
   await at.signIn(one);
@@ -986,7 +800,7 @@ async function twoAccounts(at: Scenario): Promise<void> {
   );
   at.way.cut = null;
   await at.arrive("visitor", 1);
-  await at.until("the end of the work", async () => (await at.use(guest, "state")).saved);
+  await until("the end of the work", async () => (await at.use(guest, "state")).saved);
   await sleep(2_000);
   at.holds((await at.build(guest)) === before, "a tab that stores nothing keeps its session");
 
@@ -998,9 +812,10 @@ async function twoAccounts(at: Scenario): Promise<void> {
   await at.loaded(one);
   at.holds((await at.use(one, "library")) === own, "a reload opens the same account", own);
   const next = await at.tab();
-  await next.getByRole("heading", { name: "Choose an account" }).waitFor({ timeout: patience });
-  at.holds(
-    (await next.getByRole("button", { name: /^Account / }).count()) === 2,
+  await next.getByRole("heading", { name: "Choose an account" }).waitFor();
+  await at.becomesEqual(
+    () => next.getByRole("button", { name: /^Account / }).count(),
+    2,
     "the device lists both accounts",
   );
   await at.picture(next, "choose-an-account");
@@ -1017,9 +832,9 @@ async function aFile(at: Scenario): Promise<void> {
   await at.loaded(tab);
   const { attachment, size, answer } = await at.use(tab, "attach", text);
   at.holds(answer.saved, "a file is stored", answer);
-  const to = await programOf(at.user);
+  const to = await stage.programOf(at.user);
   const library = (await at.use(tab, "library")) as LibraryId;
-  await at.until("the text of the file at the server", async () => {
+  await until("the text of the file at the server", async () => {
     const found = await call(to, "search", { params: { library }, query: { q: text } });
     return found.ok && found.answer.attachments.includes(attachment);
   });
@@ -1033,7 +848,7 @@ const newId = () => {
 };
 
 async function createAt(user: string, items: { item: string; title: string }[]): Promise<void> {
-  const to = await programOf(user);
+  const to = await stage.programOf(user);
   const listed = await call(to, "libraries", {});
   const [library] = listed.ok ? listed.answer.libraries : [];
   if (!listed.ok || library === undefined) {
@@ -1063,7 +878,7 @@ async function manyItems(at: Scenario): Promise<void> {
   await at.signIn(tab);
   await at.loaded(tab);
   await at.kept(tab);
-  await at.until("a quiet sync", async () => (await at.use(tab, "list", items)).total === items);
+  await until("a quiet sync", async () => (await at.use(tab, "list", items)).total === items);
   at.offline();
   const took = { page: [] as number[], open: [] as number[], list: [] as number[] };
   for (let start = 0; start < Number(given.starts); start += 1) {
@@ -1090,44 +905,58 @@ async function headersForbid(at: Scenario): Promise<void> {
   await at.launch();
   const tab = await at.tab();
   await tab.getByRole("heading", { name: "Sign in to xotero" }).waitFor();
-  const refused = await tab.evaluate(async (away) => {
-    const found = new Set<string>();
-    document.addEventListener("securitypolicyviolation", ({ effectiveDirective }) => {
-      found.add(effectiveDirective.replace(/-(elem|attr)$/, ""));
-    });
-    const put = <K extends keyof HTMLElementTagNameMap>(tag: K, given: Record<string, string>) => {
-      const element = document.createElement(tag);
-      for (const [name, value] of Object.entries(given)) {
-        element.setAttribute(name, value);
-      }
-      document.body.append(element);
-      return element;
-    };
-    put("iframe", { src: "/blank" });
-    put("object", { data: "/blank" });
-    put("img", { src: `${away}/image` });
-    put("audio", { src: `${away}/sound`, preload: "auto" });
-    put("style", {}).textContent = "p { color: red }";
-    fetch(`${away}/v1/libraries`).catch(() => {});
-    try {
-      new Worker(URL.createObjectURL(new Blob([""])));
-    } catch {}
-    // The evaluate of a browser driver may use eval under any policy, a timer may not.
-    setTimeout(() => {
-      globalThis.eval("1");
-    });
-    put("base", { href: `${away}/` });
-    await new Promise((resolve) => setTimeout(resolve, 1_000));
-    try {
-      put("form", { action: `${location.origin}/blank` }).submit();
-    } catch {}
-    await new Promise((resolve) => setTimeout(resolve, 1_000));
-    return [...found].sort();
-  }, away);
   const wanted = [
     ...["base-uri", "connect-src", "form-action", "frame-src", "img-src", "media-src"],
     ...["object-src", "script-src", "style-src", "worker-src"],
   ];
+  const refused = await tab.evaluate(
+    async ([away, wanted, ms]) => {
+      const found = new Set<string>();
+      document.addEventListener("securitypolicyviolation", ({ effectiveDirective }) => {
+        found.add(effectiveDirective.replace(/-(elem|attr)$/, ""));
+      });
+      const put = <K extends keyof HTMLElementTagNameMap>(
+        tag: K,
+        given: Record<string, string>,
+      ) => {
+        const element = document.createElement(tag);
+        for (const [name, value] of Object.entries(given)) {
+          element.setAttribute(name, value);
+        }
+        document.body.append(element);
+        return element;
+      };
+      put("iframe", { src: "/blank" });
+      put("object", { data: "/blank" });
+      put("img", { src: `${away}/image` });
+      put("audio", { src: `${away}/sound`, preload: "auto" });
+      put("style", {}).textContent = "p { color: red }";
+      fetch(`${away}/v1/libraries`).catch(() => {});
+      try {
+        new Worker(URL.createObjectURL(new Blob([""])));
+      } catch {}
+      // The evaluate of a browser driver may use eval under any policy, a timer may not.
+      setTimeout(() => {
+        globalThis.eval("1");
+      });
+      put("base", { href: `${away}/` });
+      const rest = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+      const all = async (directives: readonly string[]) => {
+        const ends = performance.now() + ms;
+        while (!directives.every((one) => found.has(one)) && performance.now() < ends) {
+          await rest(50);
+        }
+      };
+      await all(wanted.filter((one) => one !== "form-action"));
+      try {
+        put("form", { action: `${location.origin}/blank` }).submit();
+      } catch {}
+      await all(wanted);
+      await rest(1_000);
+      return [...found].sort();
+    },
+    [away, wanted, limits.page] as const,
+  );
   at.holds(refused.join() === wanted.join(), "the policy refuses each thing", refused);
 
   const text = await tab.evaluate(async () => {
@@ -1147,27 +976,31 @@ async function headersForbid(at: Scenario): Promise<void> {
     response.writeHead(200, { "Content-Type": "text/html" });
     response.end(`<!doctype html><iframe src="${at.site.origin}/"></iframe>`);
   });
-  const loads = async () => {
+  const framed = async () => {
     const { length } = at.site.asked;
     const page = await at.context.newPage();
     await page.goto(originOf(foreign));
-    await at.until("the page in a frame", () => at.site.asked.length > length);
-    await sleep(2_000);
-    const isLoaded = at.site.asked.slice(length).some((path) => path.startsWith("/assets/"));
+    await until("the page in a frame", () => at.site.asked.length > length);
+    const isLoaded = () => at.site.asked.slice(length).some((path) => path.startsWith("/assets/"));
     return { page, isLoaded };
   };
   at.site.policy = full;
-  const { page, isLoaded } = await loads();
-  at.holds(!isLoaded, "a foreign page cannot frame the client");
+  const { page, isLoaded } = await framed();
+  await sleep(2_000);
+  at.holds(!isLoaded(), "a foreign page cannot frame the client");
   at.site.policy = (policy) => policy.replace(/ frame-ancestors [^;]*;/, "");
-  at.holds((await loads()).isLoaded, "a foreign page can frame the client without the policy");
+  await at.becomes(
+    (await framed()).isLoaded,
+    (is) => is,
+    "a foreign page can frame the client without the policy",
+  );
   at.site.policy = full;
   const opened = at.context.waitForEvent("page");
   await page.evaluate((origin) => {
     window.open(origin);
   }, at.site.origin);
   const own = await opened;
-  await own.getByRole("heading", { name: "Sign in to xotero" }).waitFor({ timeout: patience });
+  await own.getByRole("heading", { name: "Sign in to xotero" }).waitFor();
   at.holds(await own.evaluate(() => window.opener === null), "a foreign page holds no window");
   closeServer(foreign);
 }
@@ -1214,7 +1047,7 @@ async function screensSay(at: Scenario): Promise<void> {
 
   at.expects(/TypeMismatchError|JSHandle@object/);
   await tab.goto(`${at.site.origin}/blank`);
-  await at.until("a copy that is broken", () =>
+  await until("a copy that is broken", () =>
     tab.evaluate(async () => {
       const home = await (await navigator.storage.getDirectory()).getDirectoryHandle("xotero");
       for await (const name of home.keys()) {
@@ -1236,7 +1069,7 @@ async function screensSay(at: Scenario): Promise<void> {
   await at.picture(tab, "libraries-that-did-not-open");
   await at.notice(tab, isReady);
   await press(tab, "Update now");
-  await at.until("the new build", async () => {
+  await until("the new build", async () => {
     return (await at.build(tab).catch(() => "")) === nameOf(folders.second);
   });
 }
@@ -1248,7 +1081,7 @@ async function firstInstallFails(at: Scenario, missing = /\.bcmap$/): Promise<Ta
   const tab = await at.tab();
   await at.signIn(tab);
   await at.loaded(tab);
-  await at.until("the end of the first install", () =>
+  await until("the end of the first install", () =>
     tab.evaluate(async () => (await navigator.serviceWorker.getRegistration()) === undefined),
   );
   return tab;
@@ -1257,8 +1090,8 @@ async function firstInstallFails(at: Scenario, missing = /\.bcmap$/): Promise<Ta
 async function cutInstall(at: Scenario): Promise<void> {
   const tab = await firstInstallFails(at);
   at.site.missing = null;
-  await at.connect(tab, false);
-  await at.connect(tab, true);
+  await say(tab, false);
+  await say(tab, true);
   await at.kept(tab);
   at.killBrowser();
   at.offline();
@@ -1272,7 +1105,7 @@ async function refusedInstall(at: Scenario): Promise<void> {
   const tries = () => at.site.asked.filter((path) => refused.test(path)).length;
   const { length } = at.site.asked;
   const before = tries();
-  await at.until("two more tries", () => tries() >= before + 2);
+  await until("two more tries", () => tries() >= before + 2);
   const again = at.site.asked.slice(length).filter((path) => /^\/($|assets\/)/.test(path));
   at.holds(
     again.every((path) => refused.test(path)),
@@ -1295,7 +1128,7 @@ async function lateInstall(at: Scenario): Promise<void> {
   at.way.lowest = 2;
   await at.fill(tab, "waits", 2);
   await at.notice(tab, "This version is too old for the server");
-  await tab.getByRole("button", { name: "Update now" }).waitFor({ timeout: patience });
+  await tab.getByRole("button", { name: "Update now" }).waitFor();
   await sleep(1_000);
   at.holds((await at.build(tab)) === before, "the first worker does not load the page again");
   await press(tab, "Update now");
@@ -1357,7 +1190,9 @@ async function fullDisk(at: Scenario): Promise<void> {
   await at.arrive("full", 3);
 }
 
-const scenarios: Record<Name, (at: Scenario) => Promise<void>> = {
+const scenarios: Partial<Record<Name, (at: Scenario) => Promise<void>>> = {
+  // Only Chromium lets a trial set the space of a site.
+  ...(browser === "chromium" ? { "an update on a full disk": fullDisk } : {}),
   "a start offline": startsOffline,
   "scripts in a note": scriptsInNotes,
   "an update that is killed": killedUpdate,
@@ -1376,46 +1211,6 @@ const scenarios: Record<Name, (at: Scenario) => Promise<void>> = {
   "a first install that the server refuses for a while": refusedInstall,
   "a first install that finds another build": lateInstall,
   "an update of the worker alone": workerAlone,
-  "an update on a full disk": fullDisk,
 };
-// Only Chromium lets a trial set the space of a site.
-const isPossible = (name: Name) => browser === "chromium" || name !== "an update on a full disk";
-const waiting = names.filter((name) => name.includes(given.only) && isPossible(name));
-const passed: string[] = [];
-
-async function play(): Promise<void> {
-  for (let name = waiting.shift(); name !== undefined; name = waiting.shift()) {
-    const at = new Scenario(name);
-    const before = faults.length;
-    const from = Date.now();
-    try {
-      await server.addUser(at.user, password);
-      await at.online();
-      await scenarios[name](at);
-    } catch (failure) {
-      at.holds(false, "the trial did its work", String(Object(failure).stack ?? failure));
-    } finally {
-      await at.finish();
-    }
-    const isRight = !faults.slice(before).some(({ scenario }) => scenario === name);
-    const took = Math.round((Date.now() - from) / 1000);
-    passed.push(`${isRight ? "right" : "WRONG"} ${name}, ${took} s`);
-  }
-}
-
-try {
-  await Promise.all([play(), play(), play()]);
-} finally {
-  await server.close();
-  childrenOf(process.pid).forEach(killTree);
-  await rm(work, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
-}
-const said = `${browser}\n${passed.join("\n")}\n${JSON.stringify(numbers, null, 1)}`;
-if (given.out !== undefined) {
-  writeFileSync(join(out, "result.txt"), said);
-}
-console.log(said);
-if (faults.length > 0) {
-  console.log(JSON.stringify(faults, null, 1).slice(0, 20_000));
-}
-process.exit(faults.length === 0 ? 0 : 1);
+await stage.run(scenarios, (name) => new Scenario(name));
+report(given, [stage], [JSON.stringify(numbers, null, 1)]);

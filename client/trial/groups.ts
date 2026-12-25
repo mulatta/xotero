@@ -1,5 +1,3 @@
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { call, type Result, type Server } from "../src/api/call.ts";
@@ -17,22 +15,19 @@ import type {
   Sha256,
   UserId,
 } from "../src/api/generated.ts";
+import type { Locator, Tab } from "./browser.ts";
 import {
-  type Device,
+  type ScreenDevice as Device,
   gridOf,
+  isOpen,
   lineOf,
-  type Locator,
   newId,
-  options,
   paneOf,
-  password,
   press,
-  Stage,
-  synced,
-  type Tab,
-  type Trial,
-  until,
+  ScreenTrial as Trial,
 } from "./devices.ts";
+import { limits, until } from "./limits.ts";
+import { options, report, Stage, synced } from "./stage.ts";
 
 const { values: given } = parseArgs({ options });
 
@@ -48,8 +43,9 @@ const names = [
   "without a connection",
 ] as const;
 type Name = (typeof names)[number];
-const stage = await Stage.open("groups", given, { names, devices: 4 });
-const { browser, server, faults, programOf } = stage;
+const stage = await Stage.open(given, { name: "groups", names, sites: 4, isOpen });
+const { server, programOf } = stage;
+const browser = stage.browser.name;
 
 type Role = "owner" | "admin" | "member";
 interface Rules {
@@ -201,12 +197,10 @@ async function offered(tab: Tab, name: string): Promise<Offered> {
   const entry = entryOf(tab, name);
   await entry.click();
   await gridOf(tab).waitFor();
-  const about = (await count(entry.locator(".about")))
-    ? await entry.locator(".about").innerText()
-    : "";
+  const about = (await entry.locator(".about").allInnerTexts()).join();
   const records = await count(tab.getByRole("button", { name: "New item or file", exact: true }));
   const files = await count(tab.locator(".library > input[type=file]"));
-  const line = (await count(tab.locator(".limit"))) ? await tab.locator(".limit").innerText() : "";
+  const line = (await tab.locator(".limit").allInnerTexts()).join();
   const dialog = await openGroup(tab, name);
   const button = (name: string) => count(dialog.getByRole("button", { name, exact: true }));
   const found = {
@@ -278,7 +272,7 @@ async function table(at: Trial): Promise<void> {
   } as const;
   const outside = `${at.user}outside`;
   for (const user of [users.admin, users.member, outside]) {
-    await server.addUser(user, password);
+    await server.addUser(user);
   }
   const first = everyRule[0] as Rules;
   const made = await makeGroup(users.owner, "Rivers", first);
@@ -338,16 +332,11 @@ async function table(at: Trial): Promise<void> {
           .filter((part) => part !== "")
           .join(", "),
       };
-      let found = await offered(tabs[role], made.name);
-      const ends = Date.now() + 45_000;
-      while (JSON.stringify(found) !== JSON.stringify(wanted) && Date.now() < ends) {
-        await sleep(500);
-        found = await offered(tabs[role], made.name);
-      }
-      at.equal(
-        found,
+      await at.becomesEqual(
+        () => offered(tabs[role], made.name),
         wanted,
         `the screen of the ${role} under ${said} offers what the table allows`,
+        "sync",
       );
       at.equal(
         await allowed(users[role], made, outsider),
@@ -365,7 +354,11 @@ async function table(at: Trial): Promise<void> {
 
   const tab = await at.device(3).open(outside);
   await synced(tab);
-  at.equal(await librariesOf(tab), ["My library"], "a person outside sees no library of the group");
+  await at.becomesEqual(
+    () => librariesOf(tab),
+    ["My library"],
+    "a person outside sees no library of the group",
+  );
   const to = await programOf(outside);
   const epoch = await epochOf(to);
   const params = { library: made.library };
@@ -421,8 +414,8 @@ async function tabTo(tab: Tab, name: string, back = false): Promise<void> {
 
 async function byKeyboard(at: Trial): Promise<void> {
   const [admin, member] = [`${at.user}admin`, `${at.user}member`];
-  await server.addUser(admin, password);
-  await server.addUser(member, password);
+  await server.addUser(admin);
+  await server.addUser(member);
   const [adminId, memberId] = [await idOf(admin), await idOf(member)];
   const tab = await at.device(0).open(at.user);
   const other = await at.device(1).open(member);
@@ -432,8 +425,8 @@ async function byKeyboard(at: Trial): Promise<void> {
   await tabTo(tab, "New group");
   await tab.keyboard.press("Enter");
   await dialogOf(tab).getByLabel("Name").waitFor();
-  at.equal(
-    await focusedName(tab),
+  await at.becomesEqual(
+    () => focusedName(tab),
     "Name",
     "the dialog for a new group opens with the focus inside",
   );
@@ -457,8 +450,8 @@ async function byKeyboard(at: Trial): Promise<void> {
   await dialog.getByText("Your role", { exact: true }).waitFor();
   await at.named(tab, "the dialog of a group");
   await at.picture(tab, "group-of-the-owner");
-  at.equal(
-    await focusedName(tab),
+  await at.becomesEqual(
+    () => focusedName(tab),
     "Your account id",
     "the dialog of a group opens with the focus on its first control",
   );
@@ -491,8 +484,8 @@ async function byKeyboard(at: Trial): Promise<void> {
     "the keyboard reaches every control of the dialog",
   );
   at.equal(controls, reached.size, "the dialog has no other control");
-  at.equal(
-    await dialog.getByLabel("Your account id").inputValue(),
+  await at.becomesEqual<string>(
+    () => dialog.getByLabel("Your account id").inputValue(),
     await idOf(at.user),
     "the dialog shows the account id of the user",
   );
@@ -506,8 +499,8 @@ async function byKeyboard(at: Trial): Promise<void> {
   await tabTo(tab, "Save");
   await tab.keyboard.press("Enter");
   await dialog.getByText("The server took the change.").waitFor();
-  at.equal(
-    await server.sql(`select name || '/' || file_editing from groups where id = '${group}'`),
+  await at.becomesEqual(
+    () => server.sql(`select name || '/' || file_editing from groups where id = '${group}'`),
     "Lakes and seas/admins",
     "the server has the name and the rule that the keyboard chose",
   );
@@ -519,15 +512,15 @@ async function byKeyboard(at: Trial): Promise<void> {
     );
   const person = dialog.getByLabel("Account id of the person");
   await press(other, "New group");
-  const shownId = () => dialogOf(other).getByLabel("Your account id").inputValue();
-  await until(
+  await at.becomesEqual<string>(
+    () => dialogOf(other).getByLabel("Your account id").inputValue(),
+    memberId,
     "a person without a group finds the account id that the owner needs",
-    async () => (await shownId()) === memberId,
   );
   await press(other, "Cancel");
   const done = async (what: string, user: UserId, role: string) => {
     await dialog.getByText("The server took the change.").waitFor();
-    at.equal(await roleOf(user), role, what);
+    await at.becomesEqual(() => roleOf(user), role, what);
   };
   await tabTo(tab, "Account id of the person");
   await tab.keyboard.type("not an id");
@@ -540,8 +533,8 @@ async function byKeyboard(at: Trial): Promise<void> {
     await dialog.getByText("Nothing differs from what the group has.").waitFor();
     await person.fill("not an id");
     await dialog.getByRole("button", { name, exact: true }).click();
-    at.equal(
-      [await count(isNone), await count(dialog.getByRole("button", { name: "Yes" }))],
+    await at.becomesEqual(
+      async () => [await count(isNone), await count(dialog.getByRole("button", { name: "Yes" }))],
       [true, false],
       `${name} refuses an id that is none and asks nothing`,
     );
@@ -550,8 +543,8 @@ async function byKeyboard(at: Trial): Promise<void> {
   await person.focus();
   await tab.keyboard.press("Enter");
   await done("the server has the new member", memberId, "member");
-  at.equal(await person.inputValue(), "", "the field is empty after the change");
-  await entryOf(other, /^Lakes and seas/).waitFor({ timeout: 45_000 });
+  await at.becomesEqual(() => person.inputValue(), "", "the field is empty after the change");
+  await entryOf(other, /^Lakes and seas/).waitFor({ timeout: limits.sync });
 
   await person.fill(memberId);
   await tabTo(tab, "Role");
@@ -574,14 +567,14 @@ async function byKeyboard(at: Trial): Promise<void> {
   await tabTo(tab, "Remove from the group");
   await tab.keyboard.press("Enter");
   await dialog.getByText(new RegExp(`^Remove the account ${adminId}\\?`)).waitFor();
-  at.equal(
-    await focusedName(tab),
+  await at.becomesEqual(
+    () => focusedName(tab),
     "Cancel",
     "the question before a removal has the focus on Cancel",
   );
   await tab.keyboard.press("Enter");
-  at.equal(
-    await focusedName(tab),
+  await at.becomesEqual(
+    () => focusedName(tab),
     "Remove from the group",
     "Cancel gives the focus back to the button that asked",
   );
@@ -612,17 +605,17 @@ async function byKeyboard(at: Trial): Promise<void> {
     );
   });
   await dialog.getByText(/^Only the owner adds, removes and promotes members/).waitFor({
-    timeout: 45_000,
+    timeout: limits.sync,
   });
-  at.equal(
-    await count(dialog.getByRole("button", { name: "Delete the group" })),
+  await at.becomesEqual(
+    () => count(dialog.getByRole("button", { name: "Delete the group" })),
     false,
     "the earlier owner is no longer offered the deletion",
   );
   at.equal(await roleOf(await idOf(at.user)), "admin", "the earlier owner is an admin");
   await at.focused(tab, "after the handover");
   await tab.keyboard.press("Escape");
-  await entryOf(other, /^Lakes and seas Owner$/).waitFor({ timeout: 45_000 });
+  await entryOf(other, /^Lakes and seas Owner$/).waitFor({ timeout: limits.sync });
 
   await entryOf(other, "Lakes and seas").click();
   await gridOf(other).waitFor();
@@ -635,8 +628,8 @@ async function byKeyboard(at: Trial): Promise<void> {
   await dialogOf(other)
     .getByText(/^This deletes the group Lakes and seas with every entry/)
     .waitFor();
-  at.equal(
-    await focusedName(other),
+  await at.becomesEqual(
+    () => focusedName(other),
     "Cancel",
     "the question before a deletion has the focus on Cancel",
   );
@@ -655,9 +648,9 @@ async function byKeyboard(at: Trial): Promise<void> {
     return (await server.sql(`select count(*) from groups where id = '${group}'`)) === "0";
   });
   await dialogOf(other).waitFor({ state: "detached" });
-  await entryOf(other, "Lakes and seas").waitFor({ state: "detached", timeout: 45_000 });
+  await entryOf(other, "Lakes and seas").waitFor({ state: "detached", timeout: limits.sync });
   await at.focused(other, "after the deletion");
-  await entryOf(tab, "Lakes and seas").waitFor({ state: "detached", timeout: 45_000 });
+  await entryOf(tab, "Lakes and seas").waitFor({ state: "detached", timeout: limits.sync });
   await tab.getByRole("heading", { name: "You no longer reach Lakes and seas" }).waitFor();
   await at.named(tab, "after a group was deleted");
   await tab.getByRole("button", { name: "Hide: You no longer reach Lakes and seas" }).click();
@@ -669,7 +662,7 @@ async function withItem(
   rules: Rules,
 ): Promise<{ made: Made; member: string; tab: Tab; device: Device; item: RecordId }> {
   const member = `${at.user}member`;
-  await server.addUser(member, password);
+  await server.addUser(member);
   const made = await makeGroup(at.user, "Shores", rules);
   await admit(made, member, "member");
   const item = await write(made, "A shared title");
@@ -686,7 +679,10 @@ const valueOf = (item: RecordId, field: string) =>
 
 async function decisions(tab: Tab): Promise<string> {
   await decideOf(tab).click();
-  await tab.locator(".decide-entry").first().waitFor();
+  await until("every change to decide", async () => {
+    const many = await tab.locator(".decide-entry").count();
+    return many > 0 && many === (await waitingOf(tab));
+  });
   return (await tab.locator(".decide-entry").allInnerTexts()).join("\n");
 }
 
@@ -701,20 +697,24 @@ async function changing(at: Trial): Promise<void> {
   await until(
     "a rule that changes on the server reaches an open tab without a reload",
     async () => (await tab.locator(".limit").allInnerTexts()).join() === line,
-    45_000,
+    "sync",
   );
   await entryOf(tab, /^Shores Member, read only$/).waitFor();
   await at.picture(tab, "group-to-read");
   await openGroup(tab, "Shores");
   await at.picture(tab, "group-of-a-member");
   await closeGroup(tab);
-  at.equal(await count(title), false, "a field goes when the right to change it goes");
-  at.equal(
-    await count(tab.getByRole("button", { name: "New item or file", exact: true })),
+  await at.becomesEqual(() => count(title), false, "a field goes when the right to change it goes");
+  await at.becomesEqual(
+    () => count(tab.getByRole("button", { name: "New item or file", exact: true })),
     false,
     "the library offers no new item any more",
   );
-  await until("the typed text waits for a decision", async () => (await waitingOf(tab)) === 1);
+  await until(
+    "the typed text waits for a decision",
+    async () => (await waitingOf(tab)) === 1,
+    "sync",
+  );
   at.equal(await valueOf(item, "title"), '"A shared title"', "the server refused the typed text");
   const kept = await decisions(tab);
   at.holds(kept.includes("Typed before the rule"), "the typed text is kept", kept);
@@ -727,7 +727,7 @@ async function changing(at: Trial): Promise<void> {
   await at.named(tab, "a denied change");
 
   await rule(made, { libraryEditing: "members" });
-  await entryOf(tab, /^Shores$/).waitFor({ timeout: 45_000 });
+  await entryOf(tab, /^Shores$/).waitFor({ timeout: limits.sync });
   await entryOf(tab, "Shores").click();
   await lineOf(tab, "A shared title").click();
   const date = paneOf(tab).getByLabel("Date", { exact: true });
@@ -740,25 +740,30 @@ async function changing(at: Trial): Promise<void> {
   await until(
     "the edit from offline waits for a decision",
     async () => (await waitingOf(tab)) === 2,
+    "sync",
   );
   at.equal(await valueOf(item, "date"), "", "the server refused the edit that was made offline");
   const both = await decisions(tab);
   at.holds(both.includes("1999") && both.includes("Typed before the rule"), "both are kept", both);
 
   await admit(made, member, "admin");
-  await entryOf(tab, /^Shores Admin$/).waitFor({ timeout: 45_000 });
+  await entryOf(tab, /^Shores Admin$/).waitFor({ timeout: limits.sync });
   await entryOf(tab, "Shores").click();
   await lineOf(tab, "A shared title").click();
   const again = paneOf(tab).getByLabel("Title", { exact: true });
   await again.waitFor();
   await again.fill("Written as an admin");
   await again.press("Tab");
-  await until("the title of the admin at the server", async () => {
-    return (await valueOf(item, "title")) === '"Written as an admin"';
-  });
+  await until(
+    "the title of the admin at the server",
+    async () => {
+      return (await valueOf(item, "title")) === '"Written as an admin"';
+    },
+    "sync",
+  );
   const dialog = await openGroup(tab, "Shores");
-  at.equal(
-    await count(dialog.getByRole("button", { name: "Save", exact: true })),
+  await at.becomesEqual(
+    () => count(dialog.getByRole("button", { name: "Save", exact: true })),
     true,
     "a new admin is offered the settings",
   );
@@ -768,7 +773,7 @@ async function changing(at: Trial): Promise<void> {
 
 async function opening(at: Trial): Promise<void> {
   const member = `${at.user}member`;
-  await server.addUser(member, password);
+  await server.addUser(member);
   const closed = { libraryEditing: "admins", fileEditing: "members" } as const;
   const made = await makeGroup(at.user, "Shores", closed);
   await admit(made, member, "member");
@@ -795,23 +800,23 @@ async function opening(at: Trial): Promise<void> {
     });
   });
   const seen = () => tab.evaluate(() => [...(window as unknown as { seen: Set<string> }).seen]);
-  const isOpen = () => count(tab.locator(".library > input[type=file]"));
+  const isOpenToMembers = () => count(tab.locator(".library > input[type=file]"));
   device.way.refuses = { what: /^\/v1\/groups$/, status: 503 };
   await rule(made, { libraryEditing: "members" });
-  await until("the library opens to the member", isOpen, 45_000);
+  await until("the library opens to the member", isOpenToMembers, "sync");
   await sleep(3_000);
-  at.equal(
-    await seen(),
+  await at.becomesEqual(
+    seen,
     ["Member", "Member or admin"],
     "a member is not called an admin while the new rules do not come",
   );
   device.way.refuses = null;
-  await dialog.getByText("Every member").first().waitFor({ timeout: 90_000 });
+  await dialog.getByText("Every member").first().waitFor({ timeout: limits.sync });
   await synced(tab);
   await rule(made, { libraryEditing: "admins" });
-  await entryOf(tab, /^Shores Member, read only$/).waitFor({ timeout: 45_000 });
-  at.equal(
-    await seen(),
+  await entryOf(tab, /^Shores Member, read only$/).waitFor({ timeout: limits.sync });
+  await at.becomesEqual(
+    seen,
     ["Member", "Member or admin"],
     "a member is never called an admin while the rules change",
   );
@@ -819,7 +824,7 @@ async function opening(at: Trial): Promise<void> {
 
 async function typing(at: Trial): Promise<void> {
   const member = `${at.user}member`;
-  await server.addUser(member, password);
+  await server.addUser(member);
   const every = { libraryEditing: "members", fileEditing: "members" } as const;
   const made = await makeGroup(at.user, "Fjords", every);
   const { way } = at.device(0);
@@ -840,9 +845,10 @@ async function typing(at: Trial): Promise<void> {
   await dialog.getByText("Asking the server").waitFor({ state: "detached" });
   at.equal(sent("PATCH"), 1, "a second press while the first is under way sends nothing");
   await dialog.getByText("The server took the change.").waitFor();
-  await until(
-    "the saved name in its field",
-    async () => (await field("Name").inputValue()) === "Firths",
+  await at.becomesEqual(
+    () => field("Name").inputValue(),
+    "Firths",
+    "the saved name is in its field",
   );
   at.equal(
     await field("Description").inputValue(),
@@ -872,7 +878,7 @@ async function typing(at: Trial): Promise<void> {
 
 async function formerOwner(at: Trial): Promise<void> {
   const member = `${at.user}member`;
-  await server.addUser(member, password);
+  await server.addUser(member);
   const rules = { libraryEditing: "admins", fileEditing: "members" } as const;
   const made = await makeGroup(at.user, "Dunes", rules);
   await admit(made, member, "admin");
@@ -890,9 +896,9 @@ async function formerOwner(at: Trial): Promise<void> {
   );
   await dialog
     .getByText(/^Only the owner adds, removes and promotes members/)
-    .waitFor({ timeout: 45_000 });
-  at.equal(
-    [await count(button("Delete for good")), await count(button("Delete the group"))],
+    .waitFor({ timeout: limits.sync });
+  await at.becomesEqual(
+    async () => [await count(button("Delete for good")), await count(button("Delete the group"))],
     [false, false],
     "an open question to delete the group goes with the ownership",
   );
@@ -910,11 +916,11 @@ async function lost(at: Trial, end: (made: Made, member: string) => Promise<void
   await paneOf(tab).getByLabel("Title", { exact: true }).fill("Typed before the end");
   await end(made, member);
   await device.connect(tab, true);
-  await entryOf(tab, "Shores").waitFor({ state: "detached", timeout: 45_000 });
+  await entryOf(tab, "Shores").waitFor({ state: "detached", timeout: limits.sync });
   await tab.getByRole("heading", { name: "You no longer reach Shores" }).waitFor();
   await tab.getByRole("heading", { name: "My library", exact: true }).waitFor();
   await at.focused(tab, "after a library went away");
-  await until("both texts wait for a decision", async () => (await waitingOf(tab)) === 2);
+  await until("both texts wait for a decision", async () => (await waitingOf(tab)) === 2, "sync");
   const kept = await decisions(tab);
   at.holds(kept.includes("2001"), "the edit from offline is kept", kept);
   at.holds(kept.includes("Typed before the end"), "the typed text is kept", kept);
@@ -944,12 +950,12 @@ async function removed(at: Trial): Promise<void> {
     .catch(() => null);
   at.holds(tab !== null, "the client starts again after a library went away");
   if (tab !== null) {
-    at.equal(
-      await librariesOf(tab),
+    await at.becomesEqual(
+      () => librariesOf(tab),
       ["My library"],
       "a start after the removal shows no library of the group",
     );
-    at.equal(await waitingOf(tab), 2, "the kept texts are there after a start");
+    await at.becomesEqual(() => waitingOf(tab), 2, "the kept texts are there after a start");
   }
 }
 
@@ -976,27 +982,31 @@ async function offline(at: Trial): Promise<void> {
   await press(tab, "New group");
   await dialogOf(tab).getByLabel("Name").fill("Made offline");
   await dialogOf(tab).getByRole("button", { name: "Create", exact: true }).click();
-  at.equal(await toldOf(tab).innerText(), line, "a new group needs the server");
+  await at.becomesEqual(() => toldOf(tab).innerText(), line, "a new group needs the server");
   await dialogOf(tab).getByRole("button", { name: "Cancel", exact: true }).click();
 
   const dialog = await openGroup(tab, "Capes");
   const button = (name: string) => dialog.getByRole("button", { name, exact: true });
-  at.equal(await toldOf(tab).innerText(), line, "the dialog says that it needs the server");
+  await at.becomesEqual(
+    () => toldOf(tab).innerText(),
+    line,
+    "the dialog says that it needs the server",
+  );
   await dialog.getByLabel("Name", { exact: true }).fill("Bays");
   await dialog.getByLabel("Account id of the person").fill(await idOf(at.user));
   for (const name of ["Save", "Add or change the role"]) {
     await button(name).click();
-    at.equal(await toldOf(tab).innerText(), line, `${name} says so`);
+    await at.becomesEqual(() => toldOf(tab).innerText(), line, `${name} says so`);
   }
   for (const name of ["Remove from the group", "Make the owner"]) {
     await button(name).click();
     await button("Yes").click();
-    at.equal(await toldOf(tab).innerText(), line, `${name} says so`);
+    await at.becomesEqual(() => toldOf(tab).innerText(), line, `${name} says so`);
   }
   await button("Delete the group").click();
   await dialog.getByLabel("I want to delete this group and its library").check();
   await button("Delete for good").click();
-  at.equal(await toldOf(tab).innerText(), line, "the deletion says so");
+  await at.becomesEqual(() => toldOf(tab).innerText(), line, "the deletion says so");
   await button("Cancel").click();
   const before = device.way.asked.length;
   await device.connect(tab, true);
@@ -1015,7 +1025,11 @@ async function offline(at: Trial): Promise<void> {
     ),
     "the server has no change that was asked for offline",
   );
-  at.equal(await toldOf(tab).innerText(), "", "with a connection the dialog no longer says so");
+  await at.becomesEqual(
+    () => toldOf(tab).innerText(),
+    "",
+    "with a connection the dialog no longer says so",
+  );
   at.equal(
     await dialog.getByLabel("Name", { exact: true }).inputValue(),
     "Bays",
@@ -1044,19 +1058,5 @@ const scenarios: Record<Name, (at: Trial) => Promise<void>> = {
   "without a connection": offline,
 };
 
-const waiting = names.filter((name) => given.only === "" || given.only.split(",").includes(name));
-const passed = await stage.run(waiting, scenarios);
-const said = `${browser}\n${passed.join("\n")}\n${measured.join("\n")}`;
-if (given.out !== undefined) {
-  writeFileSync(join(stage.out, "result.txt"), said);
-}
-console.log(said);
-const shown = new Map<string, number>();
-for (const { scenario, about, detail } of faults) {
-  const count = (shown.get(scenario) ?? 0) + 1;
-  shown.set(scenario, count);
-  if (count <= 8) {
-    console.log(`WRONG ${scenario}: ${about}\n  ${JSON.stringify(detail)?.slice(0, 1_500)}`);
-  }
-}
-process.exit(faults.length === 0 ? 0 : 1);
+await stage.run(scenarios, (name) => new Trial(stage, name));
+report(given, [stage], measured);
