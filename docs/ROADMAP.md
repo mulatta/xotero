@@ -465,7 +465,6 @@ Decided on 2026-12-25:
 - P1. A failure that nobody sees: a first install of the service worker that is not tried again
   for an hour, and a `500` of a management route without its cause in the log. Tasks 1311 to
   1313.
-- P2. `client/src/host/owner.ts` holds seven jobs in one function of about 960 lines. Task 1314.
 - P2. Each browser trial has its own runner, and a comment in one of them runs all browser
   checks. Tasks 1317 and 1318.
 - P2. The rules of the real server are copied by hand into the model server of the client tests,
