@@ -1690,6 +1690,9 @@ these, and `signOut` compares them again in the transaction that writes the row 
 database refuses every edit and every file. Both calls first wait until the saves of their tab
 are stored, for at most 5 seconds.
 
+Before the question the tab saves [what the user types](#what-a-user-types). A text that cannot be
+saved, because it is too long or the disk is full, counts as a change that the sign-out loses.
+
 `losses` also names the files that the owner is still storing for any tab. A file has one id from
 the call of `attach` on, which becomes the `uid` of its row in `upload`. The user is therefore not
 asked again about a file that was stored after the question. After the sign-out `attach` answers
@@ -2517,8 +2520,9 @@ session this way.
   writes no annotation into the PDF and does not read those of other programs.
 - **The text of a change that a sign-out would lose.** The question gives the number of changes and
   files, because `losses` gives ids and `core/read/` has no question for a waiting edit.
-- **A text that is not saved, at a sign-out.** The question does not name a text that was too long or
-  that a full disk did not take. The sign-out drops it.
+- **A text that is not saved in another tab, at a sign-out.** The question counts the texts of its own
+  tab. A text of another tab that was too long, or that a full disk did not take, is dropped without a
+  word.
 - **The settings of a group.** What is typed there is gone with the dialog and with the tab, without a
   question.
 - **A login beside unsaved work.** Without "Remember this device" the login page takes the
