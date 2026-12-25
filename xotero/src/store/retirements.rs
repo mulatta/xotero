@@ -302,16 +302,19 @@ pub(super) enum Reclaim {
 }
 
 pub(super) async fn reclaim(conn: &mut PgConnection, key: &str) -> sqlx::Result<Reclaim> {
-    match load(conn, key).await? {
-        None => Ok(Reclaim::Free),
-        Some(Retirement::Queued { .. }) => {
-            store(conn, key, None).await?;
-            Ok(Reclaim::Free)
+    let Some(current) = load(conn, key).await? else {
+        return Ok(Reclaim::Free);
+    };
+    if let Retirement::Marked { quiet, .. } = current {
+        let now = clock(conn).await?;
+        if !current.due(now) {
+            return Ok(Reclaim::Deleting {
+                seconds: (quiet - now) / SECOND + 1,
+            });
         }
-        Some(Retirement::Marked { quiet, .. }) => Ok(Reclaim::Deleting {
-            seconds: (quiet - clock(conn).await?).max(0) / SECOND + 1,
-        }),
     }
+    store(conn, key, None).await?;
+    Ok(Reclaim::Free)
 }
 
 const PAST_CUTOFF: &str = "expires_at <= clock_timestamp() \
