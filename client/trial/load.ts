@@ -11,6 +11,7 @@ import { build } from "vite";
 import type { Epoch, Libraries, LibraryId, Tokens, UserId } from "../src/api/generated.ts";
 import type { ListQuestion } from "../src/core/read/list.ts";
 import type { Question } from "../src/core/read.ts";
+import { megabytesBelow } from "./memory.ts";
 
 const home = "8d4b6f0a-2c1e-4a39-b7f5-1e3c5a7d9b02" as LibraryId;
 const epoch = "3c9e1f52-7a48-4d06-9b21-5e8f0a6c4d17" as unknown as Epoch;
@@ -468,36 +469,6 @@ async function serve(folder: string, { head, pages }: ReturnType<typeof feedOf>,
   return { server, origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
 }
 
-function descendants(parent: number): number[] {
-  const parents = readdirSync("/proc")
-    .filter((name) => /^\d+$/.test(name))
-    .flatMap((pid) => {
-      try {
-        const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-        return [
-          [Number(pid), Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1])] as const,
-        ];
-      } catch {
-        return [];
-      }
-    });
-  const below = (pid: number): number[] =>
-    parents.filter(([, of]) => of === pid).flatMap(([child]) => [child, ...below(child)]);
-  return below(parent);
-}
-
-function browserMegabytes(): number {
-  const kilobytes = descendants(process.pid).map((pid) => {
-    try {
-      const rollup = readFileSync(`/proc/${pid}/smaps_rollup`, "utf8");
-      return Number(/^Pss:\s+(\d+)/m.exec(rollup)?.[1] ?? 0);
-    } catch {
-      return 0;
-    }
-  });
-  return (kilobytes.reduce((sum, one) => sum + one, 0) * 1024) / 1e6;
-}
-
 const list: ListQuestion = {
   ask: "list",
   library: home,
@@ -567,10 +538,10 @@ async function visit(binary: string, options: readonly string[], origin: string,
   try {
     const response = await Promise.race([asked.promise, ended]);
     await new Promise((resolve) => setTimeout(resolve, settled));
-    const before = browserMegabytes();
+    const before = megabytesBelow(process.pid);
     let peak = before;
     const watching = setInterval(() => {
-      peak = Math.max(peak, browserMegabytes());
+      peak = Math.max(peak, megabytesBelow(process.pid));
     }, 1000);
     response.setHeader("Content-Type", "application/json").end(JSON.stringify(task));
     try {
@@ -673,16 +644,22 @@ const { values: given } = parseArgs({
     items: { type: "string", default: "100000" },
     "without-box": { type: "boolean", default: false },
     screens: { type: "boolean", default: false },
+    binary: { type: "string" },
   },
 });
-const driver = process.env["PLAYWRIGHT_DRIVER"];
-if (driver === undefined) {
-  throw new Error("PLAYWRIGHT_DRIVER is not set");
-}
 const browser = given.browser === "chromium" ? "chromium" : "firefox";
 const items = Number(given.items);
-const { default: playwright }: { default: Record<Browser, { executablePath(): string }> } =
-  await import(join(driver, "index.mjs"));
+
+async function shipped(): Promise<string> {
+  const driver = process.env["PLAYWRIGHT_DRIVER"];
+  if (driver === undefined) {
+    throw new Error("PLAYWRIGHT_DRIVER is not set, and --binary names no browser");
+  }
+  const { default: playwright }: { default: Record<Browser, { executablePath(): string }> } =
+    await import(join(driver, "index.mjs"));
+  return playwright[browser].executablePath();
+}
+const binary = given.binary ?? (await shipped());
 const folder = mkdtempSync(join(tmpdir(), "load-"));
 await buildPage(folder);
 const feed = feedOf(items);
@@ -694,7 +671,6 @@ const { server, origin } = await serve(folder, feed, desk);
 const runs: Took[] = [];
 try {
   if (given.screens) {
-    const binary = playwright[browser].executablePath();
     const all = screensMeasured(binary, browser, origin, items, Number(given.runs));
     for await (const took of all) {
       console.log(JSON.stringify(took));
@@ -702,7 +678,7 @@ try {
     }
   }
   for (let left = given.screens ? 0 : Number(given.runs); left > 0; left -= 1) {
-    const took = await measured(playwright[browser].executablePath(), browser, origin, items);
+    const took = await measured(binary, browser, origin, items);
     console.log(JSON.stringify(took));
     runs.push(took);
   }

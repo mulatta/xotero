@@ -76,6 +76,36 @@ let
       "RestrictAddressFamilies"
     ];
 
+  readme = import ../readme.nix { inherit lib; };
+  documented =
+    (inputs.nixpkgs.lib.nixosSystem {
+      specialArgs.inputs.xotero = inputs.self;
+      modules = [
+        {
+          options.sops.secrets = lib.mkOption {
+            type = lib.types.attrsOf (
+              lib.types.submodule (
+                { name, ... }:
+                {
+                  options.path = lib.mkOption {
+                    type = lib.types.str;
+                    default = "/run/secrets/${name}";
+                  };
+                }
+              )
+            );
+          };
+          config = {
+            nixpkgs.pkgs = pkgs.extend inputs.self.overlays.default;
+            boot.isContainer = true;
+            system.stateVersion = "26.05";
+            sops.secrets = lib.genAttrs [ "xotero/s3-access" "xotero/s3-secret" ] (_: { });
+          };
+        }
+        readme.module
+      ];
+    }).config;
+
   disabled = evaluate [ xotero ];
   local = configure { } { };
   boundedPool = configure {
@@ -353,6 +383,11 @@ let
     clientBucketWithoutScheme = rejectsAssertion "s3.endpoint" (
       withClient { s3.endpoint = "s3.example.test"; } { }
     );
+    readmeModule =
+      connectsTo "https://xotero.example.test" "https://s3.example.test" documented
+      && (env documented).XOTERO_S3_BUCKET == "xotero"
+      && (env documented).XOTERO_UI_ORIGINS == "https://library.example.test"
+      && lib.any (package: lib.getName package == "xotero") documented.environment.systemPackages;
     publicUrlRawPath = rejectsEnv "XOTERO_PUBLIC_URL" { publicUrl = "https://api.example.test/<bad"; };
   };
   failed = builtins.attrNames (lib.filterAttrs (_: passed: !passed) results);

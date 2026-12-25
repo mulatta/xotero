@@ -105,5 +105,8 @@ testPkgs.testers.runNixOSTest {
     };
   };
 
-  testScript = builtins.readFile ./test.py;
+  testScript = ''
+    README = ${builtins.toJSON (import ../readme.nix { inherit (testPkgs) lib; }).commands}
+  ''
+  + builtins.readFile ./test.py;
 }

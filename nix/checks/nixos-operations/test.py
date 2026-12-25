@@ -1323,7 +1323,7 @@ with subtest("unit journal keeps routing evidence without secrets or content"):
 
 with subtest("an operator restores a backup by following the documentation"):
     dump, objects = "/var/tmp/xotero.dump", "/var/tmp/xotero-bucket"
-    stop = "systemctl stop xotero.service xotero-gc.timer xotero-gc.service"
+    stop, restored = README["stop"], README["restored"]
 
     def attach(text):
         key = hashlib.sha256(text.encode()).hexdigest()
@@ -1336,9 +1336,9 @@ with subtest("an operator restores a backup by following the documentation"):
 
     kept, lost = attach("kept"), attach("lost")
     machine.succeed(stop)
-    machine.succeed(f"sudo -u xotero pg_dump --format=custom xotero > {dump}")
+    machine.succeed(README["dump"].replace("xotero.dump", dump))
     machine.succeed(f"aws s3 sync s3://xotero {objects}")
-    machine.succeed("systemctl start xotero.service xotero-gc.timer")
+    machine.succeed(README["startAgain"])
     machine.wait_for_open_port(8189)
 
     later = attach("later")
@@ -1348,11 +1348,9 @@ with subtest("an operator restores a backup by following the documentation"):
     machine.succeed(f"aws s3 rm s3://xotero/{kept}")
     machine.succeed(f"rm {objects}/{lost} && aws s3 rm s3://xotero/{lost}")
 
-    recreate_database("xotero")
-    machine.succeed(
-        f"sudo -u xotero pg_restore --exit-on-error --dbname=xotero < {dump}"
-    )
-    machine.succeed(f"aws s3 sync --exclude xotero-mark {objects} s3://xotero")
+    machine.succeed(README["dropDatabase"], README["createDatabase"])
+    machine.succeed(README["restore"].replace("xotero.dump", dump))
+    machine.succeed(f"aws s3 sync --exclude {README['mark']} {objects} s3://xotero")
     cursor = journal_cursor()
     machine.succeed("systemctl start --no-block xotero.service")
     machine.wait_until_succeeds(
@@ -1361,12 +1359,12 @@ with subtest("an operator restores a backup by following the documentation"):
     assert "Run xotero restored before the server starts" in unit_journal(cursor)
     assert_port_closed()
 
-    status, output = machine.execute("xotero-restored 2>&1 < /dev/null")
-    assert status == 1 and "--accept-late-uploads" in output, (status, output)
-    answers = "--passwords keep --accept-late-uploads"
-    status, output = machine.execute(f"xotero-restored {answers} 2>&1 < /dev/null")
+    status, output = machine.execute(f"{restored} 2>&1 < /dev/null")
+    assert status == 1 and README["lateUploads"] in output, (status, output)
+    answers = f"{README['passwords']} {README['lateUploads']}"
+    status, output = machine.execute(f"{restored} {answers} 2>&1 < /dev/null")
     assert status == 1 and lost in output and kept not in output, (status, output)
-    answers += " --accept-missing-files"
+    answers += f" {README['missingFiles']}"
     foreign = json.dumps({"database": "of another installation", "number": 1})
     machine.succeed(f"printf %s '{foreign}' | aws s3 cp - s3://xotero/xotero-mark")
     names = 'It names "of another installation".'
@@ -1385,15 +1383,15 @@ with subtest("an operator restores a backup by following the documentation"):
         journal = machine.succeed(
             f"journalctl -u {unit}.service -o cat --after-cursor {shlex.quote(cursor)}"
         )
-        assert names in journal and "--take-over-bucket" in journal, journal
+        assert names in journal and README["takeOver"] in journal, journal
         assert f"Keys that wait for their delete: {waiting}." in journal, journal
     machine.succeed(f"aws s3api head-object --bucket xotero --key {waits}")
-    status, output = machine.execute(f"xotero-restored {answers} 2>&1 < /dev/null")
+    status, output = machine.execute(f"{restored} {answers} 2>&1 < /dev/null")
     assert status == 1 and names in output, (status, output)
-    output = machine.succeed(f"xotero-restored {answers} --take-over-bucket 2>&1")
-    assert "--take-over-bucket replaces that mark" in output, output
+    output = machine.succeed(f"{restored} {answers} {README['takeOver']} 2>&1")
+    assert f"{README['takeOver']} replaces that mark" in output, output
     assert 'administrators: "alice"' in output, output
-    machine.succeed("systemctl start xotero.service xotero-gc.timer")
+    machine.succeed(README["startAgain"])
     machine.wait_for_open_port(8189)
 
     assert http_code("/v1/libraries", credential) in ("401", "403")

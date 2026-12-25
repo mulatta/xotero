@@ -5,7 +5,7 @@ use crate::support::files::{
     ask, attach, attachment, count, digest, due, file, issue, queue, set_file, uploaded,
     QUEUE_WAIT_SECONDS,
 };
-use crate::support::seed::{personal_library, GROUP};
+use crate::support::seed::{key_auth_server, personal_library, GROUP};
 use crate::support::server::Server;
 use crate::support::sync::{
     alone, create, digest as record_digest, id, purge, refused, set, shared, text, trash, Cells,
@@ -665,4 +665,45 @@ async fn a_search_names_words_and_returns_at_most_a_thousand_attachments() {
     let body = answer.json();
     assert_eq!(body["attachments"].as_array().map(Vec::len), Some(1000));
     assert_eq!(body["more"], json!(true));
+}
+
+#[tokio::test]
+async fn the_log_of_an_upload_and_a_download_holds_no_signed_address_and_no_key() {
+    let (server, keys) = key_auth_server().await;
+    let key = &keys.owner.token;
+    let library = personal_library(&server, server.owner());
+    let desk = Desk::open(&server, key, &library).await;
+    let upload = uploaded(&desk, BYTES).await;
+    let record = attachment(&desk).await;
+    attach(&desk, &record, BYTES, None).await;
+    let path = format!("files/{record}");
+    let signed = desk.get(&path).await;
+    assert_eq!(signed.status, StatusCode::OK, "{signed:?}");
+    let address = signed.json()["url"].as_str().expect("a url").to_owned();
+    let (_, signed_with) = address
+        .split_once("X-Amz-Signature=")
+        .expect("the address is signed");
+    let signature = signed_with.split('&').next().expect("a signature");
+    let field = |name: &str| {
+        let (_, value) = upload
+            .fields
+            .iter()
+            .find(|(field, _)| field == name)
+            .unwrap_or_else(|| panic!("the form has no {name}"));
+        value.as_str()
+    };
+
+    let log = server.log();
+    for asked in ["/uploads", path.as_str()] {
+        assert!(log.contains(asked), "{asked}: {log}");
+    }
+    for (name, secret) in [
+        ("the key", key.as_str()),
+        ("the signature of the download", signature),
+        ("the signature of the form", field("x-amz-signature")),
+        ("the policy of the form", field("Policy")),
+    ] {
+        assert!(secret.len() >= 16, "{name}: {secret}");
+        assert!(!log.contains(secret), "{name}: {log}");
+    }
 }

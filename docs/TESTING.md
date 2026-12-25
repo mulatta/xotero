@@ -18,6 +18,9 @@ Run before every code commit:
 - treefmt/flake formatting check
 - shellcheck for changed scripts
 
+`checks.x86_64-linux.links` follows every relative link of `README.md`, `AGENTS.md` and `docs/`
+to its file and its heading.
+
 `checks.x86_64-linux.rust-dependencies` runs `cargo deny check advisories
 licenses` on the crates that the workspace builds, with [deny.toml](../deny.toml).
 It fails on a crate with an advisory in the pinned RustSec database, and on a
@@ -1970,6 +1973,7 @@ The flake registers these checks on x86_64-linux:
 - `checks.x86_64-linux.demo`
 - `checks.x86_64-linux.formatting`
 - `checks.x86_64-linux.integration`
+- `checks.x86_64-linux.links`
 - `checks.x86_64-linux.nixos-admin`
 - `checks.x86_64-linux.nixos-backend-boot`
 - `checks.x86_64-linux.nixos-client`

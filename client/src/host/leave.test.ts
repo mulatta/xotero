@@ -462,6 +462,31 @@ describe("lost access to a group", () => {
     expect(rowsOf("select 1 from edit where command like '%Unsent%'")).toEqual([]);
   }, 60_000);
 
+  test("takes the bytes of a file of the group that the server already has", async () => {
+    const one = await ready();
+    await until(isShown(one, groupId), 90_000);
+    const { client } = one;
+    const attachment = client.newRecord(groupId);
+    const values = { title: "A paper" };
+    await client.edit(groupId, [{ type: "attachment.create", attachment, parent: null, values }]);
+    expect(await client.attach(groupId, attachment, none, paper())).toEqual({ saved: true });
+    await until(() => online.server.held(groupId, attachment, "file") !== undefined, 120_000);
+    const state = stateOf(one);
+    await until(() => state()?.files === 0 && state()?.waiting === 0, 60_000);
+    const files = () => disk.accounts.get(account)?.bytes.names();
+    expect(await client.file({ library: groupId, attachment }, true)).toMatchObject({
+      file: { name: "Paper.txt" },
+    });
+    await pass(6_000);
+    expect(await files()).toHaveLength(1);
+
+    online.server.admit(groupId, alice, null);
+    await until(() => rowsOf("select 1 from library where state = 'lost'").length === 1, 90_000);
+    await pass(6_000);
+    expect(await files()).toEqual([]);
+    expect(state()).toMatchObject({ session: "live", undecided: 0 });
+  }, 60_000);
+
   test("and given back lets the edit and the file go out", async () => {
     const one = await ready();
     await until(isShown(one, groupId), 90_000);
