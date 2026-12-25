@@ -9,7 +9,6 @@ import { useAnswer } from "../ui/live.ts";
 import { type Choice, Menu, MenuButton, type Point } from "../ui/menu.tsx";
 import { ask } from "./ask.ts";
 import { type Desk, DeskProvider } from "./desk.ts";
-import { mayAdd } from "./adding.ts";
 import { LinkDialog, PickCollection, PurgeDialog } from "./dialogs.tsx";
 import {
   addFiles,
@@ -24,6 +23,7 @@ import { AddByIdentifier, AddFromFile, type Adding } from "./incoming.tsx";
 import { ExportDialog } from "./outgoing.tsx";
 import { Pane } from "./pane.tsx";
 import { List, type Order, orderOf, type Sort, useOrder } from "./list.tsx";
+import { whyNot } from "./may.ts";
 import { plain } from "./plain.ts";
 import { found as foundAt, nothing, only, type Selection } from "./selection.ts";
 import { Side } from "./side.tsx";
@@ -78,7 +78,9 @@ export function LibraryView({
   side: Element | null;
   onDecide: (file?: RecordId) => void;
 }) {
-  const { library, write, files, writeFiles } = row;
+  const { library, rights } = row;
+  const { records: canEdit, readFiles: canSearchFiles, files: canFile } = rights;
+  const limit = whyNot(row);
   const at = { client, library };
   const [look, setLook] = useState(first);
   const [typedWords, setTypedWords] = useState("");
@@ -232,7 +234,7 @@ export function LibraryView({
     );
   const isSome = selection.records.size > 0;
   const choicesOf = (selection: Selection): Choice[] =>
-    !write
+    !canEdit
       ? []
       : inTrash
         ? [
@@ -323,7 +325,7 @@ export function LibraryView({
         toTitle.current = note;
       },
     },
-    ...(writeFiles ? [{ label: act.file, run: () => chooser.current?.click() }] : []),
+    ...(canFile ? [{ label: act.file, run: () => chooser.current?.click() }] : []),
     {
       label: act.link,
       run: () =>
@@ -389,7 +391,7 @@ export function LibraryView({
         : empty[look.scope as "all" | "unfiled" | "trash"];
 
   const isFiles = (event: DragEvent) => event.dataTransfer.types.includes("Files");
-  const canDrop = (event: DragEvent) => write && writeFiles && !inTrash && isFiles(event);
+  const canDrop = (event: DragEvent) => canFile && !inTrash && isFiles(event);
   return (
     <DeskProvider value={desk}>
       {side !== null &&
@@ -406,6 +408,11 @@ export function LibraryView({
         )}
       <div className="library">
         <section className="library-list" aria-labelledby={heading}>
+          {limit !== null && (
+            <p className="limit" role="status">
+              {limit}
+            </p>
+          )}
           <div className="toolbar">
             <h2 id={heading} className={found === null ? undefined : "whole"}>
               <bdi>{name}</bdi>
@@ -421,7 +428,7 @@ export function LibraryView({
                 {search.close}
               </Button>
             )}
-            {mayAdd(row) && !inTrash && (
+            {canEdit && !inTrash && (
               <MenuButton label={act.create} name={act.createLabel} choices={newChoices} />
             )}
             <Button variant="outline" onClick={askToExport}>
@@ -454,7 +461,7 @@ export function LibraryView({
                     }
                   }}
                 />
-                {typedWords.trim() !== "" && files && (
+                {typedWords.trim() !== "" && canSearchFiles && (
                   <Button
                     type="submit"
                     variant="outline"
@@ -518,7 +525,7 @@ export function LibraryView({
               name={name}
               selection={selection}
               grid={grid}
-              isDraggable={write && !inTrash}
+              isDraggable={canEdit && !inTrash}
               onSelect={setSelection}
               onFound={(row) => setSelection((now) => foundAt(now, row))}
               onSort={(sort) =>
@@ -546,7 +553,7 @@ export function LibraryView({
           </footer>
         </section>
         <Pane pane={pane} selection={selection} collections={collections} toTitle={toTitle} />
-        {write && writeFiles && (
+        {canFile && (
           <input
             ref={chooser}
             type="file"

@@ -56,6 +56,9 @@ function signs(route: string, { refreshToken }: { refreshToken: string }): Respo
 function routeOf(method: string, path: string) {
   const [, , , library, of, id, more] = path.split("/");
   const params = { library };
+  if (path === "/v1/groups") {
+    return { route: "groups", params };
+  }
   switch (of) {
     case undefined:
       return { route: "libraries", params };

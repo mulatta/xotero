@@ -3,6 +3,7 @@ import {
   type CommandId,
   type Fields,
   fields,
+  type Group,
   type GroupId,
   type ItemType,
   type Kind,
@@ -20,12 +21,14 @@ import {
   bytes,
   type CopyId,
   type EpochRank,
+  keptJson,
   type LocalLibrary,
   type LocalRecord,
   type LocalUpload,
   uuid,
 } from "./ids.ts";
 import type { Cause } from "./log.ts";
+import { type Rights, type RulesOfFlags, rightsOf, type Team } from "./rights.ts";
 import type { Session } from "./session.ts";
 import { type DeviceMs, daysLeft, type ServerMs, type Skew, serverTime } from "./time.ts";
 import { keptUpload } from "./upload.ts";
@@ -77,7 +80,8 @@ export type Question =
   | { readonly ask: "annotations"; readonly library: LibraryId; readonly attachment: RecordId }
   | { readonly ask: "collections"; readonly library: LibraryId }
   | { readonly ask: "tags"; readonly library: LibraryId; readonly scope: Scope }
-  | { readonly ask: "kept" };
+  | { readonly ask: "kept" }
+  | { readonly ask: "account" };
 
 export type Cell<V> =
   | {
@@ -165,9 +169,8 @@ export interface LibraryRow {
   readonly kind: LibraryKind;
   readonly group: GroupId | null;
   readonly state: "open" | "hidden" | "lost" | "halted";
-  readonly write: boolean;
-  readonly files: boolean;
-  readonly writeFiles: boolean;
+  readonly team: Team | null;
+  readonly rights: Rights;
   readonly skew: Skew;
   readonly shown: boolean;
   readonly loading: { readonly cursor: number; readonly goal: number | null } | null;
@@ -241,6 +244,7 @@ interface Answers {
   readonly collections: readonly CollectionRow[];
   readonly tags: readonly TagRow[];
   readonly kept: { readonly edits: readonly KeptEdit[]; readonly files: readonly KeptFile[] };
+  readonly account: UserId | null;
 }
 
 export type Answer<Q extends Question> = Answers[Q["ask"]];
@@ -920,7 +924,30 @@ function state(look: Look, { now, ...around }: Around): StateAnswer {
   };
 }
 
+function account(look: Look): UserId | null {
+  const row = look.one<{ value: Id }>("select value from meta where key = 'account'");
+  return row === undefined ? null : uuid(row.value);
+}
+
+function teams(look: Look): Team[] {
+  const groups = keptJson<readonly Group[]>(look, "groups") ?? [];
+  const rules = keptJson<RulesOfFlags>(look, "rules") ?? {};
+  return groups.map((group) => ({
+    group: group.groupID,
+    library: group.libraryID,
+    owner: group.ownerUserID,
+    version: group.version,
+    name: group.name,
+    description: group.description,
+    libraryEditing: group.libraryEditing,
+    fileEditing: group.fileEditing,
+    rulesOfFlags: rules[group.libraryID] ?? null,
+  }));
+}
+
 function libraries(look: Look): LibraryRow[] {
+  const user = account(look);
+  const known = teams(look);
   return look
     .all<
       Pick<LibraryRow, "kind" | "state" | "skew"> & {
@@ -940,21 +967,31 @@ function libraries(look: Look): LibraryRow[] {
        from library l left join copy c on c.id = (select max(id) from copy where library = l.id)
        order by l.id`,
     )
-    .map((row) => ({
-      library: uuid(row.uid),
-      kind: row.kind,
-      group: row.team && uuid<GroupId>(row.team),
-      state: row.state,
-      write: row.write === 1,
-      files: row.files === 1,
-      writeFiles: row.writeFiles === 1,
-      skew: row.skew,
-      shown: row.shown !== null,
-      loading:
-        row.newest === row.shown || row.state === "lost"
-          ? null
-          : { cursor: row.cursor, goal: row.goal },
-    }));
+    .map((row) => {
+      const library = uuid<LibraryId>(row.uid);
+      const team = known.find((each) => each.library === library) ?? null;
+      const listed = {
+        kind: row.kind,
+        state: row.state,
+        write: row.write === 1,
+        files: row.files === 1,
+        writeFiles: row.writeFiles === 1,
+      };
+      return {
+        library,
+        kind: row.kind,
+        group: row.team && uuid<GroupId>(row.team),
+        state: row.state,
+        team,
+        rights: rightsOf(listed, user, team),
+        skew: row.skew,
+        shown: row.shown !== null,
+        loading:
+          row.newest === row.shown || row.state === "lost"
+            ? null
+            : { cursor: row.cursor, goal: row.goal },
+      };
+    });
 }
 
 function answered(look: Look, question: Question, orders: Orders, around: Around): unknown {
@@ -966,6 +1003,9 @@ function answered(look: Look, question: Question, orders: Orders, around: Around
   }
   if (question.ask === "kept") {
     return kept(look);
+  }
+  if (question.ask === "account") {
+    return account(look);
   }
   const at = shownCopy(look, question.library);
   switch (question.ask) {
@@ -1006,6 +1046,7 @@ export function answer<Q extends Question>(
 export function concerns(question: Question, { changes, state }: Notice): boolean {
   switch (question.ask) {
     case "state":
+    case "account":
       return state;
     case "libraries":
       return state || [...changes.values()].includes("all");

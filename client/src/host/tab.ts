@@ -15,6 +15,8 @@ import type {
   Build,
   Linked,
   Found,
+  GroupAsk,
+  GroupDone,
   Message,
   Opened,
   Order,
@@ -27,7 +29,16 @@ import type {
 import type { Parting } from "./parting.ts";
 import type { Translated, Translation } from "./translation.ts";
 
-export type { Attached, Found, Linked, Opened, Saved, Which } from "./owner.ts";
+export type {
+  Attached,
+  Found,
+  GroupAsk,
+  GroupDone,
+  Linked,
+  Opened,
+  Saved,
+  Which,
+} from "./owner.ts";
 export type { Translated, Translation, Trouble } from "./translation.ts";
 
 export const unset = { version: null } as Base;
@@ -47,6 +58,7 @@ export interface Client {
   unpin(library: LibraryId, attachment: RecordId): Promise<void>;
   search(library: LibraryId, words: string): Promise<Found>;
   translate<R extends Translation>(route: R, request: Calls[R]["request"]): Promise<Translated<R>>;
+  group(change: GroupAsk): Promise<GroupDone>;
   login(tokens: Tokens): Promise<Replies["login"]>;
   dismiss(kept: Losses): Promise<void>;
   losses(): Promise<Parting>;
@@ -79,6 +91,7 @@ interface Watched {
 
 interface Pending {
   readonly what: Ask["do"];
+  readonly isOnce: boolean;
   send(): void;
   settle(reply: Replies[Ask["do"]]): void;
   fail(failure: Error): void;
@@ -176,7 +189,11 @@ export async function open(
     close(over ?? undefined);
   };
 
-  const request = <D extends Ask["do"]>(what: D, asked: Asks[D]): Promise<Replies[D]> => {
+  const request = <D extends Ask["do"]>(
+    what: D,
+    asked: Asks[D],
+    isOnce = false,
+  ): Promise<Replies[D]> => {
     if (over !== null || line === null) {
       return Promise.reject(over ?? new Error("the client is closed"));
     }
@@ -190,6 +207,7 @@ export async function open(
     const { promise, resolve, reject } = Promise.withResolvers<Replies[D]>();
     pending.set(id, {
       what,
+      isOnce,
       send,
       settle: (reply) => {
         pending.delete(id);
@@ -204,8 +222,17 @@ export async function open(
     return promise;
   };
   const sendAgain = () => {
-    for (const { send } of pending.values()) {
-      send();
+    for (const { send, isOnce } of pending.values()) {
+      if (!isOnce) {
+        send();
+      }
+    }
+  };
+  const giveUpOnce = () => {
+    for (const { isOnce, fail } of [...pending.values()]) {
+      if (isOnce) {
+        fail(new Error("no answer"));
+      }
     }
   };
   const repeats = setInterval(sendAgain, AGAIN);
@@ -317,6 +344,7 @@ export async function open(
       const isNew = term !== heard.term;
       if (isNew) {
         sendAgain();
+        giveUpOnce();
       }
       if (isNew || (term === heard.term && count !== heard.count)) {
         const isNext = !isNew && count === heard.count + 1;
@@ -498,6 +526,11 @@ export async function open(
       request("search", { library, words }).catch((failure) => ({
         attachments: null,
         why: whyOver(failure).why,
+      })),
+    group: (change) =>
+      request("group", { change }, true).catch((failure) => ({
+        done: false,
+        why: failure instanceof Over ? failure.why : "unanswered",
       })),
     translate: <R extends Translation>(route: R, asked: Calls[R]["request"]) =>
       request("translate", { route, request: asked } as Asks["translate"]).catch((failure) => ({

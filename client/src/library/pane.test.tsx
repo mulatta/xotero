@@ -2,6 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { expect, test } from "vitest";
 import type { LibraryId, RecordId } from "../api/generated.ts";
 import type { Question } from "../core/read.ts";
+import { rightsOf } from "../core/rights.ts";
 import type { Client } from "../host/tab.ts";
 import { live } from "../../test/situations.ts";
 import { type Desk, DeskProvider } from "./desk.ts";
@@ -47,7 +48,9 @@ function paneWith(list: typeof related | undefined): string {
   const answers = (question: Question) =>
     question.ask === "record" ? item : question.ask === "list" ? list : undefined;
   const client = { watch: (question: Question) => live(answers(question)) } as unknown as Client;
-  const desk = { client, row: { library, write: false } } as Desk;
+  const listed = { kind: "personal", state: "open", write: false, files: true } as const;
+  const rights = rightsOf({ ...listed, writeFiles: false }, null, null);
+  const desk = { client, row: { library, rights } } as Desk;
   return renderToStaticMarkup(
     <DeskProvider value={desk}>
       <Pane

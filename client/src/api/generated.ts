@@ -240,6 +240,16 @@ export type KeyRecord = { id: ApiKeyId, name: string, createdAt: Timestamp, revo
 export type CreateKey = { name: string, libraries: Array<KeyLibrary>, expiresAt?: string | null, };
 export type NewKey = { token: ApiKey, id: ApiKeyId, name: string, createdAt: Timestamp, revokedAt: Timestamp | null, expiresAt: Timestamp | null, lastUsedAt: Timestamp | null, libraries: Array<KeyLibrary>, };
 
+export type LibraryEditing = "members" | "admins";
+export type FileEditing = "members" | "admins" | "none";
+export type MemberRole = "member" | "admin";
+export type Group = { groupID: GroupId, libraryID: LibraryId, ownerUserID: UserId, version: number, name: string, description: string, url: string, libraryEditing: LibraryEditing, fileEditing: FileEditing, };
+export type CreatedGroup = { groupID: GroupId, libraryID: LibraryId, };
+export type NewGroup = { name: string, description?: string, url?: string, libraryEditing?: LibraryEditing, fileEditing?: FileEditing, };
+export type GroupChange = { name?: string, description?: string, url?: string, libraryEditing?: LibraryEditing, fileEditing?: FileEditing, };
+export type Membership = { role: MemberRole, };
+export type NewOwner = { ownerUserID: UserId, };
+
 export const problemCodes = [
   "malformed",
   "epoch_changed",
@@ -287,6 +297,13 @@ export const routes = {
   keys: { method: "GET", path: "/v1/me/keys", signed: true, sends: null, answers: "json", bytes: 0 },
   createKey: { method: "POST", path: "/v1/me/keys", signed: true, sends: "json", answers: "json", bytes: 65536 },
   revokeKey: { method: "DELETE", path: "/v1/me/keys/{id}", signed: true, sends: null, answers: null, bytes: 0 },
+  groups: { method: "GET", path: "/v1/groups", signed: true, sends: null, answers: "json", bytes: 0 },
+  createGroup: { method: "POST", path: "/v1/groups", signed: true, sends: "json", answers: "json", bytes: 65536 },
+  changeGroup: { method: "PATCH", path: "/v1/groups/{id}", signed: true, sends: "json", answers: null, bytes: 65536 },
+  deleteGroup: { method: "DELETE", path: "/v1/groups/{id}", signed: true, sends: null, answers: null, bytes: 0 },
+  setMember: { method: "PUT", path: "/v1/groups/{id}/members/{userId}", signed: true, sends: "json", answers: null, bytes: 65536 },
+  removeMember: { method: "DELETE", path: "/v1/groups/{id}/members/{userId}", signed: true, sends: null, answers: null, bytes: 0 },
+  handOver: { method: "POST", path: "/v1/groups/{id}/owner", signed: true, sends: "json", answers: null, bytes: 65536 },
 } as const;
 
 export interface Calls {
@@ -314,6 +331,13 @@ export interface Calls {
   keys: { request: Record<string, never>; answer: Array<KeyRecord> };
   createKey: { request: { body: CreateKey }; answer: NewKey };
   revokeKey: { request: { params: { id: ApiKeyId } }; answer: null };
+  groups: { request: Record<string, never>; answer: Array<Group> };
+  createGroup: { request: { body: NewGroup }; answer: CreatedGroup };
+  changeGroup: { request: { params: { id: GroupId }; version: number; body: GroupChange }; answer: null };
+  deleteGroup: { request: { params: { id: GroupId }; version: number }; answer: null };
+  setMember: { request: { params: { id: GroupId; userId: UserId }; version: number; body: Membership }; answer: null };
+  removeMember: { request: { params: { id: GroupId; userId: UserId }; version: number }; answer: null };
+  handOver: { request: { params: { id: GroupId }; version: number; body: NewOwner }; answer: null };
 }
 
 export type RouteName = keyof typeof routes;

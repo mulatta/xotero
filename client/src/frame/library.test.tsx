@@ -1,7 +1,8 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, test } from "vitest";
-import type { LibraryId } from "../api/generated.ts";
+import type { GroupId, LibraryId, UserId } from "../api/generated.ts";
 import type { LibraryRow, StateAnswer } from "../core/read.ts";
+import { rightsOf, type Team } from "../core/rights.ts";
 import type { Client } from "../host/tab.ts";
 import { live, stateWith } from "../../test/situations.ts";
 import { Library } from "./library.tsx";
@@ -162,12 +163,17 @@ describe("the state of the sync", () => {
   });
 });
 
+const headingOf = (html: string) => /<h1[^>]*><bdi>(.*?)<\/bdi>/.exec(html)?.[1];
+const listed = { kind: "personal", write: true, files: true, writeFiles: true } as const;
+const readOnly = rightsOf({ ...listed, state: "open", write: false }, null, null);
+
 const row = (more: Partial<LibraryRow>) =>
   ({
     library: "8d4b6f0a-2c1e-4a39-b7f5-1e3c5a7d9b02" as LibraryId,
     kind: "personal",
     state: "open",
-    write: true,
+    team: null,
+    rights: rightsOf({ ...listed, state: more.state ?? "open" }, null, null),
     shown: true,
     loading: null,
     ...more,
@@ -203,7 +209,7 @@ describe("the libraries at the side", () => {
   test("name each library and what is special about it", () => {
     const html = shown({}, [
       row({ shown: false, loading: { cursor: 25, goal: 100 } }),
-      row({ library: group, kind: "group", write: false }),
+      row({ library: group, kind: "group", rights: readOnly }),
       row({ library: group, kind: "group", state: "halted" }),
       row({ library: group, kind: "group", state: "hidden" }),
       row({ library: group, kind: "group", state: "lost" }),
@@ -212,6 +218,7 @@ describe("the libraries at the side", () => {
       "My library Loading, 25%",
       "Group 7d9c11 Read only",
       "Group 7d9c11 Stopped",
+      "New group",
       "Switch account",
       "Sign out",
     ]);
@@ -220,7 +227,28 @@ describe("the libraries at the side", () => {
   test("begin with the library of the user, and it opens", () => {
     const html = shown({}, [row({ library: group, kind: "group", shown: false }), row({})]);
     expect(buttons(html).slice(0, 2)).toEqual(["My library", "Group 7d9c11"]);
-    expect(html).toContain("<h1>My library</h1>");
+    expect(headingOf(html)).toBe("My library");
+    expect(buttons(html).join()).not.toContain("The group");
+  });
+
+  test("name a group as the server does, with the role of the user and a way to its settings", () => {
+    const me = "6f2a9c14-3b58-4e07-a1d6-9c4e2f7b5a83" as UserId;
+    const rules = { libraryEditing: "members", fileEditing: "members" } as const;
+    const team: Team = {
+      group: "b1e7c3a9-4f2d-4c68-8e0b-7a9d1c3e5f24" as GroupId,
+      library: group,
+      owner: me,
+      version: 1,
+      name: "Rivers <b>",
+      description: "",
+      rulesOfFlags: rules,
+      ...rules,
+    };
+    const rights = rightsOf({ ...listed, kind: "group", state: "open" }, me, team);
+    const html = shown({}, [row({ library: group, kind: "group", team, rights })]);
+    expect(buttons(html).slice(0, 2)).toEqual(["Rivers &lt;b&gt; Owner", "New group"]);
+    expect(buttons(html)).toContain("The group Rivers &lt;b&gt;");
+    expect(headingOf(html)).toBe("Rivers &lt;b&gt;");
   });
 
   test("say how much waits for a decision", () => {

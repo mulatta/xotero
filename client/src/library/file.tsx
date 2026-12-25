@@ -91,7 +91,7 @@ function Bytes({ answer, title }: { answer: Attachment; title: string }) {
       <span className={`where where-${where}`} role="status">
         {isBusy ? said.opening : said[where]}
       </span>
-      {row.files && stored !== null && (
+      {row.rights.readFiles && stored !== null && (
         <span className="file-actions">
           {stored.content_type === PDF && (
             <button
@@ -195,7 +195,7 @@ export function FilePart({ answer, isReadOnly }: { answer: Attachment; isReadOnl
             </p>
           )}
           <Bytes answer={answer} title={plain(textOf(cells.title)) || texts.list.untitled} />
-          {stored === null && !isReadOnly && row.writeFiles && (
+          {stored === null && !isReadOnly && row.rights.files && (
             <AddFiles
               label={texts.file.choose}
               isOne

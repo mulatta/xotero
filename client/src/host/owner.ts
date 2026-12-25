@@ -3,15 +3,20 @@ import {
   type AccessToken,
   type Calls,
   type CommandId,
+  type CreatedGroup,
+  type GroupChange,
+  type GroupId,
   type LibraryId,
   limits,
   type Matches,
+  type MemberRole,
   type RecordId,
   type RefreshToken,
   type Rule,
   type Sha256,
   type StoredFile,
   type Tokens,
+  type UserId,
 } from "../api/generated.ts";
 import type { Base, Drafted, Many } from "../core/command.ts";
 import { sweep } from "../core/copy.ts";
@@ -143,6 +148,33 @@ export type Found =
       readonly why: "denied" | "slow" | "not reached" | "signed out" | Refused;
     };
 
+type OfGroup = { readonly group: GroupId; readonly version: number };
+
+export type GroupAsk =
+  | { readonly do: "create"; readonly name: string }
+  | ({ readonly do: "change"; readonly change: GroupChange } & OfGroup)
+  | ({ readonly do: "member"; readonly user: UserId; readonly role: MemberRole } & OfGroup)
+  | ({ readonly do: "remove" | "hand over"; readonly user: UserId } & OfGroup)
+  | ({ readonly do: "delete" } & OfGroup);
+
+export type GroupDone =
+  | { readonly done: true; readonly made: LibraryId | null }
+  | {
+      readonly done: false;
+      readonly why:
+        | "signed out"
+        | "not reached"
+        | "unanswered"
+        | "denied"
+        | "changed"
+        | "unknown"
+        | "conflict"
+        | "invalid"
+        | "too large"
+        | "failed"
+        | Refused;
+    };
+
 export interface Asks {
   ask: { question: Question; after: number | null };
   edit: { library: LibraryId; drafts: Many<Drafted>; settles: readonly CommandId[] };
@@ -152,6 +184,7 @@ export interface Asks {
   unpin: { library: LibraryId; attachment: RecordId };
   search: { library: LibraryId; words: string };
   translate: { [R in Translation]: { route: R; request: Calls[R]["request"] } }[Translation];
+  group: { change: GroupAsk };
   dismiss: { kept: Losses };
   losses: Record<never, never>;
   leave: { accepted: Parting };
@@ -167,6 +200,7 @@ export interface Replies {
   unpin: null;
   search: Found;
   translate: Translated;
+  group: GroupDone;
   dismiss: null;
   losses: Parting;
   leave: Parting;
@@ -243,6 +277,7 @@ const LOGOUT = 5_000;
 const ORDER = 3_600_000;
 const ANSWER = 300_000;
 const SOON = 30_000;
+const LISTED = 5_000;
 const PARTING = 5_000;
 const LONGEST = 2_147_483_647;
 const none: Session = { state: "none" };
@@ -257,6 +292,26 @@ const moment = (): Moment => ({
 });
 
 const waitAfter = (misses: number) => Math.min(1_000 * 2 ** misses, RETRY) * (1 + Math.random());
+
+type GroupRoute =
+  | "createGroup"
+  | "changeGroup"
+  | "setMember"
+  | "removeMember"
+  | "handOver"
+  | "deleteGroup";
+
+const groupRefusals: Partial<Record<number, Extract<GroupDone, { done: false }>["why"]>> = {
+  400: "invalid",
+  401: "signed out",
+  403: "denied",
+  404: "unknown",
+  409: "conflict",
+  412: "changed",
+  413: "invalid",
+  428: "invalid",
+  507: "too large",
+};
 
 const soon = (stop: AbortSignal) => AbortSignal.any([stop, AbortSignal.timeout(SOON)]);
 
@@ -678,6 +733,12 @@ function own(place: Place, setting: Setting): Owner {
     }
     sweepAll();
   };
+  let waitForGroups: (() => void)[] = [];
+  const newGroups = () =>
+    new Promise<void>((resolve) => {
+      waitForGroups.push(resolve);
+      setTimeout(resolve, LISTED);
+    });
   const run = async (track: Track) => {
     const wakeAfter = (wait: number) => {
       track.timer = setTimeout(runAll, Math.min(wait, LONGEST));
@@ -695,11 +756,17 @@ function own(place: Place, setting: Setting): Owner {
         }
         return;
       }
+      const waiting = track.lane.of === "groups" ? waitForGroups.splice(0) : [];
       const exchange = await sent;
       if (isDone()) {
         return;
       }
       const learnt = learn(db, exchange, track.memory, moment());
+      if (exchange.reply.kind === "answer") {
+        waiting.forEach((goOn) => goOn());
+      } else {
+        waitForGroups.push(...waiting);
+      }
       const { memory, signal } = learnt.value;
       track.memory = track.again ? fresh : memory;
       track.again = false;
@@ -1010,6 +1077,8 @@ function own(place: Place, setting: Setting): Owner {
         return searched(ask);
       case "translate":
         return translated(ask);
+      case "group":
+        return grouped(ask.change);
       case "dismiss":
         kept(
           db.change((tx) => {
@@ -1199,7 +1268,7 @@ function own(place: Place, setting: Setting): Owner {
       throw failure;
     }
   };
-  const signed = async <R extends "download" | "search" | Translation>(
+  const signed = async <R extends "download" | "search" | Translation | GroupRoute>(
     route: R,
     request: Calls[R]["request"],
     signalOf = () => soon(stop.signal),
@@ -1295,6 +1364,48 @@ function own(place: Place, setting: Setting): Owner {
       stopTooOld();
     }
     return { answer: null, trouble };
+  };
+  const sendGroup = (ask: GroupAsk): Promise<Result<CreatedGroup | null>> => {
+    if (ask.do === "create") {
+      return signed("createGroup", { body: { name: ask.name } });
+    }
+    const { group: id, version } = ask;
+    switch (ask.do) {
+      case "change":
+        return signed("changeGroup", { params: { id }, version, body: ask.change });
+      case "member": {
+        const params = { id, userId: ask.user };
+        return signed("setMember", { params, version, body: { role: ask.role } });
+      }
+      case "remove":
+        return signed("removeMember", { params: { id, userId: ask.user }, version });
+      case "hand over":
+        return signed("handOver", { params: { id }, version, body: { ownerUserID: ask.user } });
+      case "delete":
+        return signed("deleteGroup", { params: { id }, version });
+    }
+  };
+  const grouped = async (ask: GroupAsk): Promise<GroupDone | undefined> => {
+    if (live() === null) {
+      return { done: false, why: "signed out" };
+    }
+    const result = await sendGroup(ask);
+    if (isDone()) {
+      return undefined;
+    }
+    heed("ask libraries");
+    wake();
+    const failure = result.ok ? null : result.failure;
+    if (failure !== null && failure.kind !== "refused") {
+      return { done: false, why: "not reached" };
+    }
+    const why = failure && (groupRefusals[failure.status] ?? "failed");
+    if (why === "changed" || (why === null && ask.do !== "delete")) {
+      await newGroups();
+    }
+    return why === null
+      ? { done: true, made: (result.ok && result.answer?.libraryID) || null }
+      : { done: false, why };
   };
   const download = async (
     params: { library: LibraryId; attachment: RecordId },

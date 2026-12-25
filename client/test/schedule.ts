@@ -182,6 +182,9 @@ function told({ to, reply, call }: Exchange): string {
     const { epoch, outcomes } = reply.answer as Outcomes;
     return `${epoch.slice(-2)}: ${outcomes.map(({ id, result }) => `${id} ${result}`).join(", ")}`;
   }
+  if (to === "groups") {
+    return `${reply.answer.length} groups`;
+  }
   const { epoch, ...rest } = reply.answer as Page;
   const read = to === "changes" ? `${rest.after} to ${rest.through} of ${rest.head}` : "";
   return `${epoch.slice(-2)}: ${read}`;

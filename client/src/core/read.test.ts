@@ -1086,15 +1086,16 @@ test("the libraries have their rights and the progress of a load", () => {
     );
   });
   const rows = () => ask({ ask: "libraries" });
+  const read = { read: true, readFiles: true, records: true, files: true };
+  const own = { ...read, settings: false, members: false, remove: false };
   expect(rows()).toEqual([
     {
       library: homeId,
       kind: "personal",
       group: null,
       state: "open",
-      write: true,
-      files: true,
-      writeFiles: true,
+      team: null,
+      rights: { ...own, role: null },
       skew: 0,
       shown: true,
       loading: null,
@@ -1104,9 +1105,8 @@ test("the libraries have their rights and the progress of a load", () => {
       kind: "group",
       group: "b1e7c3a9-4f2d-4c68-8e0b-7a9d1c3e5f24",
       state: "open",
-      write: true,
-      files: true,
-      writeFiles: false,
+      team: null,
+      rights: { ...own, files: false, role: null },
       skew: 7,
       shown: false,
       loading: { cursor: 40, goal: 90 },
@@ -1122,8 +1122,85 @@ test("the libraries have their rights and the progress of a load", () => {
   });
   expect(rows()).toMatchObject([
     { shown: true, loading: { cursor: 0, goal: null } },
-    { state: "lost", shown: false, loading: null },
+    { state: "lost", shown: false, loading: null, rights: { read: false, records: false } },
   ]);
+});
+
+describe("a group", () => {
+  const teamId = "b1e7c3a9-4f2d-4c68-8e0b-7a9d1c3e5f24";
+  const sent = (owner: string, more: object = {}) => ({
+    groupID: teamId,
+    libraryID: groupId,
+    ownerUserID: owner,
+    version: 4,
+    name: "Rivers",
+    description: "What flows",
+    url: "",
+    libraryEditing: "admins",
+    fileEditing: "none",
+    ...more,
+  });
+  const stored = (account: string | null, groups: object[]) =>
+    write((tx) => {
+      group(tx);
+      if (account !== null) {
+        tx.run("insert into meta values('account', ?)", bytes(account));
+      }
+      tx.run("insert into meta values('groups', ?)", JSON.stringify(groups));
+      const rules = { [groupId]: { libraryEditing: "admins", fileEditing: "none" } };
+      tx.run("insert into meta values('rules', ?)", JSON.stringify(rules));
+    });
+  const shared = () => known(ask({ ask: "libraries" }).find(({ kind }) => kind === "group"));
+
+  test("has the record that the server sent, and the user's rights by it", () => {
+    stored(alice, [sent(alice)]);
+    expect(shared()).toMatchObject({
+      team: {
+        group: teamId,
+        library: groupId,
+        owner: alice,
+        version: 4,
+        name: "Rivers",
+        description: "What flows",
+        libraryEditing: "admins",
+        fileEditing: "none",
+      },
+      rights: { role: "owner", settings: true, members: true, remove: true, records: true },
+    });
+  });
+
+  test("of another owner gives the user what the flags of the list tell", () => {
+    stored(alice, [sent(bob)]);
+    const flags = (canWrite: number) =>
+      write((tx) =>
+        tx.run(
+          "update library set can_write = ?, can_write_files = 0 where kind = 'group'",
+          canWrite,
+        ),
+      );
+    flags(1);
+    expect(shared().rights).toMatchObject({ role: "admin", settings: true, members: false });
+    flags(0);
+    expect(shared().rights).toMatchObject({ role: "member", settings: false, records: false });
+    write((tx) => tx.run("delete from meta where key = 'rules'"));
+    expect(shared().rights).toMatchObject({ role: null, settings: false, records: false });
+  });
+
+  test("without a record, or without the account, has no role", () => {
+    stored(alice, [sent(alice, { libraryID: homeId })]);
+    expect(shared()).toMatchObject({ team: null, rights: { role: null, members: false } });
+    write((tx) => tx.run("delete from meta where key = 'account'"));
+    write((tx) =>
+      tx.run("update meta set value = ? where key = 'groups'", JSON.stringify([sent(alice)])),
+    );
+    expect(shared()).toMatchObject({ team: { name: "Rivers" }, rights: { role: null } });
+  });
+
+  test("the account is the one that the list named", () => {
+    expect(ask({ ask: "account" })).toBeNull();
+    stored(alice, []);
+    expect(ask({ ask: "account" })).toBe(alice);
+  });
 });
 
 describe("the annotations of a file", () => {
@@ -1299,6 +1376,7 @@ describe("a question is asked again", () => {
     collections: { ask: "collections", library: homeId },
     tags: { ask: "tags", library: homeId, scope: "all" },
     kept: { ask: "kept" },
+    account: { ask: "account" },
   };
   const asked = (changes: [LibraryId, "all" | RecordId[]][], state = false) => {
     const notice: Notice = { commit: 1, changes: new Map(changes), state };
@@ -1309,7 +1387,7 @@ describe("a question is asked again", () => {
 
   test("when something that it reads has changed", () => {
     expect(asked([])).toEqual([]);
-    expect(asked([], true)).toEqual(["state", "libraries", "kept"]);
+    expect(asked([], true)).toEqual(["state", "libraries", "kept", "account"]);
     expect(asked([[homeId, [recordId(1)]]])).toEqual([
       "list",
       "ids",

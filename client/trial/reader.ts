@@ -1487,7 +1487,7 @@ async function aGroup(at: Scenario): Promise<void> {
     return response.status === 201 ? response.json() : null;
   };
   const { groupID } = await groups("POST", "", {
-    name: "Trial",
+    name: "Group of the trial",
     libraryEditing: "members",
     fileEditing: "members",
   });

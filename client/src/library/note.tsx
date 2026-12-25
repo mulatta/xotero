@@ -68,7 +68,7 @@ export function NoteText({ text, pictures }: { text: string; pictures: Pictures 
 export function NotePart({ answer, isReadOnly }: { answer: Shown<"note">; isReadOnly: boolean }) {
   const { client, row } = useDesk();
   const cell = answer.cells.text;
-  const pictures = usePictures(client, row.library, row.files);
+  const pictures = usePictures(client, row.library, row.rights.readFiles);
   const { note } = texts;
   return (
     <>
@@ -226,7 +226,7 @@ function Written({
         doc={saving.doc}
         label={note.label}
         pictures={pictures}
-        canAddPictures={row.writeFiles}
+        canAddPictures={row.rights.files}
         handle={handle}
         onChange={(doc) => {
           saving.change(doc);

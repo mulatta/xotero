@@ -4,6 +4,7 @@ import {
   commandId,
   copy,
   epochs,
+  groupId,
   homeId,
   known,
   library,
@@ -17,6 +18,9 @@ import type {
   Command,
   CommandId,
   Epoch,
+  Group,
+  GroupId,
+  LibraryId,
   Page,
   Problem,
   RefreshToken,
@@ -24,6 +28,7 @@ import type {
 } from "../api/generated.ts";
 import { type Db, openDb } from "./db.ts";
 import { bytes, type LocalLibrary, type Seq } from "./ids.ts";
+import { answer as read } from "./read.ts";
 import { keepSession, type Session } from "./session.ts";
 import {
   type Call,
@@ -108,6 +113,7 @@ function waitingEdit(db: Db, home: LocalLibrary, n: number, { time = T, sent = 1
 }
 
 const account = "2f6b1d8c-5a3e-4907-b1c4-8d0e7a9f3b61" as UserId;
+const otherAccount = "9c4e7a02-6d1b-4f58-a3e9-0b7d5c2f8e14" as UserId;
 const params = { library: homeId };
 const times = { sent: T as DeviceMs, received: T as DeviceMs };
 
@@ -580,6 +586,232 @@ describe("the list of the libraries", () => {
     const { db } = open();
     heard(db, listed(askList(db), list(0)));
     expect(homeOf(db).skew).toBe(0);
+  });
+});
+
+describe("the groups", () => {
+  const teamId = "b1e7c3a9-4f2d-4c68-8e0b-7a9d1c3e5f24" as GroupId;
+  const withGroup = (
+    flags: Partial<Record<"write" | "write_files", boolean>> = {},
+  ): ReplyTo<"libraries"> => {
+    const reply = list(0) as Extract<ReplyTo<"libraries">, { kind: "answer" }>;
+    const shared = {
+      ...known(reply.answer.libraries[0]),
+      id: groupId,
+      kind: "group" as const,
+      group: teamId,
+      ...flags,
+    };
+    return {
+      ...reply,
+      answer: { ...reply.answer, libraries: [...reply.answer.libraries, shared] },
+    };
+  };
+  const group = (version: number, more: Partial<Group> = {}): Group => ({
+    groupID: teamId,
+    libraryID: groupId,
+    ownerUserID: account,
+    version,
+    name: "Rivers",
+    description: "",
+    url: "",
+    libraryEditing: "members",
+    fileEditing: "members",
+    ...more,
+  });
+  type GroupsCall = Extract<Call, { route: "groups" }>;
+  const askGroups = (db: Db): GroupsCall => {
+    const step = asked(db, { of: "groups" });
+    if (!("call" in step) || step.call.route !== "groups") {
+      throw new Error("the groups are not asked for");
+    }
+    return step.call;
+  };
+  const told = (call: GroupsCall, reply: ReplyTo<"groups"> | Group[]): Exchange => ({
+    ...times,
+    to: "groups",
+    call,
+    reply:
+      "kind" in reply ? reply : { kind: "answer", answer: reply, date: new Date(T).toUTCString() },
+  });
+  const isDue = (db: Db) => lanes(db).some(({ of }) => of === "groups");
+  const kept = (db: Db) =>
+    db.look((look) => look.one<{ value: string }>("select value from meta where key = 'groups'"));
+
+  test("are asked for after a list that has a group, and not after one without", () => {
+    const { db } = open();
+    heard(db, listed(askList(db), list(0)));
+    expect(isDue(db)).toBe(false);
+    expect(asked(db, { of: "groups" })).toEqual({ wait: null });
+    heard(db, listed(askList(db), withGroup()));
+    expect(isDue(db)).toBe(true);
+    expect(askGroups(db)).toEqual({ route: "groups", lane: { of: "groups" }, request: {} });
+  });
+
+  test("are stored, and asked for again only after the next list", () => {
+    const { db } = open();
+    heard(db, listed(askList(db), withGroup()));
+    const learnt = learn(db, told(askGroups(db), [group(1)]), fresh, at(0));
+    expect(learnt.value.memory).toEqual(fresh);
+    expect(learnt.notice.state).toBe(true);
+    expect(JSON.parse(known(kept(db)).value)).toEqual([group(1)]);
+    expect(isDue(db)).toBe(false);
+    heard(db, listed(askList(db), withGroup()));
+    expect(isDue(db)).toBe(true);
+  });
+
+  test("stay due when a list arrived after they were asked for", () => {
+    const { db } = open();
+    heard(db, listed(askList(db), withGroup()));
+    const early = askGroups(db);
+    heard(db, listed(askList(db), withGroup()));
+    heard(db, told(early, [group(1)]));
+    expect(isDue(db)).toBe(true);
+    heard(db, told(askGroups(db), [group(1)]));
+    expect(isDue(db)).toBe(false);
+  });
+
+  test("ask for the list again when a group is new or has another version than the stored one", () => {
+    const { db } = open();
+    heard(db, listed(askList(db), withGroup()));
+    expect(heard(db, told(askGroups(db), [group(1)])).signal).toBe("ask libraries");
+    heard(db, listed(askList(db), withGroup()));
+    expect(heard(db, told(askGroups(db), [group(1)])).signal).toBeNull();
+    heard(db, listed(askList(db), withGroup()));
+    expect(heard(db, told(askGroups(db), [group(2)])).signal).toBe("ask libraries");
+  });
+
+  test("are forgotten with the last group of the list", () => {
+    const { db } = open();
+    heard(db, listed(askList(db), withGroup()));
+    heard(db, told(askGroups(db), [group(1)]));
+    heard(db, listed(askList(db), list(0)));
+    expect(kept(db)).toBeUndefined();
+    expect(isDue(db)).toBe(false);
+  });
+
+  test("keep the name of a group that is missing until the list lacks its library", () => {
+    const { db } = open();
+    heard(db, listed(askList(db), withGroup()));
+    heard(db, told(askGroups(db), [group(1)]));
+    heard(db, listed(askList(db), withGroup()));
+    expect(heard(db, told(askGroups(db), [])).signal).toBeNull();
+    expect(JSON.parse(known(kept(db)).value)).toEqual([group(1)]);
+    const { answer, ...reply } = withGroup() as Extract<ReplyTo<"libraries">, { kind: "answer" }>;
+    const other = {
+      ...known(answer.libraries[1]),
+      id: "7b3d1f5e-2a4c-4e68-9f0b-c1d3e5a7f902" as LibraryId,
+    };
+    const libraries = [known(answer.libraries[0]), other];
+    heard(db, listed(askList(db), { ...reply, answer: { ...answer, libraries } }));
+    expect(JSON.parse(known(kept(db)).value)).toEqual([]);
+  });
+
+  describe("tell a role only when the flags and the rules belong together", () => {
+    const [closed, all] = [
+      { write: false, write_files: false },
+      { write: true, write_files: true },
+    ];
+    const byAdmins = { libraryEditing: "admins", fileEditing: "members" } as const;
+    const byMembers = { libraryEditing: "members", fileEditing: "members" } as const;
+    const of = (version: number, rules: Partial<Group>) => [
+      group(version, { ownerUserID: otherAccount, ...rules }),
+    ];
+    const around = { now: 0, stored: true, persistent: true, online: true } as never;
+    const roleOf = (db: Db) => {
+      const rows = db.look((look) => read(look, { ask: "libraries" }, new Map() as never, around));
+      const rights = known(rows.find(({ kind }) => kind === "group")).rights;
+      expect(rights.settings).toBe(rights.role === "admin");
+      return rights.role;
+    };
+    const started = (flags: typeof all, rules: Partial<Group>) => {
+      const { db } = open();
+      const lists = (flags: typeof all) => {
+        heard(db, listed(askList(db), withGroup(flags)));
+        return roleOf(db);
+      };
+      const groups = (version: number, rules: Partial<Group>) => {
+        const { signal } = heard(db, told(askGroups(db), of(version, rules)));
+        return [roleOf(db), signal];
+      };
+      expect(lists(flags)).toBeNull();
+      expect(groups(1, rules)).toEqual([null, "ask libraries"]);
+      const role = lists(flags);
+      expect(groups(1, rules)).toEqual([role, null]);
+      return { db, role, lists, groups };
+    };
+
+    test("a member stays none when a rule opens the library", () => {
+      const { db, role, lists, groups } = started(closed, byAdmins);
+      expect(role).toBe("member");
+      expect(lists(all)).toBeNull();
+      heard(db, told(askGroups(db), refused(503)));
+      expect(lists(all)).toBeNull();
+      expect(groups(2, byMembers)).toEqual([null, "ask libraries"]);
+      expect(lists(all)).toBeNull();
+      expect(groups(2, byMembers)).toEqual([null, null]);
+    });
+
+    test("a member stays none when a rule closes the library after the list", () => {
+      const { lists, groups } = started(all, byMembers);
+      expect(lists(all)).toBeNull();
+      expect(groups(2, byAdmins)).toEqual([null, "ask libraries"]);
+      expect(lists(closed)).toBeNull();
+      expect(groups(2, byAdmins)).toEqual([null, "ask libraries"]);
+      expect(lists(closed)).toBe("member");
+    });
+
+    test("a rule that closes the library between the first list and the first groups", () => {
+      const { db } = open();
+      heard(db, listed(askList(db), withGroup(all)));
+      heard(db, told(askGroups(db), of(2, byAdmins)));
+      expect(roleOf(db)).toBeNull();
+    });
+
+    test("a list that was asked for before the groups came tells nothing about them", () => {
+      const { db } = started(all, byMembers);
+      heard(db, listed(askList(db), withGroup(all)));
+      const early = askList(db);
+      heard(db, told(askGroups(db), of(2, byAdmins)));
+      heard(db, listed(early, withGroup(all)));
+      expect(roleOf(db)).toBeNull();
+    });
+
+    test("an admin stays one while the rules change and both tell it", () => {
+      const { role, lists, groups } = started(all, byAdmins);
+      expect(role).toBe("admin");
+      expect(lists(all)).toBe("admin");
+      expect(groups(2, { libraryEditing: "admins", fileEditing: "admins" })).toEqual([
+        "admin",
+        "ask libraries",
+      ]);
+      expect(lists(all)).toBe("admin");
+    });
+
+    test("a member who becomes an admin is told so after the next list", () => {
+      const { lists, groups } = started(closed, byAdmins);
+      expect(lists(all)).toBeNull();
+      expect(groups(2, byAdmins)).toEqual([null, "ask libraries"]);
+      expect(lists(all)).toBe("admin");
+    });
+  });
+
+  test("stay due and wait after a refusal and after no answer", () => {
+    for (const reply of [refused(503), refused(403), unanswered]) {
+      const { db } = open();
+      heard(db, listed(askList(db), withGroup()));
+      const { memory } = heard(db, told(askGroups(db), reply));
+      expect(isDue(db)).toBe(true);
+      expect(waitOf(asked(db, { of: "groups" }, memory))).toBeGreaterThan(0);
+      expect(kept(db)).toBeUndefined();
+    }
+  });
+
+  test("end the session's requests like any other route", () => {
+    const { db } = open();
+    heard(db, listed(askList(db), withGroup()));
+    expect(heard(db, told(askGroups(db), refused(401))).signal).toBe("refresh");
+    expect(heard(db, told(askGroups(db), refused(426))).signal).toBe("too old");
   });
 });
 

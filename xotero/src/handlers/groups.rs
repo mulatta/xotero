@@ -54,7 +54,7 @@ fn metadata_version(headers: &HeaderMap) -> Result<i64, StatusCode> {
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct GroupCreation {
+pub(crate) struct GroupCreation {
     name: String,
     #[serde(default)]
     description: String,
@@ -70,18 +70,18 @@ struct GroupCreation {
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct MembershipChange {
+pub(crate) struct MembershipChange {
     role: GroupRole,
 }
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct OwnershipChange {
+pub(crate) struct OwnershipChange {
     #[serde(rename = "ownerUserID")]
     owner: UserId,
 }
 
-fn group_input(
+pub(crate) fn group_input(
     action: GroupAction,
     admin: bool,
     bytes: &[u8],

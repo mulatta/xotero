@@ -21,7 +21,6 @@ import {
   type Incoming,
   incomingOf,
   linesWithout,
-  mayAdd,
   readReferences,
   type Unread,
 } from "./adding.ts";
@@ -139,7 +138,7 @@ function IncomingDialog({
   const [isAdding, setIsAdding] = useState(false);
   const [why, setWhy] = useState<string | null>(null);
   const [isDropping, setIsDropping] = useState(false);
-  const canAdd = mayAdd(row);
+  const canAdd = row.rights.records;
   const left = items.filter((item) => !stored.has(item));
   const canStore = canAdd && !isAdding && !isAsking && left.length > 0;
   const add = async () => {
@@ -259,7 +258,7 @@ export function AddByIdentifier({ typed, ...adding }: Adding & { typed: RefObjec
   );
   const open = identifiers.filter((one) => !isFinal(answers.get(one)));
   const wasAsked = identifiers.some((one) => answers.has(one));
-  const canLookUp = canAsk && mayAdd(row) && asking === null && open.length > 0;
+  const canLookUp = canAsk && row.rights.records && asking === null && open.length > 0;
   const lookUp = async () => {
     if (!canLookUp) {
       return;
@@ -393,7 +392,7 @@ export function AddFromFile(adding: Adding) {
     }
     if ("why" in references) {
       setProblem(unreadWords(references.why, chosen));
-    } else if (canAsk && mayAdd(row)) {
+    } else if (canAsk && row.rights.records) {
       const given = await translate(client, "convert", { body: references.text });
       if (!isLast()) {
         return;

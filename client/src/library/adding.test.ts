@@ -9,7 +9,6 @@ import {
   identifiersOf,
   incomingOf,
   linesWithout,
-  mayAdd,
   readReferences,
 } from "./adding.ts";
 import { partsOf } from "./note.tsx";
@@ -288,8 +287,4 @@ describe("a file of references", () => {
   ])("of BibTeX names a file in each layout: %s", (_, text, places) => {
     expect(fileNamesIn(text)).toBe(places);
   });
-});
-
-test("only an account that may change the records may add", () => {
-  expect([true, false].map((write) => mayAdd({ write }))).toEqual([true, false]);
 });

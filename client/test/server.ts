@@ -32,10 +32,12 @@ export const alice = "2f6b1d8c-5a3e-4907-b1c4-8d0e7a9f3b61" as UserId;
 export const bob = "9c4e7a02-6d1b-4f58-a3e9-0b7d5c2f8e14" as UserId;
 
 const team = "b1e7c3a9-4f2d-4c68-8e0b-7a9d1c3e5f24" as GroupId;
+const nobody = "00000000-0000-4000-8000-000000000000" as UserId;
 
 type Place = RecordId | LibraryId;
 type Route =
   | "libraries"
+  | "groups"
   | "commands"
   | "changes"
   | "noteText"
@@ -648,6 +650,23 @@ export function modelServer(clock: number): ModelServer {
   const changed = refused(409, { code: "epoch_changed" });
 
   const answers: Answers = {
+    groups: (account) =>
+      answered(
+        [...libraries.values()]
+          .filter(({ id, kind }) => kind === "group" && members.get(id)?.has(account))
+          .map(({ id }) => ({
+            groupID: team,
+            libraryID: id,
+            ownerUserID: nobody,
+            version: 1,
+            name: "A group",
+            description: "",
+            url: "",
+            libraryEditing: "members" as const,
+            fileEditing: "members" as const,
+          })),
+        server.clock,
+      ),
     libraries: (account) =>
       answered(
         {
