@@ -139,6 +139,9 @@ the VM check met.
 1312 is done. [DESIGN.md](DESIGN.md#the-log) says what the log holds of a `500`, and
 [`causes.rs`](TESTING.md#sandbox-integration-tests) cuts the database under each kind of route.
 
+1313 is done. [DESIGN.md](DESIGN.md#what-happens-to-a-failure) says where a failure of the client
+goes.
+
 1315 is done. Both jobs keep one file, because two would store PDF.js twice on each device, 1.8 MB
 more. [DESIGN.md](DESIGN.md#files) says what each of them bounds.
 
