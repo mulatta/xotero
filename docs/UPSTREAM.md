@@ -16,8 +16,36 @@ reports together.
 | Firefox | A browser that is killed after a page held its files open for more than 5 minutes without a change of their size opens none of the files of the origin at the next starts. All accounts on the device stay closed until Firefox is killed again or updated. | [Bug 2076609](https://bugzilla.mozilla.org/show_bug.cgi?id=2076609), fixed in Firefox 163. By the source, 154 to 162 have it. It was reproduced in 157 and 158. The client avoids it, see [below](#files-that-firefox-does-not-open-after-a-kill). |
 | Firefox | The end of a complete HTTP/2 answer can get lost. If an answer of more than 786,432 bytes on the wire has arrived before the page read it, Firefox can close the stream with `NS_ERROR_ABORT` and drop the rest. The first install of the service worker then fails at the file that holds the worker of PDF.js. | [Bug 2089558](https://bugzilla.mozilla.org/show_bug.cgi?id=2089558), fixed in Firefox 162. It was reproduced in 157, the browser of Playwright 1.64.1. By the source, 160, 161, ESR 140 and ESR 153 have it too. The client [installs the worker again](DESIGN.md#starting-offline-and-updating) after 2 seconds. |
 | Chromium | An update of a service worker can hang although the new worker called `skipWaiting`. If a page sends a request while the old worker stops, Chromium starts the old one again and forgets that it has to go. The page then shows "Updating" for 30 seconds to 5 minutes. | [Bug 565375480](https://crbug.com/565375480) and [bug 586796535](https://crbug.com/586796535), [fixed](https://github.com/chromium/chromium/commit/1d9fb2baf7ff8daab659e0a2331f19f4fb955e89) in Chromium 161. It was reproduced in 156, the browser of Playwright 1.64.1, and in 159. By the source, 160 has it too. The client [reminds Chromium](#updates-that-chromium-forgets) every 2 seconds. |
+| Zotero translation server | `POST /import` answers a file that a translator fails on with `500 Internal Server Error`, the answer to a fault of the server itself. A client of the server cannot tell a damaged file from a failed service. | By the [source at 672d4f3](https://github.com/zotero/translation-server/blob/672d4f3b6254c3afd4d62cdeef5aed7602d84078/src/importEndpoint.js#L31-L53), the pinned revision. It was reproduced with the packaged server for one BibTeX file. A search of the issues and pull requests for `import`, `500`, `bibtex` and `No suitable translators` found no report. To report. xotero says both, see [below](#files-that-the-translation-server-fails-on). |
 
 ## xotero compatibility findings
+
+### Files that the translation server fails on
+
+The handler of `POST /import` in the pinned translation server
+[catches no error](https://github.com/zotero/translation-server/blob/672d4f3b6254c3afd4d62cdeef5aed7602d84078/src/importEndpoint.js#L31-L53).
+It answers `500` with the text `No suitable translators found` when no translator takes the file. An
+error that a translator throws while it reads the file leaves the handler, and the server answers
+`500 Internal Server Error`. A fault of the server itself gets the same status and text. The default
+branch as reviewed,
+[dc641b4](https://github.com/zotero/translation-server/blob/dc641b4e03bd0ac9060ece42e4b823301475afbd/src/importEndpoint.js#L31-L53),
+has the same handler.
+
+One such file is a BibTeX file with `@string{a = }` before an entry. The packaged translation server
+answered it with `500 Internal Server Error` in one run by hand, and the check `nixos-translation`
+holds the answer of xotero to it. Which other damaged files take this path was not searched, and the
+cause in the BibTeX translator was not traced.
+
+xotero takes only the first answer as a file that cannot be read, with
+[`file_unreadable`](API.md#conversion). It answers every other `500` with `502` and the rule `status`.
+The client then says that the service failed on this file, and that the file may be damaged or the
+service has a fault. It offers "Try again", because a fault of the service can pass.
+
+The workaround can go when the service that converts files answers a damaged file apart from a fault
+of its own. A fix upstream does that, and so does a translation service that xotero brings itself.
+Then give the damaged file `file_unreadable`, take the damaged file out of `refused.convert` in
+`client/src/library/texts.ts`, and change the scenario "what can go wrong with a file" of `client/trial/lookup.ts` and
+the sentences of [API.md](API.md#conversion) and [DESIGN.md](DESIGN.md#identifiers-files-of-references-and-export).
 
 ### Half-deleted files in Firefox
 

@@ -1232,13 +1232,16 @@ BibTeX. A file in no format that the translation server knows gets `422`
 with `{"code":"file_unreadable"}`. A service that fails gets `502`, `503` or
 `504`.
 
-Two kinds of damaged files get another answer:
+The codes tell a damaged file from a failed service only where the
+translation server does. Two kinds of damaged files get another answer:
 
 - A file that the translation server recognizes and then fails on gets `502`
   with the rule `status`. An example is a BibTeX file with `@string{a = }`
-  before an entry. The translation server answers this file as it answers a
-  fault of its own, so xotero cannot tell the two apart. A process that ends
-  while it reads a file gives the rule `broken`, whatever ended it.
+  before an entry. The translation server
+  [answers this file as it answers a fault of its own](UPSTREAM.md#files-that-the-translation-server-fails-on),
+  so xotero cannot tell the two apart. A process that ends while it reads a
+  file gives the rule `broken`, whatever ended it. A client that shows either
+  rule says that the file may be damaged.
 - A file that the translation server reads in part gets `200` with the
   entries that it found. The list can be empty.
 

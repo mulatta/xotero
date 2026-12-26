@@ -54,6 +54,11 @@ in one of two places:
 A changed limit stops only at the first place, because a limit is a value and not
 a type.
 
+The check `client` does not generate the file again. A file that is out of date
+therefore fails only in the tests of the package `xotero`. Every change builds all
+the checks before it merges, and each check that runs the server needs that
+package.
+
 [The client without a browser](#the-client-without-a-browser) says what the Vitest tests
 cover.
 
@@ -247,7 +252,12 @@ takes, a save that was refused after the user saw it as saved and stays, and a n
 over all of it, goes on without a connection, decides once, and has it open in another editor, in
 another tab and after a reload. It also deletes a note with an image for good. `decide.test.tsx` in
 `client/src/frame` renders such a change with its earlier text. `diff.test.ts` covers the marks of
-two texts. `images.test.ts` covers the first bytes of a picture, the largest size and the right to files. `kept.test.ts` in
+two texts. Its bound of 5 seconds for two texts of 300,000 words counts the processor time of the
+thread of the test, so it holds down the work of the comparison, and the load of the machine does
+not count. It does not bound the time that a user waits for the marks. Only the
+[`bounds` of the browser trials](#what-the-browser-trials-share) bound a wait, and none of them
+covers these marks.
+`images.test.ts` covers the first bytes of a picture, the largest size and the right to files. `kept.test.ts` in
 `client/src/frame` has the line of each kind of kept edit, the other entries that a line names, and
 what a restore sends when the user takes it again, and the file of a change. `list.test.tsx` in
 `client/src/reader` counts one entry of the reader for each kept change, and holds when the reader
@@ -1495,8 +1505,9 @@ seconds for an answer.
   for each line. The connection is lost after the first of three lines, its item is added, and the
   other two lines stay. A file that is too large, empty, no UTF-8 or no RIS or BibTeX is not sent,
   and neither are two files at once. A file that the service cannot read and one on which it fails
-  have different lines, and only the second offers "Try again". The tab objects to being closed
-  while a dialog holds work.
+  have different lines, and only the second offers "Try again". The second is a BibTeX file with a
+  damaged `@string`, and its line says that the file may be damaged or the service has a fault. The
+  tab objects to being closed while a dialog holds work.
 - **While it adds.** 5,000 entries are added and the dialog is cancelled. The add goes on, and at its
   end the selection and the focus are still in the field where the user went. A line that is typed
   during an add stays.

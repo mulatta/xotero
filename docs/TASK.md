@@ -188,8 +188,10 @@ answers, so they come before the candidate as well.
 [members](API.md#members-of-a-group), and [DESIGN.md](DESIGN.md#groups-and-rights) how the client uses
 them.
 
-1323 is done. [API.md](API.md#items-of-an-answer) says what an answer names as left out, and
-[Conversion](API.md#conversion) when a broken file and a failing service cannot be told apart.
+1323 is done. [API.md](API.md#items-of-an-answer) says what an answer names as left out. A broken file and a
+failing service each have their own line where the translation server tells them apart. Where it does not,
+the line names both, and [UPSTREAM.md](UPSTREAM.md#files-that-the-translation-server-fails-on) says when that
+can change.
 
 1326 is done. [ADR 1005](adr/1005-accounts-and-devices.md#decision) says what a disabled account and a sign-out do to
 the copies, and [DESIGN.md](DESIGN.md#signing-out) what the screens say.

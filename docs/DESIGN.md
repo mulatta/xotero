@@ -2130,7 +2130,7 @@ already. The file lacks changes that have not reached the server, and the dialog
 | Busy | `translation_busy`, or another `503` with `Retry-After` | "Try again" waits for the seconds that the server names |
 | Too slow | `504` | Offers "Try again" |
 | Broken file | `file_unreadable` | Says that the file is damaged or no RIS or BibTeX. It does not offer "Try again", because the same file gets the same answer |
-| Failed service | `translation_refused` with the rule `status` or `broken` for a file | Says that the service failed on this file, offers "Try again", and says that an entry may be damaged if it fails again. The two [cannot be told apart](API.md#conversion) |
+| Failed service | `translation_refused` with the rule `status` or `broken` for a file | Says that the service failed on this file and that the file may be damaged, and offers "Try again". The server [cannot tell](API.md#conversion) a damaged file from a failed service here, so the client names both |
 | Refused answer | `translation_refused` with another rule, or for an identifier | Names the rule |
 | Signed out | The session has ended, or `401` after a refresh | Says so at once, and sends nothing once the device knows |
 | No right to add | The account may not change the records | Says so in the open dialog, and "Add" does nothing. Without the right the menu "New" is not there |

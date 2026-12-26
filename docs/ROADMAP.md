@@ -489,7 +489,8 @@ Decisions below that are not listed as replaced stay in force.
 - A group with more than 5,000 different files is not deleted as a whole. More key locks than
   that do not fit every PostgreSQL with default settings.
 - The answer of a lookup or a conversion names the fields and the number of files that were left
-  out, and a file that cannot be read has another code than a service that fails.
+  out. A file that cannot be read has another code than a service that fails, where the translation
+  server [tells the two apart](UPSTREAM.md#files-that-the-translation-server-fails-on).
 - The client does not look for duplicates before alpha.
 - The permanent deletion of an item with more than 10,000 cells stays in parts, and the screen
   says that a part can remain.
