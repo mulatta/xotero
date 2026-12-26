@@ -73,7 +73,7 @@ const create = (
   kind: Exclude<Kind, "annotation">,
   record: RecordId,
   parent: RecordId | null = null,
-  values: { title?: string; text?: string } = {},
+  values: { title?: string; text?: string; url?: string } = {},
   id = idAt<CommandId>(T),
 ): Command =>
   (kind === "item"
@@ -95,7 +95,7 @@ const write = (note: RecordId, base: CommandId | null, text: string): Command =>
   base,
 });
 
-const move = (record: RecordId, parent: RecordId | null, base: CommandId): Command => ({
+const move = (record: RecordId, parent: RecordId | null, base: CommandId | null): Command => ({
   id: idAt(T),
   type: "record.move",
   record,
@@ -856,6 +856,34 @@ describe("what API.md says beyond the traces", () => {
     expect(a.send(...taken)).toEqual(taken.map((command) => refused(command, "file_missing")));
     expect(held("parent", image)?.value).toBe(JSON.stringify(note));
     expect(held("parent", paper)?.value).toBe(JSON.stringify(item));
+  });
+
+  test("below a note is no link, and an image moves to the note that it is below", () => {
+    const { a, item, note, paper, held } = withFamily();
+    const image = idAt<RecordId>(T);
+    const born = create("attachment", image, note, { title: "a.png" });
+    expect(a.send(born)).toEqual([wrote(born, 5)]);
+    const url = "https://example.org/paper";
+    const address = (attachment: RecordId, value: string): Command => ({
+      id: idAt(T),
+      type: "attachment.set",
+      attachment,
+      field: "url",
+      value,
+      base: null,
+    });
+    const wrong = [create("attachment", idAt(T), note, { url }), address(image, url)];
+    expect(a.send(...wrong)).toEqual(wrong.map((command) => invalid(command, "parent")));
+    const taken = [
+      create("attachment", idAt(T), note, { url: "" }),
+      address(image, ""),
+      create("attachment", idAt(T), item, { url }),
+      address(paper, url),
+    ];
+    expect(a.send(...taken)).toEqual(taken.map((command, n) => wrote(command, n + 6)));
+    const [repeat, again] = [move(image, note, null), move(image, note, born.id)];
+    expect(a.send(repeat, again)).toEqual([applied(repeat, 5, born.id), wrote(again, 10)]);
+    expect(held("parent", image)?.value).toBe(JSON.stringify(note));
   });
 
   test("a purge of a record below leaves the records above and beside it", () => {

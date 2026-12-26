@@ -330,19 +330,28 @@ async fn a_note_takes_an_image_and_no_other_file() {
     assert_eq!(desk.cell(&picture, "file").await.unwrap().version, first);
     assert_eq!(count(&server, "uploads", OTHER), "1");
 
-    let (late, wrong) = (id(), id());
+    let (late, wrong, right, replaced) = (id(), id(), id(), id());
     let together = desk
         .send(&[
             create(&id(), "attachment", &late, Some(&note), json!({})),
             set_file(&wrong, &late, OTHER, None),
+            set_image(&right, &late, BYTES, None),
+            set_file(&replaced, &late, OTHER, Some(&right)),
         ])
         .await;
-    assert_eq!(together[1], invalid(&wrong, "parent"));
+    assert_eq!(
+        together[1..],
+        [
+            invalid(&wrong, "parent"),
+            wrote(&right, 6),
+            invalid(&replaced, "parent")
+        ]
+    );
     let second = id();
     assert_eq!(
         desk.one(set_image(&second, &picture, OTHER, Some(&first)))
             .await,
-        wrote(&second, 6)
+        wrote(&second, 7)
     );
 }
 

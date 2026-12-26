@@ -885,76 +885,209 @@ async fn a_family_counts_its_cells_below_a_note_too() {
         .all(|((_, field), held)| field == "purged" && held.value == json!(true)));
 }
 
-#[tokio::test]
-async fn an_attachment_below_a_note_takes_no_mark_and_no_tag_and_stays_there() {
-    let (_server, desk) = alone().await;
-    let (item, other, note, picture, paper) = (id(), id(), id(), id(), id());
-    let (born, filed, written) = (id(), id(), id());
-    let made = desk
-        .send(&[
-            create(&id(), "item", &item, None, json!({})),
-            create(&id(), "item", &other, None, json!({})),
-            create(&written, "note", &note, Some(&item), json!({"text": "t"})),
-            create(&born, "attachment", &picture, Some(&note), json!({})),
-            create(&filed, "attachment", &paper, Some(&item), json!({})),
-        ])
-        .await;
+const PAGE: &str = "https://example.org/paper";
+
+fn address(id: &str, attachment: &str, value: &str, base: Option<&str>) -> Value {
+    json!({"id": id, "type": "attachment.set", "attachment": attachment,
+           "field": "url", "value": value, "base": base})
+}
+
+struct BelowNote {
+    item: String,
+    other: String,
+    note: String,
+    picture: String,
+    paper: String,
+    written: String,
+    born: String,
+    filed: String,
+}
+
+impl BelowNote {
+    fn new() -> Self {
+        let [item, other, note, picture, paper, written, born, filed] =
+            std::array::from_fn(|_| id());
+        Self {
+            item,
+            other,
+            note,
+            picture,
+            paper,
+            written,
+            born,
+            filed,
+        }
+    }
+
+    fn made(&self) -> Vec<Value> {
+        let Self { item, note, .. } = self;
+        vec![
+            create(&id(), "item", item, None, json!({})),
+            create(&id(), "item", &self.other, None, json!({})),
+            create(
+                &self.written,
+                "note",
+                note,
+                Some(item),
+                json!({"text": "t"}),
+            ),
+            create(
+                &self.born,
+                "attachment",
+                &self.picture,
+                Some(note),
+                json!({}),
+            ),
+            create(
+                &self.filed,
+                "attachment",
+                &self.paper,
+                Some(item),
+                json!({}),
+            ),
+        ]
+    }
+
+    fn held(&self) -> Vec<(Value, &'static str)> {
+        let Self {
+            other,
+            note,
+            picture,
+            paper,
+            born,
+            filed,
+            ..
+        } = self;
+        let mark = create(&id(), "annotation", &id(), Some(picture), json!({}));
+        vec![
+            (mark, "parent"),
+            (tag(&id(), picture, "to read", true, None), "kind"),
+            (moved(&id(), picture, Some(other), Some(born)), "parent"),
+            (moved(&id(), picture, None, Some(born)), "parent"),
+            (moved(&id(), paper, Some(note), Some(filed)), "parent"),
+        ]
+    }
+
+    fn linked(&self) -> Vec<(Value, &'static str)> {
+        let link = json!({"title": "a page", "url": PAGE});
+        vec![
+            (
+                create(&id(), "attachment", &id(), Some(&self.note), link),
+                "parent",
+            ),
+            (address(&id(), &self.picture, PAGE, None), "parent"),
+        ]
+    }
+}
+
+async fn refused_after_and_with_the_creation(
+    desk: &Desk,
+    wrong: fn(&BelowNote) -> Vec<(Value, &'static str)>,
+) -> BelowNote {
+    let refusal = |(command, rule): &(Value, &str)| invalid(command["id"].as_str().unwrap(), rule);
+    let after = BelowNote::new();
+    let made = desk.send(&after.made()).await;
     assert!(made.iter().all(|outcome| outcome["result"] == "applied"));
     let before = desk.cells().await;
-    let refusals = [
-        (
-            create(&id(), "annotation", &id(), Some(&picture), json!({})),
-            "parent",
-        ),
-        (tag(&id(), &picture, "to read", true, None), "kind"),
-        (moved(&id(), &picture, Some(&other), Some(&born)), "parent"),
-        (moved(&id(), &picture, None, Some(&born)), "parent"),
-        (moved(&id(), &paper, Some(&note), Some(&filed)), "parent"),
-    ];
-    for (command, rule) in &refusals {
-        let sent = command["id"].as_str().expect("an id");
-        assert_eq!(
-            desk.one(command.clone()).await,
-            invalid(sent, rule),
-            "{command}"
-        );
+    for sent in wrong(&after) {
+        assert_eq!(desk.one(sent.0.clone()).await, refusal(&sent), "{}", sent.0);
     }
     assert_eq!(desk.cells().await, before);
 
-    let (second, image, made_image) = (id(), id(), id());
-    let (mark, leaves) = (id(), id());
-    let together = desk
-        .send(&[
-            create(&id(), "note", &second, Some(&item), json!({})),
-            create(&made_image, "attachment", &image, Some(&second), json!({})),
-            create(&mark, "annotation", &id(), Some(&image), json!({})),
-            moved(&leaves, &image, Some(&item), Some(&made_image)),
-        ])
-        .await;
-    assert_eq!(
-        together[2..],
-        [invalid(&mark, "parent"), invalid(&leaves, "parent")]
-    );
+    let with = BelowNote::new();
+    let (made, wrong) = (with.made(), wrong(&with));
+    let both = made.iter().chain(wrong.iter().map(|(command, _)| command));
+    let outcomes = desk.send(&both.cloned().collect::<Vec<_>>()).await;
+    let (born, refused) = outcomes.split_at(made.len());
+    assert!(born.iter().all(|outcome| outcome["result"] == "applied"));
+    assert_eq!(refused, wrong.iter().map(refusal).collect::<Vec<_>>());
+    assert_eq!(desk.head().await, 2 * made.len() as i64);
+    after
+}
+
+#[tokio::test]
+async fn an_attachment_below_a_note_takes_no_mark_and_no_tag_and_stays_there() {
+    let (_server, desk) = alone().await;
+    let after = refused_after_and_with_the_creation(&desk, BelowNote::held).await;
+    let BelowNote {
+        item,
+        other,
+        note,
+        picture,
+        paper,
+        written,
+        born,
+        filed,
+    } = &after;
 
     let (line, away, with_note, late) = (id(), id(), id(), id());
     assert_eq!(
         desk.send(&[
-            create(&line, "annotation", &id(), Some(&paper), json!({})),
-            moved(&away, &paper, Some(&other), Some(&filed)),
-            moved(&with_note, &note, Some(&other), Some(&written)),
-            moved(&late, &picture, Some(&item), Some(&born)),
+            create(&line, "annotation", &id(), Some(paper), json!({})),
+            moved(&away, paper, Some(other), Some(filed)),
+            moved(&with_note, note, Some(other), Some(written)),
+            moved(&late, picture, Some(item), Some(born)),
         ])
         .await,
         [
-            wrote(&line, 8),
-            wrote(&away, 9),
-            wrote(&with_note, 10),
+            wrote(&line, 11),
+            wrote(&away, 12),
+            wrote(&with_note, 13),
             invalid(&late, "parent")
         ]
     );
     assert_eq!(
-        desk.cell(&picture, "parent").await.unwrap().value,
+        desk.cell(picture, "parent").await.unwrap().value,
         json!(note)
+    );
+}
+
+#[tokio::test]
+async fn an_attachment_below_a_note_is_no_link() {
+    let (_server, desk) = alone().await;
+    let after = refused_after_and_with_the_creation(&desk, BelowNote::linked).await;
+    let (link, beside, empty) = (id(), id(), id());
+    let page = json!({"url": PAGE});
+    assert_eq!(
+        desk.send(&[
+            create(&link, "attachment", &id(), Some(&after.item), page),
+            address(&beside, &after.paper, PAGE, None),
+            address(&empty, &after.picture, "", None),
+        ])
+        .await,
+        [wrote(&link, 11), wrote(&beside, 12), wrote(&empty, 13)]
+    );
+}
+
+#[tokio::test]
+async fn a_move_of_an_image_to_its_own_note_is_applied() {
+    let (_server, desk) = alone().await;
+    let after = BelowNote::new();
+    desk.send(&after.made()).await;
+    let (repeat, again) = (id(), id());
+    assert_eq!(
+        desk.send(&[
+            moved(&repeat, &after.picture, Some(&after.note), None),
+            moved(&again, &after.picture, Some(&after.note), Some(&after.born)),
+        ])
+        .await,
+        [applied(&repeat, 4, &after.born), wrote(&again, 6)]
+    );
+
+    let with = BelowNote::new();
+    let stays = id();
+    let together = [
+        with.made(),
+        vec![moved(&stays, &with.picture, Some(&with.note), None)],
+    ]
+    .concat();
+    assert_eq!(
+        desk.send(&together).await[5],
+        applied(&stays, 10, &with.born)
+    );
+    assert_eq!(
+        desk.cell(&with.picture, "parent").await.unwrap().value,
+        json!(with.note)
     );
 }
 

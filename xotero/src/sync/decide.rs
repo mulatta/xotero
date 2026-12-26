@@ -4,7 +4,7 @@ use sha2::{Digest as _, Sha256};
 
 use super::model::{
     stamp, Body, Creation, Decision, Field, FileRef, Final, Home, Kind, Millis, Needs, Number,
-    Rule, Sent, Stored, Target, Write, AHEAD, KEPT, PARENT, PURGED, VALID,
+    Rule, Sent, Stored, Target, Write, AHEAD, KEPT, PARENT, PURGED, URL, VALID,
 };
 use crate::domain::{CommandId, Digest, RecordId, UploadId, UserId};
 
@@ -74,6 +74,10 @@ impl Wanted {
     }
 }
 
+fn links(field: &Field, value: &Stored) -> bool {
+    field.as_str() == URL && value.as_str() != r#""""#
+}
+
 pub fn wanted(sent: &[Sent], library: RecordId) -> Wanted {
     let mut wanted = Wanted::default();
     for command in sent {
@@ -108,6 +112,16 @@ pub fn wanted(sent: &[Sent], library: RecordId) -> Wanted {
                 if let Some(file) = &write.file {
                     wanted.filed.push(record);
                     wanted.digests.push(file.digest.clone());
+                    wanted.place(record);
+                }
+                let of_attachment = matches!(
+                    write.target,
+                    Target::Record {
+                        kinds: [Kind::Attachment],
+                        ..
+                    }
+                );
+                if of_attachment && links(&write.field, &write.value) {
                     wanted.place(record);
                 }
                 if write.field.as_str() == PARENT {
@@ -347,6 +361,14 @@ impl Seen {
                 Life::Live(Kind::Attachment) if self.of_note(parent) => {
                     return Final::Invalid(Rule::Parent)
                 }
+                Life::Live(Kind::Note)
+                    if creation
+                        .cells
+                        .iter()
+                        .any(|(field, value)| links(field, value)) =>
+                {
+                    return Final::Invalid(Rule::Parent)
+                }
                 Life::Live(_) => {}
             }
         }
@@ -377,14 +399,18 @@ impl Seen {
                 Life::Live(kind) => (id, Home::Record(kind)),
             },
         };
-        let moves = write.field.as_str() == PARENT;
+        let held = self.cells.get(&(record, write.field.clone()));
+        let stays = held.is_some_and(|cell| cell.value.as_ref() == Some(&write.value));
+        let moves = write.field.as_str() == PARENT && !stays;
         let other_file = write.file.as_ref().is_some_and(|file| !file.is_image());
-        if (moves || other_file) && home == Home::Record(Kind::Attachment) && self.of_note(record) {
+        let unfit = moves || other_file || links(&write.field, &write.value);
+        if unfit && home == Home::Record(Kind::Attachment) && self.of_note(record) {
             return Final::Invalid(Rule::Parent);
         }
         let (other, wanted): (_, &[Kind]) = match write.needs {
             Some(Needs::Parent(parent)) => match home {
-                Home::Record(kind) => (Some(parent), kind.moves_under()),
+                Home::Record(kind) if moves => (Some(parent), kind.moves_under()),
+                Home::Record(kind) => (Some(parent), kind.parents()),
                 Home::Library => (Some(parent), &[]),
             },
             Some(Needs::Collection(other)) => (Some(other), &[Kind::Collection]),
@@ -1524,7 +1550,7 @@ mod tests {
         let (mut library, [item, note, paper, _], picture, born) = with_picture();
         let other = record(6);
         library.one(create(&v7(T, 6), "item", &other, None, json!({})));
-        for (n, parent) in [(7, Some(&item)), (8, None), (9, Some(&note))] {
+        for (n, parent) in [(7, Some(&item)), (8, None), (9, Some(&other))] {
             assert_eq!(
                 library.one(moved(
                     &v7(T, n),
@@ -1581,6 +1607,96 @@ mod tests {
                 "{command}"
             );
         }
+    }
+
+    fn address(id: &str, attachment: &str, value: &str, base: Option<&str>) -> Value {
+        json!({"id": id, "type": "attachment.set", "attachment": attachment,
+            "field": "url", "value": value, "base": base})
+    }
+
+    const PAGE: &str = "https://example.org/paper";
+
+    #[test]
+    fn an_attachment_below_a_note_is_no_link() {
+        let (mut library, [_, note, paper, _], picture, born) = with_picture();
+        let link = record(6);
+        assert_eq!(
+            library.one(create(
+                &v7(T, 6),
+                "attachment",
+                &link,
+                Some(&note),
+                json!({"title": "a page", "url": PAGE})
+            )),
+            Decision::Final(Final::Invalid(Rule::Parent))
+        );
+        assert!(!library.lives(&link));
+        for (n, base) in [(7, None), (8, Some(born.as_str()))] {
+            assert_eq!(
+                library.one(address(&v7(T, n), &picture, PAGE, base)),
+                Decision::Final(Final::Invalid(Rule::Parent)),
+                "{base:?}"
+            );
+        }
+        assert_eq!(library.version(&picture, "url"), None);
+        assert_eq!(library.seen.head, Number(5));
+        let (late, made) = (record(9), v7(T, 9));
+        assert_eq!(
+            library.send(&[
+                create(&made, "attachment", &late, Some(&note), json!({})),
+                address(&v7(T, 10), &late, PAGE, None),
+            ]),
+            [
+                applied(6, &made),
+                Decision::Final(Final::Invalid(Rule::Parent))
+            ]
+        );
+        let beside = v7(T, 11);
+        assert_eq!(
+            library.one(address(&beside, &paper, PAGE, None)),
+            applied(7, &beside)
+        );
+    }
+
+    #[test]
+    fn an_empty_address_below_a_note_is_no_link() {
+        let (mut library, [_, note, ..], picture, _) = with_picture();
+        let (empty, cleared) = (v7(T, 6), v7(T, 7));
+        assert_eq!(
+            library.send(&[
+                create(
+                    &empty,
+                    "attachment",
+                    &record(6),
+                    Some(&note),
+                    json!({"url": ""})
+                ),
+                address(&cleared, &picture, "", None),
+            ]),
+            [applied(6, &empty), applied(7, &cleared)]
+        );
+        assert_eq!(
+            library.one(address(&v7(T, 8), &picture, PAGE, Some(&cleared))),
+            Decision::Final(Final::Invalid(Rule::Parent))
+        );
+    }
+
+    #[test]
+    fn a_move_of_an_attachment_to_the_note_above_it_is_applied() {
+        let (mut library, [_, note, ..], picture, born) = with_picture();
+        assert_eq!(
+            library.one(moved(&v7(T, 6), &picture, Some(&note), None)),
+            applied(5, &born)
+        );
+        let again = v7(T, 7);
+        assert_eq!(
+            library.one(moved(&again, &picture, Some(&note), Some(&born))),
+            applied(6, &again)
+        );
+        assert_eq!(
+            library.one(moved(&v7(T, 8), &picture, Some(&note), Some(&born))),
+            applied(6, &again)
+        );
     }
 
     #[test]

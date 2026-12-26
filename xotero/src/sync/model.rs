@@ -129,6 +129,7 @@ pub const PARENT: &str = "parent";
 pub const TRASHED: &str = "trashed";
 pub const TEXT: &str = "text";
 pub const FILE: &str = "file";
+pub const URL: &str = "url";
 
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct Field(String);

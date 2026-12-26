@@ -456,7 +456,8 @@ export function modelServer(clock: number): ModelServer {
           return { result: "gone" };
         }
         const isOfImage = above === "attachment" && isOfNote(library, work.parent);
-        if (!parents[work.kind].includes(above) || isOfImage) {
+        const isLink = above === "note" && "url" in work.values && work.values.url !== "";
+        if (!parents[work.kind].includes(above) || isOfImage || isLink) {
           return invalid("parent");
         }
       }
@@ -493,10 +494,12 @@ export function modelServer(clock: number): ModelServer {
     if (!work.kinds.includes(kind)) {
       return invalid("kind");
     }
+    const cell = library.cells.get(work.record)?.get(work.cell);
+    const moves = work.cell === "parent" && cell?.value !== JSON.stringify(work.value);
     if (kind === "attachment" && isOfNote(library, work.record)) {
       const isOtherFile =
         work.cell === "file" && !(work.value as StoredFile).content_type.startsWith("image/");
-      if (work.cell === "parent" || isOtherFile) {
+      if (moves || isOtherFile || (work.cell === "url" && work.value !== "")) {
         return invalid("parent");
       }
     }
@@ -506,7 +509,7 @@ export function modelServer(clock: number): ModelServer {
       if (other === "absent" || other === "purged") {
         return { result: "gone" };
       }
-      const wanted = as === "parent" ? movesUnder[kind as Kind] : [as];
+      const wanted = as === "parent" ? (moves ? movesUnder : parents)[kind as Kind] : [as];
       if (!wanted.includes(other)) {
         return invalid(as === "parent" ? "parent" : "kind");
       }
@@ -514,7 +517,6 @@ export function modelServer(clock: number): ModelServer {
         return invalid("cycle");
       }
     }
-    const cell = library.cells.get(work.record)?.get(work.cell);
     if ((cell?.version ?? null) !== work.base) {
       return cell?.value === JSON.stringify(work.value) && !missing.has(cell)
         ? { result: "applied", number: cell.number, version: cell.version }
