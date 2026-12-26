@@ -360,18 +360,24 @@ earlier one. `into_writes` returns the rows to write.
 8. When a command sets a file or purges a record, it reads what
    [a file command](#a-file-command-in-the-request-for-commands) needs and
    locks the keys of the objects.
-9. It reads all rows that the commands need, in at most five statements.
+9. It reads all rows that the commands need, in at most six statements.
    These are the outcomes of the command IDs, the cells that the commands
-   name with the cell `purged` of every record they name, the cell `purged`
+   name with the cell `purged` of every record they name, the number of
+   cells of each record that gets a command without a base, the cell `purged`
    of the record above each record that gets a file, a `url`, an annotation
    or a new parent, the parents above each new parent, and all cells of the
-   records of step 7. The record above an attachment tells `decide` whether
-   the attachment is [below a note](API.md#command-types). A value comes
-   back only where the decision compares it. That is when the cell has
-   another version than the base and as many bytes as the value of the
-   command, and always for `purged` and `parent`. A request that would read
-   more than 10,000 parents, or more than 10,000 cells of the records of
-   step 7, ends with 413 and writes nothing.
+   records of step 7. Only a command without a base can add a cell. For its
+   record the second statement also reads the cell `trashed`, and the count
+   stops one past the limit of a record. The count reads the primary key and
+   returns one row for each record, so a request of 100 commands reads at
+   most 1,000,100 entries of the index for it. The record above an
+   attachment tells `decide` whether the attachment is
+   [below a note](API.md#command-types). A value comes back only where the
+   decision compares it. That is when the cell has another version than the
+   base and as many bytes as the value of the command, and always for
+   `purged` and `parent`. A request that would read more than 10,000
+   parents, or more than 10,000 cells of the records of step 7, ends with
+   413 and writes nothing.
 10. `decide` runs in memory. Each command that writes takes the next number
     above `head`, under the lock.
 11. The transaction writes the file rows, deletes the cells of purged
@@ -383,7 +389,8 @@ earlier one. `into_writes` returns the rows to write.
 
 One command decides in this order: a remembered outcome, the kind of ID,
 `early`, `expired`, the form and the limits, the permission, the state of
-the records, the base and, for a file, whether the file is stored.
+the records, the base, the room of the record for a new cell and, for a
+file, whether the file is stored.
 
 A purge is decided for the record and every record below it, as the cells in
 memory hold them after the earlier commands of the request. The decision
@@ -400,6 +407,27 @@ of that read from deleting a record unseen.
 A record with more than 10,000 cells below it does not fit one request. The
 client then purges parts of it with commands of their own, and each part is
 decided alone. A part stays deleted when the purge of the rest is refused.
+
+One record without the records below it always fits, because a record
+holds at most `MAX_CELLS_READ` cells, the number that a purge reads. `Seen`
+holds the count that step 9 read and adds each cell that a creation or a
+write of the request adds. `write` refuses the command that would pass the
+number with the rule `cells`. While the record has no cell `trashed`,
+`write` keeps one cell for it and refuses every other new cell one earlier.
+So a record without room still goes to the trash, where the screen offers
+its deletion, and the purge reads all of it. No other cell comes to a
+record later. A purge leaves `purged` alone, a restore from the trash sets
+`trashed` again, and every kind that moves has `parent` from its creation.
+A record that an earlier version wrote past the number keeps its cells. It
+takes no new cell, and its purge gets `413`. A record that an earlier
+version left with exactly the number of cells and no `trashed` takes no
+`trashed` either, so the API purges it where it is and the screen, which
+deletes only from the trash, cannot delete it.
+
+The rule is one of a record. `write` checks it only when the home of the
+cell is a record. A colour of a tag has the library as its home, so it is
+never refused for the number, and `wanted` asks for no count under the ID
+of the library.
 
 ### Time of a library
 
@@ -2003,6 +2031,15 @@ that has more cells with the records below it does not fit one command. For such
 screens send one command for each record of the family, the lowest first. These commands are
 decided one by one, so a part stays deleted when a later one is refused. The dialog says before the
 deletion that a part can remain.
+
+**An entry without room.** A record holds at most [10,000 cells](API.md#limits), and a removed
+tag, collection or relation keeps its cell. The server refuses the command that adds one more. The
+section of the entry then shows the change as not taken, and
+[Changes to decide](#changes-to-decide) names the limit from `limits.purgedCells`. A relation is
+one cell of the item with the lower ID. When the server refuses it, "Related items" of both items
+show the change as not taken until the user dismisses it, and neither shows the relation. An entry
+in the trash keeps the notice and "Decide" in "Tags" and in "Related items", also when it shows no
+tag and no relation. The client does not count before it sends.
 
 **Files.** "Open" shows a PDF in the [reader](#the-pdf-reader), over the library. A file is a PDF
 when its type is `application/pdf`. The same test decides whether the client reads its text. When

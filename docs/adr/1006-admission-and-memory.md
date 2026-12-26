@@ -105,3 +105,17 @@ on the server. [DESIGN.md](../DESIGN.md#memory) has the numbers in force.
 
 Not covered by the total: the head of a request, which the proxy limits, and memory that a
 kernel holds for a socket.
+
+## No record has more cells than a purge reads
+
+A removed tag, collection or link keeps its cell. Without a bound a record can grow past the
+10,000 cells that a purge reads, and no command can purge it then. The owner decided on
+2026-12-27 that the server refuses the command that adds a cell past that number. Every cell
+of the record counts, and the bound is the one constant of the purge. One cell is kept for
+`trashed` while a record has none, because the screen deletes for good from the trash. A
+record that an earlier version wrote past the number stays as it is, and its purge gets `413`.
+A record that an earlier version left with exactly the number and no `trashed` gets no
+`trashed`, so the API purges it where it is and the screen cannot delete it. The bound is one
+of a record. The colours of tags are cells of the library, which no command purges, and have
+no bound.
+[API.md](../API.md#limits) has the rule.

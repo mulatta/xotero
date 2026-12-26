@@ -544,6 +544,21 @@ outcome repeats the `id` as the request wrote it.
   collection or the other item to exist. With `false` the server checks only
   the item that holds the cell. For a link that is the item with the lower
   ID.
+- A tag, a collection or a link that was removed keeps its cell, with
+  `false`. A record holds at most 10,000 cells. Every cell counts: `purged`,
+  `parent`, `trashed`, `file`, each field, and each tag, collection and
+  link. A command that would add a cell past that number is `invalid` with
+  the rule `cells`. A command that sets a cell that exists never breaks
+  this rule. A link counts for the item that holds its cell.
+- One of the 10,000 cells is kept for `trashed` while the record has no
+  such cell. Every command but `record.trash` is then refused one cell
+  earlier. So a record that takes no more cells still goes to the trash,
+  and a purge reads all of it. Only a record that an earlier version of
+  the server left with exactly 10,000 cells and no `trashed` cannot go to
+  the trash, and `record.purge` takes it where it is.
+- The 10,000 cells are a limit of a record. The colour of a tag is a cell
+  of the library. It counts for no record, and the library takes any
+  number of colours.
 - A purge is the only command that removes cells. The cell `purged` stays,
   and no later command can create a record with that ID.
 - A purge takes a record with every record below it, or nothing. A record is
@@ -632,6 +647,7 @@ An `invalid` outcome names one of these rules in `rule`.
 | `kind` | The record has another kind than the command takes. `record.move` takes no item and no annotation. The collection of `item.collect` is no collection, or the other record of `item.link` is no item. |
 | `parent` | `annotation.create` has `null` as its parent, or the parent has a kind that cannot hold the record. The command breaks a rule for an [attachment under a note](#command-types): it moves an attachment to a note or away from one, sets a file that is no image there, gives the attachment a `url`, or creates an annotation there. |
 | `cycle` | `record.move` would put a record under itself or under a record below it. |
+| `cells` | The command would add a cell to a record that has [no room](#limits) for it. A command adds a cell when it sets a field, the text of a note, a file, a tag, a collection, a link or `trashed` for the first time. |
 
 #### How a command is decided
 
@@ -659,7 +675,9 @@ that gives a result.
    whatever their `base` is.
 9. The `base` decides next. A cell with another version than `base` gives
    `applied` when it holds the same value and `conflict` when it does not.
-10. `attachment.set_file` then needs its file, and is `file_missing` or
+10. A command that would add a cell to a record that has no room for it is
+    `invalid` with the rule `cells`.
+11. `attachment.set_file` then needs its file, and is `file_missing` or
     `invalid` with the rule `value` without it. Every other command is
     `applied`.
 
@@ -668,7 +686,7 @@ that before the parent. A later command of a request sees what the earlier
 commands of the request wrote. After a command that fails, the server
 decides the next one as usual.
 
-The server stores the outcomes of steps 6 to 10 with the cells and repeats
+The server stores the outcomes of steps 6 to 11 with the cells and repeats
 them for 91 days. Such an outcome is final. A `denied` stays a denial when
 the account can write again, and a repeated command never writes twice.
 The server stores nothing for `early`, for `expired` and for the rules `id`
@@ -746,6 +764,12 @@ it, each with a command of its own. The server decides each of these
 commands alone. What one of them deleted stays deleted when a later purge
 is refused.
 
+A record without the records below it always fits one command, because
+the [limit](#limits) on the cells of one record is the number that a
+request may purge. A record that holds more cells, from a database that an
+earlier version wrote, keeps them. It takes no new cell, and a request that
+purges it gets `413`.
+
 #### Limits
 
 | Limit | Value | Past the limit |
@@ -755,6 +779,7 @@ is refused.
 | Commands, entries of `values` and creators in a request, counted together | 20,000 | `413` |
 | Cells of the records that the commands of a request purge, the records below them included | 10,000 | `413` |
 | Records above the records that the commands of a request move or create | 10,000 | `413` |
+| Cells of one record, those of removed tags, collections and links included | 10,000 | `invalid` with the rule `cells` |
 | A text value | 64 KiB | `invalid` with the rule `limit` |
 | The text of a note | 2 MiB | `invalid` with the rule `limit` |
 | `creators` | 5,000 creators, and 512 KiB for their roles and names together | `invalid` with the rule `limit` |
@@ -767,6 +792,11 @@ The limits on values count the bytes of the decoded text in UTF-8, not the
 bytes of its JSON form. One byte can take six in JSON, so a command within
 its limits always fits a request. The limits on purged cells and on records
 above bound what the server reads from its database for a small request.
+
+The limit on the cells of one record is the limit on purged cells, and the
+server holds both in one constant. So no command makes a record that one
+command cannot purge. The limit does not cover the cells of the library,
+because no command purges a library.
 
 The records below a purged record include a record that another command of
 the request creates or moves below it, with the records below that one. The

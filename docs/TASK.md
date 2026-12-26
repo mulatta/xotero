@@ -206,6 +206,9 @@ server writes its mark only over the one that it read, so it never undoes a take
 
 1325 is done. [ADR 1004](adr/1004-files-in-the-bucket.md) has the rule.
 
+A record takes no cell past the 10,000 that a purge reads, so one record always fits a purge. The owner decided
+on 2026-12-27 that the bound is what a purge reads.
+
 ## Phase 4: alpha candidate
 
 | Task | Work | Needs | Done when |

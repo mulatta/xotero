@@ -680,6 +680,38 @@ the first case and from the request in the second.
 `a_move_of_an_image_to_its_own_note_is_applied` sends the move that changes
 nothing in both ways too.
 
+One record alone always fits a purge, and four tests of `commands.rs` hold that.
+`an_item_with_every_field_takes_cells_up_to_the_number_that_a_purge_reads_and_is_purged`
+gives an item every field, puts it into the trash and takes it out, and adds
+9,968 tags, a collection and a link. The item then has 10,000 cells. The next
+tag, collection and link are each `invalid` with the rule `cells`, and the
+commands after them in the request are decided. The item then loses a tag,
+gets it back, goes to the trash and is purged. After the purge the refused
+tag is sent again. Its own ID gets `invalid` with the rule `cells` once more,
+because the server kept the outcome, and a new ID gets `gone`.
+`an_item_keeps_one_cell_for_the_trash_until_it_was_there_and_is_purged_from_the_trash`
+fills an item that was never in the trash to 9,999 cells. A tag and a field
+that it never had are refused, the trash is taken as cell 10,000, and the purge
+reads all of it.
+`an_item_of_an_older_database_that_a_purge_can_read_is_purged` writes tags
+into the database. An item with 9,999 cells goes to the trash and is purged.
+An item with 10,000 cells and none for the trash is refused the trash and is
+purged where it is.
+`an_item_that_an_older_database_left_past_the_number_keeps_its_cells_and_its_guard`
+writes 10,000 tags of an item into the database. A purge of that item is
+refused with 413, also after a tag was removed, because a removed tag keeps
+its cell. The item takes no new cell and can still be changed otherwise.
+
+The number bounds a record and not the library.
+`a_library_takes_colours_past_the_number_that_bounds_a_record` gives a library
+9,999 colours. It then sends one more colour and a `record.trash` that names
+the ID of the library in one request, three times. Each colour is applied and
+each `record.trash` is `gone`. In `decide.rs`,
+`the_cells_of_the_library_are_not_bound_by_the_number_of_a_record` decides the
+same request with 9,999, 10,000 and 10,001 cells counted for the library, and
+`the_cells_of_a_record_are_counted_for_a_write_without_a_base_and_never_those_of_the_library`
+holds that no count is asked for the library.
+
 A second table in `rules.rs` lists every `run` of `spec/sync_test.qnt` with
 the tests that replay it. `secondTabTest` is left to the client, because
 it has no step of the server. A test fails when the spec gains a trace that
@@ -1450,6 +1482,15 @@ writes through the API makes what a scenario starts with.
 - **A deletion in parts.** An item with 1,112 annotations has more cells than one command may delete.
   The dialog says that a part can remain, and the server has nothing of the item in the end. The
   dialog of an item with one file does not say it.
+- **A full item.** An item has 9,999 cells, one less than a record may hold, and was never in the
+  trash. The user adds a tag, and then relates the item from another item with a higher ID. Each
+  entry shows its change as not taken, without the tag and without the relation, also the other
+  item, which does not hold the cell of the relation. "Decide" there opens the place for the changes
+  to decide, which names the limit for both. Before that the user moves the other item to the trash,
+  where it still shows the change and "Decide". After the user dismissed them the other item shows
+  nothing of the relation, in the trash and after its restore. The user then removes the tag that is
+  set and puts the item into the trash, which is its cell 10,000, and deletes it for good. The
+  server has nothing of the item but its tombstone.
 - **Quick hands.** Two clicks at once on each button that removes something, and two types at once,
   leave no change to decide. The key Delete leaves an entry alone that the search has hidden.
 - **A file in the reader.** A click and a key open a PDF from the entry of its item, and a file of
