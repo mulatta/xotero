@@ -444,9 +444,10 @@ installation uses it, stop the server and the collector and run
 [`xotero restored`](#restore-a-backup) with `--take-over-bucket`. The command
 also ends every session and API key.
 
-A server that runs while another database takes its bucket over says in the
-journal that the bucket refused its mark. A few seconds later it names that
-database. It goes on serving. Its collector stops deleting within a minute and
+A server that runs while another database takes its bucket over names that
+database in the journal within a minute. If the take-over fell between its
+read and its write of the mark, it first says that the bucket refused its
+mark. It goes on serving. Its collector stops deleting within a minute and
 warns at each run.
 
 #### Restore a backup

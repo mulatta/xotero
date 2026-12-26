@@ -204,7 +204,8 @@ for the write that loses, which S3
 [documents](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html#conditional-error-response)
 for writes that collide. With 500 rounds and only `412` allowed, run three times, it had one
 stored write and one `412` in each of its 3,000 races. The write that was sent second won 52
-of them. In those races at least, the two were in RustFS at the same time.
+of them, which does not prove that the two were in RustFS at the same time. A test of RustFS at
+the pinned revision holds one body back across the other write and so forces the overlap.
 
 By the source, RustFS checks the condition twice. The
 [first check](https://github.com/rustfs/rustfs/blob/8bca554a3ffd842911ba0db1299803d9a63908fc/crates/ecstore/src/set_disk/ops/object.rs#L4843-L4857)
