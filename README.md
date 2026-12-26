@@ -509,7 +509,7 @@ gives the reasons.
    command prints with what you know. Note each change that you have to
    repeat. A backup can bring back a role that you took from someone.
 8. Start the server and the timer with
-   `systemctl start xotero.service xotero-gc.timer`. Log in, and repeat the
+   `systemctl start xotero.service xotero-gc.timer`. Sign in, and repeat the
    changes before you let others in.
 
 | The command asks | When | Answer in advance |
@@ -544,6 +544,12 @@ server cannot notice.
   are stored as SHA-256 digests.
 - **Short tokens.** An access token lasts 10 minutes. A refresh token works
   once, and a refresh token that is replayed later ends its session.
+- **Logs.** xotero writes no query string, credential or content into its
+  log. The access log of the reverse proxy holds the authorization code of
+  a sign-in whose redirect reaches the proxy. A code opens nothing after one use or after 60 seconds, and
+  nothing without the verifier, which the browser sends in a body. The default
+  format of that log holds no body.
+  [The log](docs/DESIGN.md#the-log) has the details.
 - **User-owned keys.** Each key belongs to one user, names the libraries
   that it reaches and has an expiry. A key cannot list or issue keys, and it
   revokes no key but itself.

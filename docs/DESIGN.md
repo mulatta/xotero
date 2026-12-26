@@ -2743,6 +2743,16 @@ has no deadline. The same holds for a `COMMIT`.
 Each request leaves one line with its method, path, route, status, duration and account.
 Query strings, form values, credentials and content never enter the log.
 
+The reverse proxy writes a log of its own, and these rules do not hold for it. nginx writes
+each request line with its query into its access log. A sign-in ends with a redirect that
+carries the [authorization code](API.md#authorization-code-flow-with-pkce) in its query, to the
+client or to the account page. So the access log holds the code of each sign-in whose redirect reaches nginx, beside the
+`state` and the challenge of the request for the login page. A code opens one session, within
+60 seconds, and only together with the verifier, which the browser keeps and sends in a body.
+Tokens, keys and passwords travel in bodies and in headers that the default format of the access
+log leaves out. A redirect that the service worker answers from its cache does not reach nginx.
+On NixOS only root and the group of nginx read the access log by default.
+
 Each `500` also leaves an `ERROR` line with the method and the route of the request, and the
 cause. If PostgreSQL refused a statement, the cause is the SQLSTATE and, where PostgreSQL gives
 them, the names of the constraint and the table. The message and the detail of PostgreSQL can
