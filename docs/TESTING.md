@@ -662,7 +662,16 @@ first 10 posts, drops the answer to the tenth, and sends the tenth again with
 the 8 posts after it from a new session. The cells of the attachments of a note
 count for the item above it: `a_family_counts_its_cells_below_a_note_too`. In
 `files.rs`, `a_purge_of_a_note_takes_its_files_and_leaves_those_of_its_item`
-deletes a note with a file whose text names no image.
+deletes a note with an image that its text does not name.
+
+Two tests hold the rules for an [attachment below a note](API.md#command-types).
+`a_note_takes_an_image_and_no_other_file` in `files.rs` sends a PDF for such an
+attachment, first alone and then in place of its image, and both are refused.
+`an_attachment_below_a_note_takes_no_mark_and_no_tag_and_stays_there` in
+`commands.rs` sends an annotation, a tag and a move for it, and a move of another
+attachment to the note. Each test sends its commands in a request after the
+creation and in one request with it, because the server reads the parent from the
+database in the first case and from the request in the second.
 
 A second table in `rules.rs` lists every `run` of `spec/sync_test.qnt` with
 the tests that replay it. `secondTabTest` is left to the client, because

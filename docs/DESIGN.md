@@ -9,8 +9,8 @@ in `adr/`.
 xotero is a self-hosted, multi-user reference manager. The server keeps
 accounts, sessions, API keys and groups. Its routes store and read
 [library content](#library-content) and its [files](#attachments) and use the
-[translation server](#translation). The [client](#client) keeps a copy of the
-libraries in a browser and works on it with and without a connection.
+[translation server](#translation). The [client](#client) keeps a copy of every
+library of its account in a browser, and works on it with and without a connection.
 
 ## Deployment model
 
@@ -360,10 +360,13 @@ earlier one. `into_writes` returns the rows to write.
 8. When a command sets a file or purges a record, it reads what
    [a file command](#a-file-command-in-the-request-for-commands) needs and
    locks the keys of the objects.
-9. It reads all rows that the commands need, in at most four statements.
+9. It reads all rows that the commands need, in at most five statements.
    These are the outcomes of the command IDs, the cells that the commands
-   name with the cell `purged` of every record they name, the parents above
-   each new parent, and all cells of the records of step 7. A value comes
+   name with the cell `purged` of every record they name, the cell `purged`
+   of the record above each record that gets a file, an annotation or
+   a new parent, the parents above each new parent, and all cells of the
+   records of step 7. The record above an attachment tells `decide` whether
+   the attachment is [below a note](API.md#command-types). A value comes
    back only where the decision compares it. That is when the cell has
    another version than the base and as many bytes as the value of the
    command, and always for `purged` and `parent`. A request that would read
@@ -1445,6 +1448,11 @@ The device asks for the list of the libraries at the start, when it comes online
 seconds after the last answer. The list decides which epoch is new. `learn` therefore takes
 only the answer to the last request for the list, and takes it once.
 
+The device copies every library of the list, the personal one and each group, and the user
+cannot leave one out. The first load and the stored copy therefore grow with the number of
+groups of the account. The bytes of files are not part of a copy. A file is stored
+[when the user opens or pins it](#files).
+
 An answer from before a restore can arrive late. If the device knows the new epoch by then, the
 answer changes nothing and the same edits go out again. If it does not, the edits count as applied
 in the old epoch. The server acknowledged them after the backup, so they are lost with it, as
@@ -2317,12 +2325,16 @@ not look at the stored content type or the name. No address in a note is ever lo
 
 The attachment of an image is below its note. The item of the note does not list it. It goes to the
 trash with the note, and a note that is deleted for good takes its images. The dialog of the
-deletion counts them as files. An image that the text no longer names stays below the note, and no screen
-shows it, until the note is deleted for good. So does a file of another type that a program puts
-below a note. An image whose attachment is beside its note, as the client made it before, is still
-shown in the note. It is a file of the item, or an entry of its own, and stays when the note goes.
-The client does not move it. Adding an image counts as opening its file, so the bytes stay on the
-device after the upload, until the disk has no room.
+deletion counts them as files. The server takes only an image below a note, and
+[API.md](API.md#command-types) has its rules. The client sends each image with the type that its
+first bytes show, which is `image/png`, `image/jpeg`, `image/gif` or `image/webp`. A file that the
+server refuses there stays in [Changes to decide](#changes-to-decide) with the sentence "A note
+takes only images, and this file is none." An image that the text no longer names stays below the
+note, and no screen shows it, until the note is deleted for good. An image whose attachment is
+beside its note, as the client made it before, is still shown in the note, stays a file of the item
+or an entry of its own when the note goes, and is never moved below the note, because no command
+does that. Adding an image counts as opening its file, so the bytes stay on the device after the
+upload, until the disk has no room.
 
 **Writing.** The editor is [ProseMirror](https://prosemirror.net). `note/doc.ts` has its schema:
 paragraphs, headings, quotes, lists, code, line breaks, images, links and seven marks. The editor

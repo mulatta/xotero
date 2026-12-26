@@ -494,10 +494,26 @@ outcome repeats the `id` as the request wrote it.
   attachment under an item or a note, a collection under a collection, and
   an annotation under an attachment. An annotation needs a parent.
   `item.create` takes no `parent`.
-- An attachment under a note belongs to the note. The client puts the images
-  of a note there. The server does not check that such an attachment is an
-  image or that the text of the note names it. `record.move` can move an
-  attachment between items and notes.
+- An attachment under a note is an image of that note. The server keeps
+  three rules for it. A command that breaks one of them is `invalid` with
+  the rule `parent`, and the other commands of the request are decided as
+  usual.
+  - `attachment.create` is the only command that puts an attachment under a
+    note. `record.move` moves no attachment to a note and no attachment
+    away from its note, also not to the top. A note that moves takes its
+    attachments along.
+  - `attachment.set_file` needs a `content_type` that begins with `image/`
+    in lowercase. The server compares this text and does not read the
+    bytes. The attachment is created without a file, so the rule applies
+    when the file arrives and to every file that replaces it. A refused
+    command leaves the attachment as it was, without a file or with the
+    image that it had, and uses no upload up.
+  - `annotation.create` takes no such attachment as its `parent`.
+
+  The server does not read the text of a note, so an image that the text
+  does not name stays under the note. No attachment has a tag, a
+  collection or a link, because `item.tag`, `item.collect` and `item.link`
+  change an item only.
 - `present` and `trashed` are booleans.
 - `tag` is the name of a tag. It is text of 1 to 1,024 bytes without
   control characters. A tag is its name, so two clients that add the same
@@ -524,8 +540,8 @@ outcome repeats the `id` as the request wrote it.
   and no later command can create a record with that ID.
 - A purge takes a record with every record below it, or nothing. A record is
   below another when its cell `parent` holds the ID of that record or of a
-  record below it. The purge of an item takes its notes, its attachments, the
-  attachments of its notes and the annotations of all of them. The purge of a
+  record below it. The purge of an item takes its notes with their
+  attachments, and its attachments with their annotations. The purge of a
   note takes its attachments. The purge of a collection takes the collections
   in it.
   An item is not below its collection. Every record that the purge takes
@@ -606,7 +622,7 @@ An `invalid` outcome names one of these rules in `rule`.
 | `base` | `base` is neither `null` nor a UUID in lowercase, or the digest of a purge is not 64 lowercase hexadecimal digits. |
 | `limit` | A value is over one of the [limits](#limits). |
 | `kind` | The record has another kind than the command takes. `record.move` takes no item and no annotation. The collection of `item.collect` is no collection, or the other record of `item.link` is no item. |
-| `parent` | `annotation.create` has `null` as its parent, or the parent has a kind that cannot hold the record. |
+| `parent` | `annotation.create` has `null` as its parent, or the parent has a kind that cannot hold the record. The command breaks a rule for an [attachment under a note](#command-types): it moves an attachment to a note or away from one, sets a file that is no image there, or creates an annotation there. |
 | `cycle` | `record.move` would put a record under itself or under a record below it. |
 
 #### How a command is decided
@@ -629,7 +645,9 @@ that gives a result.
 7. A credential without `write` gets `denied`, and so does one without
    `write_files` for `attachment.set_file`.
 8. The records that the command names decide next: `gone`, or `invalid`
-   with the rule `kind`, `parent` or `cycle`.
+   with the rule `kind`, `parent` or `cycle`. The rules for an attachment
+   under a note are decided here, so `attachment.set_file` with another
+   file than an image is `invalid` there whatever its `base` is.
 9. The `base` decides next. A cell with another version than `base` gives
    `applied` when it holds the same value and `conflict` when it does not.
 10. `attachment.set_file` then needs its file, and is `file_missing` or
@@ -1002,6 +1020,9 @@ uploads again and sends a new command with the same `base`.
 The server compares `base` before it looks for the file. A stale `base`
 with another file is therefore `conflict`, also when the bytes are missing.
 
+Under a note the file has to be an image. The server decides that
+[before the `base`](#command-types), from `content_type` alone.
+
 A file whose bytes a restore lost does not count as a file with this
 SHA-256. A command that sets the lost file again on its attachment, with
 the version of the cell as `base`, is decided like the command of a new
@@ -1331,8 +1352,11 @@ can change the 30 seconds for an answer.
 
 ## A client that keeps a copy
 
-A client that works without a connection keeps a copy of each library and an
-outbox of commands. The rules of this section keep an edit from being lost
+A client that works without a connection keeps a copy of every library that
+[`GET /v1/libraries`](#libraries-of-a-credential) lists for its account, and
+an outbox of commands. A choice of libraries is not supported. The first load
+and the stored copy grow with the number of groups, and the bytes of files are
+not part of a copy. The rules of this section keep an edit from being lost
 and from being applied twice. The client in `client/` follows them, and
 [DESIGN.md](DESIGN.md#the-log-of-edits) describes how.
 
@@ -1536,6 +1560,9 @@ without a new epoch. It stops syncing and reports it.
 - Choosing another file cancels an upload that still waits.
 - The client keeps the bytes until the command is applied, and shows the
   file from them.
+- Under a note the client creates an attachment for an image only, and
+  sends its file with a `content_type` that begins with `image/`. The
+  server [refuses any other file there](#command-types).
 
 ### A library out of reach
 

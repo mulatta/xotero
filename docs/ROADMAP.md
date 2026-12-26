@@ -262,6 +262,8 @@ Exit: the [alpha review](#alpha).
 - Restore across two schema versions.
 - The audit trail of keys and sessions, and how an operator changes the server's own
   secrets.
+- An image that the text of its note no longer names is deleted. In alpha it stays below
+  the note until the note is deleted for good.
 - The features of the beta column.
 
 ### 1.0
@@ -505,3 +507,11 @@ Decisions below that are not listed as replaced stay in force.
   while the device cannot start offline yet.
 - A refused note that the user goes on writing stays one change to decide, with its latest text.
 - An image of a note belongs to the note and is deleted with it.
+
+#### Decided on 2026-12-27
+
+- Below a note the server takes an image and nothing else, as Zotero does. Such an attachment
+  gets no annotation and no other parent. [ADR 1003](adr/1003-own-item-schema.md) has the rule.
+- A device copies every library that the account can read, as Zotero does by default. No
+  choice of libraries is supported. [ADR 1007](adr/1007-web-and-desktop-client.md) has what
+  that costs.
