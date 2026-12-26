@@ -184,6 +184,45 @@ The tests of the bucket contract whose names end in `is_answered_as_…` pin bot
 answers. They fail when a new pin answers differently. Then change the tests to
 the new answers and remove the rows above.
 
+### Conditional writes in RustFS
+
+The server writes [the mark](DESIGN.md#the-mark-in-the-bucket) with `If-Match` and the
+`ETag` that it read, or with `If-None-Match: *` when it read no mark. The pinned RustFS
+keeps both conditions, also for two writes at once. This is no defect. It is recorded
+because the take-over of a bucket rests on it.
+
+- A `PUT` that names the `ETag` of an object that was replaced since gets
+  `412 PreconditionFailed`. So does a `PUT` with `If-None-Match: *` for a key that has an
+  object. Nothing is stored then.
+- Of two writes that carry the same condition and arrive together, RustFS stores one and
+  answers the other with `412`.
+
+Both were reproduced at the pinned revision. The tests `a_put_over_an_object_that_was_replaced_…`
+and `of_two_puts_that_race_…` of the [bucket test](../integration/tests/bucket_contract.rs)
+pin the first point and that one of two writes is stored. The second test also takes `409`
+for the write that loses, which S3
+[documents](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html#conditional-error-response)
+for writes that collide. With 500 rounds and only `412` allowed, run three times, it had one
+stored write and one `412` in each of its 3,000 races. The write that was sent second won 52
+of them. In those races at least, the two were in RustFS at the same time.
+
+By the source, RustFS checks the condition twice. The
+[first check](https://github.com/rustfs/rustfs/blob/8bca554a3ffd842911ba0db1299803d9a63908fc/crates/ecstore/src/set_disk/ops/object.rs#L4843-L4857)
+runs before the body is read and only ends a write early that cannot succeed. The
+[second check](https://github.com/rustfs/rustfs/blob/8bca554a3ffd842911ba0db1299803d9a63908fc/crates/ecstore/src/set_disk/ops/object.rs#L5639-L5643)
+runs after the write has taken the lock of the key and before it commits. RustFS has
+[a test](https://github.com/rustfs/rustfs/blob/8bca554a3ffd842911ba0db1299803d9a63908fc/crates/ecstore/src/set_disk/ops/object.rs#L28019)
+for a write that passes the first check and fails the second. This is the path of a store
+with one pool, which the tests of xotero start. By the source, a `PUT` with `If-Match` for a
+key without an object is
+[answered as a missing key](https://github.com/rustfs/rustfs/blob/8bca554a3ffd842911ba0db1299803d9a63908fc/crates/ecstore/src/set_disk/core/io_primitives.rs#L8525-L8541)
+and not with `412`. No test of xotero reads that answer. The server takes it for an error of
+the bucket, writes nothing and reads the mark again a minute later.
+
+The two tests fail when a new pin answers differently, and so do the tests
+`a_take_over_after_…` of [`bucket_mark.rs`](../integration/tests/bucket_mark.rs). A running
+server can then write its mark over a take-over, so do not take such a pin.
+
 ### How long RustFS lets a POST run
 
 The pinned RustFS ends a form POST for these reasons only:

@@ -837,6 +837,8 @@ bucket has no delete that depends on another object, so a read for each key
 would shorten that time and not end it. A delete is signed less than 10 seconds
 after the read began, and it has ended 50 seconds after the signing. No delete
 of an object therefore takes effect later than 60 seconds after a take-over.
+A server of this database that still runs does not lengthen that time, because
+the bucket [refuses its mark](#the-mark-in-the-bucket).
 Before the delete, the collector ends the unfinished multipart uploads of the
 key. xotero starts none, and another tool can lose one until the timeout of
 that delete has passed.
@@ -902,12 +904,20 @@ gives the reasons and the measurements.
   `--take-over-bucket` replaces it. Until then [the collector](#the-collector)
   deletes nothing, and the queue grows.
 - Every 60 seconds, and once more at a clean stop, the server reads the object
-  again before it writes. A server whose bucket was taken over therefore does
-  not undo that, except in the case at the end of this point. It warns when it meets a foreign mark, and again only when the
-  foreign mark names another database than before. When the foreign mark is gone,
-  the server goes on as at a start. A take-over between the read and the write of the
-  same minute is still overwritten. The server of the new owner then warns
-  about the mark.
+  again before it writes. It warns when it meets a foreign mark, and again only
+  when the foreign mark names another database than before. When the foreign
+  mark is gone, the server goes on as at a start.
+- The server writes only over what it read. Its `PUT` carries `If-Match` with
+  the `ETag` of the object that it read, or `If-None-Match: *` when it read
+  none. The bucket answers `412` when the object has changed since that read. A
+  server whose bucket was taken over therefore never writes its mark back, also
+  when the take-over falls between its read and its write. After `412` the
+  server warns and leaves the object alone. If it goes on running, it reads the
+  object again 5 seconds later as at a start.
+  [UPSTREAM.md](UPSTREAM.md#conditional-writes-in-rustfs) says what the pinned
+  RustFS does with the two conditions. `xotero restored` writes without a
+  condition, with or without `--take-over-bucket`. It therefore also replaces a
+  mark that changed after the command had read it.
 - If the mark is not foreign, the server looks
   whether the database changed. If it did, the server adds 1 to
   `instance.bucket_mark`, commits, and then writes the object. The object
@@ -1078,11 +1088,15 @@ it does all of this:
 | Signs a `GET` URL with `response-content-disposition`, `response-content-type` and `response-cache-control` | Send these three headers as signed, and serve ranges |
 | Signs a `DELETE` URL for 10 seconds | Refuse it after that, finish an accepted delete within 35 seconds, and answer `NoSuchKey` or success for a key that is gone |
 | Lists and aborts multipart uploads of a key before a delete | Support `ListMultipartUploads` with a prefix |
+| Writes [its mark](#the-mark-in-the-bucket) with `If-Match` and the `ETag` that its `GET` returned, or with `If-None-Match: *` after a `GET` that found no object | Return the `ETag` of an object on `GET`. Answer such a `PUT` with `412` and store nothing when the object has another `ETag`, or when the key has an object. Of two such writes at once, store one |
 
 A bucket that stores an object under a form whose checksum it did not check
 breaks the first promise of [ADR 1004](adr/1004-files-in-the-bucket.md):
 then `finish` still refuses the upload, because the `HEAD` returns no
 matching checksum, but a wrong object lies under the key of another file.
+A bucket that ignores the two conditions lets a running server write its mark
+over a take-over. The server writes no mark over an object whose `GET` returned
+no `ETag`.
 RustFS allows an origin only after `RUSTFS_CORS_ALLOWED_ORIGINS` names it.
 The pinned RustFS refuses an empty file in a form, which is why a file has
 at least one byte. [TESTING.md](TESTING.md#testing-another-bucket) says how

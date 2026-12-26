@@ -420,8 +420,9 @@ The test files under `integration/tests/` cover these API areas:
   bucket](DESIGN.md#the-mark-in-the-bucket) after a restore, a crash of the
   server and of PostgreSQL, a write that the bucket refuses, a commit that
   fails, a missing mark, a foreign mark that the server leaves alone, a take-over
-  under a running server, and a bucket that does not exist, cannot be reached or
-  never answers. Four tests wait 60 seconds for the next look of a server
+  under a running server, a take-over between the read and the write of a
+  running server, and a bucket that does not exist, cannot be reached or
+  never answers. Six tests wait 60 seconds for the next look of a server
 - `foreign_mark.rs`: the collector at a foreign mark. Two installations have one file
   in one bucket, and it stays until the take-over. A foreign mark comes under a
   running server and goes again, the bucket does not give the mark, and a take-over
@@ -461,9 +462,10 @@ The test files under `integration/tests/` cover these API areas:
 - `storage.rs`: the constraints of the retirement queue and the storage
   policy in the schema
 - `bucket_contract.rs`: what the pinned RustFS does with a signed form that
-  names a SHA-256, the code and text of its answer to a refused form, and
-  its refusal of an empty file. The tests sign these forms with their own code
-  and not with the code of the server
+  names a SHA-256, the code and text of its answer to a refused form, its
+  refusal of an empty file, and its refusal of a `PUT` whose `If-Match` or
+  `If-None-Match` no longer holds, also for two writes at once. The tests sign
+  these requests with their own code and not with the code of the server
 - `harness.rs`: the health probes, a database owner without superuser who
   creates the extension `btree_gin`, a role that may not create it, the
   extension that a superuser created before the baseline, and a saturated
@@ -977,6 +979,7 @@ generation signed and xotero no longer does.
 | --- | --- |
 | `bucket_contract::` with `sha256` in the name | It checks the SHA-256 of a form against the policy and against the bytes, and stores nothing when it refuses |
 | `bucket_contract::post_started_…`, `connection_closed_mid_body_…`, `same_policy_…` | It refuses a POST that begins after the policy expired, finishes one that began in time, leaves no object after a broken POST, and takes a second POST under one form |
+| `bucket_contract::a_put_over_…`, `of_two_puts_…` | It answers `412` to a `PUT` with `If-Match` or `If-None-Match: *` once the object has changed, stores nothing then, and stores one of two such writes that come at once |
 | `uploads::` | `HEAD` returns the size and the SHA-256 that `finish` compares |
 | `files::a_download_is_signed_…` | A signed `GET` returns the bytes with the three response headers |
 | `upload_traces::` | A signed `DELETE` deletes, the listing of multipart uploads works, a delete of a key that is gone counts as deleted, and `HEAD` returns the field `x-amz-meta-xotero-database` of the form |

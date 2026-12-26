@@ -199,7 +199,8 @@ the copies, and [DESIGN.md](DESIGN.md#signing-out) what the screens say.
 1327 is done. [DESIGN.md](DESIGN.md#changes-to-decide) says what a refused note holds until the user
 decides.
 
-1324 is done. [DESIGN.md](DESIGN.md#the-mark-in-the-bucket) says who replaces the mark in a bucket.
+1324 is done. [DESIGN.md](DESIGN.md#the-mark-in-the-bucket) says who replaces the mark in a bucket. A running
+server writes its mark only over the one that it read, so it never undoes a take-over.
 
 1325 is done. [ADR 1004](adr/1004-files-in-the-bucket.md) has the rule.
 

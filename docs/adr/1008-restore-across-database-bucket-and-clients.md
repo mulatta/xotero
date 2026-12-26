@@ -63,10 +63,12 @@ outbox is sent after the user has logged in again.
   installation uses the bucket.
 - Only `xotero restored --take-over-bucket` replaces the mark of another database or one
   that cannot be read. A server that finds such a mark warns, serves and leaves it
-  alone. It reads the mark before each write, so a server that still runs does not undo
-  a take-over, except one that falls between that read and the write. The README has
-  the services stopped for a restore. The owner decided this on 2026-12-25. Before, the server wrote its own
-  mark over the other one, and the command then no longer noticed a wrong bucket. The
+  alone. It reads the mark before each write, and the bucket refuses a write over a mark
+  that has changed since that read, so a server that still runs does not undo a
+  take-over. The command writes without a condition. The owner decided this on
+  2026-12-25, and the condition on the write of the server on 2026-12-27. Before, the
+  server wrote its own mark over the other one, and the command then no longer noticed
+  a wrong bucket. The
   price is that a new database beside a used bucket has no mark of its own until the
   command has run, so a restore of it before that is not noticed. The command also ends
   every session and API key. The server, the collector and the command each say what
