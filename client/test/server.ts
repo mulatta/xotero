@@ -487,7 +487,7 @@ export function modelServer(clock: number): ModelServer {
       }
       return { result: "applied", number, version: id };
     }
-    const kind = work.record === library.id ? "library" : life;
+    const kind = work.kinds.includes("library") ? "library" : life;
     if (kind === "absent" || kind === "purged") {
       return { result: "gone" };
     }
@@ -521,6 +521,11 @@ export function modelServer(clock: number): ModelServer {
       return cell?.value === JSON.stringify(work.value) && !missing.has(cell)
         ? { result: "applied", number: cell.number, version: cell.version }
         : { result: "conflict" };
+    }
+    const held = library.cells.get(work.record);
+    const forTrash = work.cell !== "trashed" && !held?.has("trashed") ? 1 : 0;
+    if (!cell && kind !== "library" && (held?.size ?? 0) + 1 + forTrash > limits.purgedCells) {
+      return invalid("cells");
     }
     if (work.cell === "file") {
       const { sha256, size } = work.value as StoredFile;

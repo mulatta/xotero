@@ -587,6 +587,22 @@ describe("a record", () => {
     expect(other.seen).toHaveLength(1);
   });
 
+  test("shows a link that was not taken on both of its items until it is dismissed, and never as a link", () => {
+    let kept = { seq: 0 as Seq, id: "" as CommandId };
+    write((tx) => {
+      const holder = entry(tx, 1);
+      cells(tx, holder, { purged: false });
+      cells(tx, entry(tx, 2), { purged: false });
+      kept = own(tx, holder, `link:${recordId(2)}`, true);
+      step(tx, kept.seq, "refused");
+    });
+    const notTaken = { value: null, base: { version: null }, kept: [kept.id] };
+    expect(opened(1, "item").links.get(recordId(2))).toMatchObject(notTaken);
+    expect(opened(2, "item").links.get(recordId(1))).toMatchObject(notTaken);
+    write((tx) => step(tx, kept.seq, "dismissed"));
+    expect(opened(2, "item").links.size).toBe(0);
+  });
+
   test("names every version that its user saw", () => {
     let waiting = "";
     write((tx) => {

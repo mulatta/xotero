@@ -9,6 +9,9 @@ export function About({ cell }: { cell: Cell<unknown> }) {
   return cell.text === "here" ? <AboutAll cells={[cell]} /> : null;
 }
 
+export const hasKept = (cells: Iterable<Cell<unknown>>): boolean =>
+  [...cells].some((cell) => cell.text === "here" && cell.kept.length > 0);
+
 export function AboutAll({ cells }: { cells: Iterable<Cell<unknown>> }) {
   const { decide } = useDesk();
   const { item } = texts;

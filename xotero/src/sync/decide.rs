@@ -4,9 +4,10 @@ use sha2::{Digest as _, Sha256};
 
 use super::model::{
     stamp, Body, Creation, Decision, Field, FileRef, Final, Home, Kind, Millis, Needs, Number,
-    Rule, Sent, Stored, Target, Write, AHEAD, KEPT, PARENT, PURGED, URL, VALID,
+    Rule, Sent, Stored, Target, Write, AHEAD, KEPT, PARENT, PURGED, TRASHED, URL, VALID,
 };
 use crate::domain::{CommandId, Digest, RecordId, UploadId, UserId};
+use crate::limits::MAX_CELLS_READ;
 
 pub struct Cell {
     pub home: Home,
@@ -49,6 +50,7 @@ pub struct Wanted {
     pub enters: Vec<(RecordId, RecordId)>,
     pub filed: Vec<RecordId>,
     pub digests: Vec<Digest>,
+    pub counted: Vec<RecordId>,
 }
 
 impl Wanted {
@@ -58,6 +60,17 @@ impl Wanted {
             field: Field::listed(PURGED),
             base: None,
             always: true,
+            bytes: 0,
+        });
+    }
+
+    fn room(&mut self, record: RecordId) {
+        self.counted.push(record);
+        self.cells.push(WantedCell {
+            record,
+            field: Field::listed(TRASHED),
+            base: None,
+            always: false,
             bytes: 0,
         });
     }
@@ -99,6 +112,9 @@ pub fn wanted(sent: &[Sent], library: RecordId) -> Wanted {
                     Target::Library => library,
                     Target::Record { id, .. } => {
                         wanted.life(id);
+                        if write.base.is_none() && id != library {
+                            wanted.room(id);
+                        }
                         id
                     }
                 };
@@ -201,6 +217,7 @@ enum Life {
 pub struct Seen {
     head: Number,
     cells: HashMap<(RecordId, Field), Cell>,
+    held: HashMap<RecordId, usize>,
     outcomes: HashMap<CommandId, Remembered>,
     written: HashSet<(RecordId, Field)>,
     whole: HashSet<RecordId>,
@@ -218,6 +235,7 @@ impl Seen {
         Self {
             head,
             cells: HashMap::new(),
+            held: HashMap::new(),
             outcomes: HashMap::new(),
             written: HashSet::new(),
             whole: HashSet::new(),
@@ -246,6 +264,10 @@ impl Seen {
                 }
             }
         }
+    }
+
+    pub fn count(&mut self, record: RecordId, cells: usize) {
+        self.held.insert(record, cells);
     }
 
     pub fn read_in_full(&mut self, record: RecordId) {
@@ -308,16 +330,23 @@ impl Seen {
 
     fn put(&mut self, record: RecordId, field: Field, home: Home, value: Stored, by: CommandId) {
         let key = (record, field);
-        self.cells.insert(
-            key.clone(),
-            Cell {
-                home,
-                version: by,
-                number: self.head,
-                value: Some(value),
-            },
-        );
+        let cell = Cell {
+            home,
+            version: by,
+            number: self.head,
+            value: Some(value),
+        };
+        if self.cells.insert(key.clone(), cell).is_none() {
+            *self.held.entry(record).or_default() += 1;
+        }
         self.written.insert(key);
+    }
+
+    fn full(&self, record: RecordId, field: &Field) -> bool {
+        let trashed = Field::listed(TRASHED);
+        let kept = *field != trashed && !self.cells.contains_key(&(record, trashed));
+        let held = self.held.get(&record).copied().unwrap_or(0);
+        held + 1 + usize::from(kept) > MAX_CELLS_READ
     }
 
     fn inside(&self, mut at: RecordId, record: RecordId) -> bool {
@@ -444,7 +473,11 @@ impl Seen {
                 }
             }
             None if write.base.is_some() => Final::Conflict,
-            _ => {
+            held => {
+                let bound = matches!(home, Home::Record(_));
+                if bound && held.is_none() && self.full(record, &write.field) {
+                    return Final::Invalid(Rule::Cells);
+                }
                 if let Some(file) = &write.file {
                     if let Err(refusal) = self.attach(record, file) {
                         return refusal;
@@ -558,6 +591,7 @@ impl Seen {
         self.cells.retain(|(of, _), _| !gone.contains(of));
         self.written.retain(|(of, _)| !gone.contains(of));
         for (member, home) in homes {
+            self.held.remove(&member);
             self.erased.push(member);
             self.filed.remove(&member);
             if let Some(old) = self.shelf.own.remove(&member) {
@@ -1831,6 +1865,231 @@ mod tests {
         let coloured = json!({"id": colour, "type": "tag.color", "tag": "to read", "color": "#ff8800", "base": null});
         assert_eq!(library.one(coloured), applied(6, &colour));
         assert_eq!(library.version(LIBRARY, "color:to read"), Some(colour));
+    }
+
+    fn tagged(id: &str, item: &str, tag: &str, present: bool, base: Option<&str>) -> Value {
+        json!({"id": id, "type": "item.tag", "item": item, "tag": tag, "present": present, "base": base})
+    }
+
+    fn linked(id: &str, item: &str, other: &str) -> Value {
+        json!({"id": id, "type": "item.link", "item": item, "other": other, "present": true, "base": null})
+    }
+
+    fn binned(id: &str, record: &str, trashed: bool, base: Option<&str>) -> Value {
+        json!({"id": id, "type": "record.trash", "record": record, "trashed": trashed, "base": base})
+    }
+
+    fn dated(id: &str, item: &str) -> Value {
+        json!({"id": id, "type": "item.set", "item": item, "field": "date", "value": "2020", "base": null})
+    }
+
+    fn holding(library: &mut Library, record: &str, cells: usize) {
+        library.seen.count(RecordId::parse(record).unwrap(), cells);
+    }
+
+    const FULL: Decision = Decision::Final(Final::Invalid(Rule::Cells));
+
+    #[test]
+    fn a_record_takes_cells_up_to_the_number_that_a_purge_reads_and_the_next_one_is_refused_alone()
+    {
+        let (mut library, item, made) = with_item();
+        let (above, shelf, bin) = (record(2), record(3), v7(T, 4));
+        library.send(&[
+            create(&v7(T, 2), "item", &above, None, json!({})),
+            create(&v7(T, 3), "collection", &shelf, None, json!({"name": "s"})),
+            binned(&bin, &item, true, None),
+        ]);
+        let tags: Vec<Value> = (0..MAX_CELLS_READ - 3)
+            .map(|n| tagged(&v7(T + 1, n as u16), &item, &format!("t{n}"), true, None))
+            .collect();
+        let head = 4 + tags.len() as i64;
+        let taken = library.send(&tags);
+        assert_eq!(taken.last(), Some(&applied(head, &v7(T + 1, 9996))));
+        assert!(!taken.contains(&FULL));
+
+        let (first, removed, restored, title) = (v7(T + 1, 0), v7(T, 10), v7(T, 11), v7(T, 12));
+        let decisions = library.send(&[
+            tagged(&v7(T, 5), &item, "one more", true, None),
+            tagged(&v7(T, 6), &item, "never there", false, None),
+            json!({"id": v7(T, 7), "type": "item.collect", "item": item, "collection": shelf, "present": true, "base": null}),
+            linked(&v7(T, 8), &above, &item),
+            dated(&v7(T, 9), &item),
+            tagged(&removed, &item, "t0", false, Some(&first)),
+            binned(&restored, &item, false, Some(&bin)),
+            set(&title, &item, "y", Some(&made)),
+        ]);
+        assert_eq!(
+            decisions,
+            [
+                FULL,
+                FULL,
+                FULL,
+                FULL,
+                FULL,
+                applied(head + 1, &removed),
+                applied(head + 2, &restored),
+                applied(head + 3, &title),
+            ]
+        );
+        for never in ["tag:one more", "tag:never there", "date"] {
+            assert_eq!(library.version(&item, never), None, "{never}");
+        }
+        assert_eq!(library.version(&item, &format!("link:{above}")), None);
+        assert_eq!(
+            library.one(tagged(&v7(T, 13), &item, "later", true, None)),
+            FULL
+        );
+
+        let gone = v7(T, 14);
+        let digest = library.digest(&[&item]);
+        assert_eq!(
+            library.one(purge(&gone, &item, &digest)),
+            applied(head + 4, &gone)
+        );
+    }
+
+    #[test]
+    fn one_cell_is_kept_for_the_trash_while_a_record_was_never_there() {
+        let (mut library, item, _) = with_item();
+        let note = record(2);
+        library.one(create(&v7(T, 2), "note", &note, None, json!({})));
+        holding(&mut library, &item, MAX_CELLS_READ - 2);
+        holding(&mut library, &note, MAX_CELLS_READ - 1);
+        let (last, bin) = (v7(T, 3), v7(T, 7));
+        assert_eq!(
+            library.send(&[
+                tagged(&last, &item, "last", true, None),
+                tagged(&v7(T, 4), &item, "one more", true, None),
+                dated(&v7(T, 5), &item),
+                json!({"id": v7(T, 6), "type": "note.set_text", "note": note, "text": "t", "base": null}),
+                binned(&bin, &item, true, None),
+                tagged(&v7(T, 8), &item, "after the trash", true, None),
+            ]),
+            [
+                applied(3, &last),
+                FULL,
+                FULL,
+                FULL,
+                applied(4, &bin),
+                FULL
+            ]
+        );
+        let digest = library.digest(&[&item]);
+        let gone = v7(T, 9);
+        assert_eq!(library.one(purge(&gone, &item, &digest)), applied(5, &gone));
+    }
+
+    #[test]
+    fn a_record_at_the_number_or_past_it_takes_no_cell_and_changes_the_ones_it_has() {
+        let (mut library, item, made) = with_item();
+        for (n, cells) in [(0, MAX_CELLS_READ), (2, MAX_CELLS_READ + 1)] {
+            holding(&mut library, &item, cells);
+            assert_eq!(
+                library.send(&[
+                    binned(&v7(T, 2 + n), &item, true, None),
+                    tagged(&v7(T, 3 + n), &item, "t", true, None),
+                ]),
+                [FULL, FULL],
+                "{cells}"
+            );
+        }
+        let title = v7(T, 6);
+        assert_eq!(
+            library.one(set(&title, &item, "y", Some(&made))),
+            applied(2, &title)
+        );
+    }
+
+    #[test]
+    fn a_link_costs_a_cell_of_the_item_with_the_lower_id_and_none_of_the_other() {
+        let (mut library, low, _) = with_item();
+        let high = record(2);
+        library.send(&[
+            create(&v7(T, 2), "item", &high, None, json!({})),
+            binned(&v7(T, 3), &low, true, None),
+        ]);
+        holding(&mut library, &low, MAX_CELLS_READ - 1);
+        holding(&mut library, &high, MAX_CELLS_READ);
+        let link = v7(T, 4);
+        assert_eq!(
+            library.send(&[
+                linked(&link, &high, &low),
+                tagged(&v7(T, 5), &low, "t", true, None),
+            ]),
+            [applied(4, &link), FULL]
+        );
+        assert_eq!(library.version(&low, &format!("link:{high}")), Some(link));
+    }
+
+    #[test]
+    fn the_commands_of_one_request_fill_a_record_and_the_next_one_is_refused_alone() {
+        let (mut library, item, made) = with_item();
+        holding(&mut library, &item, MAX_CELLS_READ - 3);
+        let (first, second, title) = (v7(T, 2), v7(T, 3), v7(T, 5));
+        assert_eq!(
+            library.send(&[
+                tagged(&first, &item, "a", true, None),
+                tagged(&second, &item, "b", true, None),
+                tagged(&v7(T, 4), &item, "c", true, None),
+                set(&title, &item, "y", Some(&made)),
+            ]),
+            [
+                applied(2, &first),
+                applied(3, &second),
+                FULL,
+                applied(4, &title)
+            ]
+        );
+    }
+
+    fn coloured(id: &str, tag: &str) -> Value {
+        json!({"id": id, "type": "tag.color", "tag": tag, "color": "#ff8800", "base": null})
+    }
+
+    #[test]
+    fn the_cells_of_the_library_are_not_bound_by_the_number_of_a_record() {
+        for (n, cells) in [
+            (0, MAX_CELLS_READ - 1),
+            (2, MAX_CELLS_READ),
+            (4, MAX_CELLS_READ + 1),
+        ] {
+            let mut library = Library::new();
+            holding(&mut library, LIBRARY, cells);
+            let (colour, next) = (v7(T, 1 + n), v7(T, 3 + n));
+            assert_eq!(
+                library.send(&[
+                    coloured(&colour, "to read"),
+                    binned(&v7(T, 2 + n), LIBRARY, true, None),
+                    coloured(&next, "read"),
+                ]),
+                [
+                    applied(1, &colour),
+                    Decision::Final(Final::Gone),
+                    applied(2, &next)
+                ],
+                "{cells}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_cells_of_a_record_are_counted_for_a_write_without_a_base_and_never_those_of_the_library()
+    {
+        let library = RecordId::parse(LIBRARY).unwrap();
+        let (item, other) = (record(1), record(2));
+        let sent: Vec<Sent> = [
+            coloured(&v7(T, 1), "to read"),
+            binned(&v7(T, 2), LIBRARY, true, None),
+            tagged(&v7(T, 3), &item, "t", true, None),
+            tagged(&v7(T, 4), &other, "t", false, Some(&v7(T, 5))),
+        ]
+        .into_iter()
+        .map(|command| one(command).expect("the command is read"))
+        .collect();
+        assert_eq!(
+            wanted(&sent, library).counted,
+            [RecordId::parse(&item).unwrap()]
+        );
     }
 
     fn sha(letter: char) -> Digest {

@@ -652,6 +652,49 @@ describe("what API.md says beyond the traces", () => {
     );
   });
 
+  test("a record takes cells up to the number that a purge reads, and keeps one for the trash", () => {
+    const { a, record: item } = born("item");
+    const [above, shelf] = [idAt<RecordId>(T), idAt<RecordId>(T)];
+    const tag = (name: string, present: boolean, base: CommandId | null = null): Command => ({
+      id: idAt(T),
+      type: "item.tag",
+      item,
+      tag: name,
+      present,
+      base,
+    });
+    const trash = (trashed: boolean, base: CommandId | null): Command => ({
+      id: idAt(T),
+      type: "record.trash",
+      record: item,
+      trashed,
+      base,
+    });
+    const tags = Array.from({ length: limits.purgedCells - 3 }, (_, n) => tag(`t${n}`, true));
+    a.send(create("item", above), create("collection", shelf));
+    for (let from = 0; from < tags.length; from += limits.commands) {
+      a.send(...tags.slice(from, from + limits.commands));
+    }
+    const last = tag("last", true);
+    const head = 3 + tags.length;
+    expect(a.send(last)).toEqual([wrote(last, head + 1)]);
+    const over: Command[] = [
+      tag("one more", true),
+      tag("never there", false),
+      { id: idAt(T), type: "item.collect", item, collection: shelf, present: true, base: null },
+      { id: idAt(T), type: "item.link", item: above, other: item, present: true, base: null },
+      set(item, null, "first"),
+    ];
+    expect(a.send(...over)).toEqual(over.map((command) => invalid(command, "cells")));
+    const [trashed, late] = [trash(true, null), tag("late", true)];
+    expect(a.send(trashed, late)).toEqual([wrote(trashed, head + 2), invalid(late, "cells")]);
+    const [removed, restored] = [tag("last", false, last.id), trash(false, trashed.id)];
+    expect(a.send(removed, restored)).toEqual([
+      wrote(removed, head + 3),
+      wrote(restored, head + 4),
+    ]);
+  });
+
   test("a membership needs the other record only while it is set", () => {
     const { a, record: item } = born("item");
     const nowhere = idAt<RecordId>(T);
@@ -718,6 +761,32 @@ describe("what API.md says beyond the traces", () => {
     expect(a.page(0).changes).toMatchObject([
       { kind: "library", record: groupId, cells: { "color:to read": "#aa0000" } },
     ]);
+  });
+
+  test("the colours of a library are not bound by the number that bounds a record", () => {
+    const { a } = open();
+    const color = (tag: string): Command => ({
+      id: idAt(T),
+      type: "tag.color",
+      tag,
+      color: "#aa0000",
+      base: null,
+    });
+    const colours = Array.from({ length: limits.purgedCells - 1 }, (_, n) => color(`c${n}`));
+    for (let from = 0; from < colours.length; from += limits.commands) {
+      a.send(...colours.slice(from, from + limits.commands));
+    }
+    for (const n of [1, 2, 3]) {
+      const more = color(`more ${n}`);
+      const bin: Command = {
+        id: idAt(T),
+        type: "record.trash",
+        record: groupId as string as RecordId,
+        trashed: true,
+        base: null,
+      };
+      expect(a.send(more, bin)).toEqual([wrote(more, colours.length + n), refused(bin, "gone")]);
+    }
   });
 
   test("what builds on an early creation is early", () => {

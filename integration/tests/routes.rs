@@ -168,6 +168,10 @@ fn the_reference_names_the_limits_of_the_code() {
             "| Records above the records that the commands of a request move or create | {} |",
             count(MAX_CELLS_READ)
         ),
+        format!(
+            "| Cells of one record, those of removed tags, collections and links included | {} |",
+            count(MAX_CELLS_READ)
+        ),
         format!("| A text value | {} |", size(MAX_VALUE)),
         format!("| The text of a note | {} |", size(MAX_NOTE)),
         format!(

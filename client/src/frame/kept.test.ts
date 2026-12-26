@@ -283,6 +283,7 @@ describe("why a change was not taken", () => {
     ["gone", /deleted/],
     ["denied", /may not/],
     ["invalid:limit", /too long/],
+    ["invalid:cells", /at most 10,000 fields, tags, collections and relations together/],
     ["invalid:value", /does not take/],
     ["device", /earlier change/],
     ["behind", /builds on/],

@@ -50,6 +50,7 @@ const names = [
   "a long list",
   "a late deletion",
   "a deletion in parts",
+  "a full item",
   "quick hands",
   "a file in the reader",
   "a press while the page changes",
@@ -1901,6 +1902,131 @@ async function inParts(at: Trial): Promise<void> {
   at.equal(await undecided(tab), 0, "the server refuses no part");
 }
 
+async function fullItem(at: Trial): Promise<void> {
+  const { send } = await program(at.user);
+  const [item, other] = [newId<RecordId>(), newId<RecordId>()].sort() as [RecordId, RecordId];
+  const tagged = (tag: string, present: boolean): Sent => ({
+    type: "item.tag",
+    item,
+    tag,
+    present,
+    base: null,
+  });
+  await send(
+    { type: "item.create", item, values: { title: "Full" } },
+    { type: "item.create", item: other, values: { title: "Other" } },
+    tagged("kept", true),
+    ...Array.from({ length: counts.purgedCells - 4 }, (_, n) => tagged(`removed ${n}`, false)),
+  );
+  const tab = await at.device(0).open(at.user);
+  await synced(tab);
+  await select(tab, "Full");
+  const pane = paneOf(tab);
+  await pane.getByLabel("Add a tag").fill("one more");
+  await pane.getByLabel("Add a tag").press("Enter");
+  await pane.getByText("A change of yours was not taken").waitFor({ timeout: limits.sync });
+  await at.becomesEqual(
+    () => pane.locator(".chip bdi").allInnerTexts(),
+    ["kept"],
+    "a full item does not show the tag that the server refused",
+  );
+  await at.picture(tab, "full-item");
+
+  await select(tab, "Other");
+  await press(tab, "Relate an item");
+  const dialog = tab.getByRole("dialog");
+  await dialog.getByLabel("Find an item").first().fill("full");
+  await tab.getByRole("option", { name: "Full" }).waitFor();
+  await press(tab, "Add");
+  const related = pane.locator('section:has-text("Related items")');
+  await related.getByText("A change of yours was not taken").waitFor({ timeout: limits.sync });
+  await at.becomesEqual(
+    () => related.getByRole("button", { name: /^(Show|Remove the relation to) Full$/ }).count(),
+    0,
+    "the item where a relation to a full item was added does not show the relation",
+  );
+  await at.picture(tab, "full-item-relation");
+  await press(tab, "Move to the trash");
+  await press(tab, "Trash");
+  await shows(tab, "Other");
+  await lineOf(tab, "Other").click();
+  const inTrash = pane.getByText("This entry is in the trash. Restore it to change it.");
+  await inTrash.waitFor();
+  await related.getByText("A change of yours was not taken").waitFor({ timeout: limits.sync });
+  at.equal(
+    await related.getByRole("button", { name: /^(Show|Remove the relation to) Full$/ }).count(),
+    0,
+    "the item in the trash does not show the relation that the server refused",
+  );
+  await at.picture(tab, "full-item-relation-in-trash");
+  await push(tab, related.getByRole("button", { name: "Decide" }));
+  await tab.getByRole("heading", { name: "Changes to decide" }).waitFor();
+  const most = counts.purgedCells.toLocaleString("en");
+  const why = `An entry holds at most ${most} fields, tags, collections and relations together, and a removed tag, collection or relation still counts. This entry has no room for one more.`;
+  const buttons = ["Keep the version of the server", "Copy my text"];
+  const refused = [
+    { what: "Relation between “Full” and “Other”", why, values: ["added", "not there"], buttons },
+    { what: "Tag “one more” on “Full”", why, values: ["added", "not there"], buttons },
+  ];
+  await at.becomesEqual<readonly object[]>(
+    () => changesOf(tab, refused.length),
+    refused,
+    "the changes to decide name the limit of an entry",
+  );
+  const entries = tab.locator(".decide-entry");
+  for (let left = refused.length; left > 0; left -= 1) {
+    await entries.first().getByRole("button", { name: "Keep the version of the server" }).click();
+    await entries.first().getByRole("button", { name: "Delete my version" }).click();
+    await until("a change is dismissed", async () => (await entries.count()) === left - 1);
+  }
+  await tab.getByText("No change needs your decision.").waitFor();
+  await press(tab, "My library");
+  await press(tab, "Trash");
+  await shows(tab, "Other");
+  await lineOf(tab, "Other").click();
+  await inTrash.waitFor();
+  await at.becomesEqual(
+    () => related.count(),
+    0,
+    "a dismissed relation is gone from the item in the trash",
+  );
+  await press(tab, "Restore");
+  await shows(tab);
+  await press(tab, "All entries");
+  await select(tab, "Other");
+  await related.waitFor();
+  await at.becomesEqual(
+    () => related.getByText("A change of yours was not taken").count(),
+    0,
+    "a dismissed relation is gone from the item where it was added",
+  );
+  await select(tab, "Full");
+  await press(tab, "Remove the tag kept");
+  await at.becomesEqual(() => pane.locator(".chip").count(), 0, "a full item lets a tag go");
+  await press(tab, "Move to the trash");
+  await press(tab, "Trash");
+  await shows(tab, "Full");
+  await lineOf(tab, "Full").click();
+  await at.becomesEqual(
+    () => server.sql(`select count(*) from cells where record_id = '${item}'`),
+    String(counts.purgedCells),
+    "a full item in the trash has as many cells as one command may delete",
+  );
+  await press(tab, "Delete for good");
+  await tab.getByRole("dialog").getByRole("button", { name: "Delete for good" }).click();
+  await lineOf(tab, "Full").waitFor({ state: "hidden", timeout: limits.sync });
+  await synced(tab);
+  await at.becomesEqual(
+    () =>
+      server.sql(
+        `select string_agg(field || ' ' || value, ',') from cells where record_id = '${item}'`,
+      ),
+    "purged true",
+    "the server has nothing of a full item after its deletion",
+  );
+  at.equal(await undecided(tab), 0, "the server refuses nothing else of a full item");
+}
+
 async function quickHands(at: Trial): Promise<void> {
   const { send } = await program(at.user);
   const [item, shelf] = [newId<RecordId>(), newId<RecordId>()];
@@ -2584,6 +2710,7 @@ const scenarios: Partial<Record<Name, (at: Trial) => Promise<void>>> = {
   "a long list": longList,
   "a late deletion": lateDeletion,
   "a deletion in parts": inParts,
+  "a full item": fullItem,
   "quick hands": quickHands,
   "a file in the reader": inReader,
   "a press while the page changes": slowPress,

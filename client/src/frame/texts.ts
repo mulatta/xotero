@@ -275,6 +275,7 @@ export const texts = {
       file_missing: "The server no longer has the file.",
       invalid: "The server does not take this value.",
       limit: "It is too long for the server.",
+      cells: `An entry holds at most ${limits.purgedCells.toLocaleString("en")} fields, tags, collections and relations together, and a removed tag, collection or relation still counts. This entry has no room for one more.`,
       device:
         "An earlier change of yours to the same place was still undecided, so xotero did not send this one.",
       behind: "It builds on a change of yours that the server has not taken.",

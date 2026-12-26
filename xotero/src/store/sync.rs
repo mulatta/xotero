@@ -407,6 +407,29 @@ async fn read_all(
         .fetch_all(&mut *conn)
         .await?;
     }
+
+    if !wanted.counted.is_empty() {
+        let records: Vec<Uuid> = wanted.counted.iter().map(|id| id.uuid()).collect();
+        let rows = sqlx::query(
+            "select q.record_id, \
+                    (select count(*) from ( \
+                         select from cells c \
+                         where c.library_id = $1 and c.record_id = q.record_id \
+                         limit $3) held) as cells \
+             from (select distinct unnest($2::uuid[]) as record_id) q",
+        )
+        .bind(library)
+        .bind(&records)
+        .bind(MAX_CELLS_READ as i64 + 1)
+        .fetch_all(&mut *conn)
+        .await?;
+        for row in &rows {
+            seen.count(
+                row.try_get("record_id")?,
+                row.try_get::<i64, _>("cells")? as usize,
+            );
+        }
+    }
     if !wanted.above.is_empty() {
         let parents: Vec<Uuid> = wanted.above.iter().map(|id| id.uuid()).collect();
         let read = sqlx::query(

@@ -15,7 +15,7 @@ import { Creators } from "./creators.tsx";
 import { useDesk } from "./desk.ts";
 import { LinkDialog, PickItem, TypeDialog } from "./dialogs.tsx";
 import { addFiles, createLink, createNote, store, trash } from "./edits.ts";
-import { About, AboutAll, Field } from "./field.tsx";
+import { About, AboutAll, Field, hasKept } from "./field.tsx";
 import { FilePart, FileRow } from "./file.tsx";
 import { useKeptFocus } from "./focus.ts";
 import { orderOf } from "./list.tsx";
@@ -419,14 +419,13 @@ function InCollections({
   const heading = useId();
   const names = new Map(collections.map(({ record, name }) => [record, plain(name)]));
   const inside = held(cells).filter((collection) => names.has(collection));
-  const hasKept = [...cells.values()].some((cell) => cell.text === "here" && cell.kept.length > 0);
   const set = useChain(cells, unset, (collection, present: boolean, base) =>
     store(
       { client, library: row.library },
       { type: "item.collect", item, collection, present, base },
     ),
   );
-  if (inside.length === 0 && !hasKept) {
+  if (inside.length === 0 && !hasKept(cells.values())) {
     return null;
   }
   const remove = async (collection: RecordId) => {
@@ -480,7 +479,7 @@ function Links({
   const link = useChain(cells, unset, (other, present: boolean, base) =>
     store(at, { type: "item.link", item, other, present, base }),
   );
-  if (isReadOnly && records.length === 0) {
+  if (isReadOnly && records.length === 0 && !hasKept(cells.values())) {
     return null;
   }
   return (

@@ -245,7 +245,7 @@ export type Command = {
 
 export type CommandBatch = { epoch: Epoch; commands: Command[] };
 
-export type Rule = "id" | "reused" | "record" | "field" | "value" | "base" | "limit" | "kind" | "parent" | "cycle";
+export type Rule = "id" | "reused" | "record" | "field" | "value" | "base" | "limit" | "kind" | "parent" | "cycle" | "cells";
 export type Decided = { "result": "applied", number: ChangeNumber, version: CommandId, } | { "result": "conflict" } | { "result": "gone" } | { "result": "denied" } | { "result": "file_missing" } | { "result": "invalid", rule: Rule, } | { "result": "early" } | { "result": "expired" };
 export type Outcome = { id: CommandId, } & ({ "result": "applied", number: ChangeNumber, version: CommandId, } | { "result": "conflict" } | { "result": "gone" } | { "result": "denied" } | { "result": "file_missing" } | { "result": "invalid", rule: Rule, } | { "result": "early" } | { "result": "expired" });
 export type Outcomes = { epoch: Epoch, outcomes: Array<Outcome>, };

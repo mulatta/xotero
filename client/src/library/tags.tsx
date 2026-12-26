@@ -6,7 +6,7 @@ import { useLast } from "./ask.ts";
 import { useChain } from "./chain.ts";
 import { useDesk } from "./desk.ts";
 import { cleaned, store } from "./edits.ts";
-import { AboutAll } from "./field.tsx";
+import { AboutAll, hasKept } from "./field.tsx";
 import { plain } from "./plain.ts";
 import type { Shown } from "./shown.tsx";
 import { texts } from "./texts.ts";
@@ -29,7 +29,7 @@ export function Tags({ answer, isReadOnly }: { answer: Shown<"item">; isReadOnly
   const set = useChain(cells, answer.unset, (tag, present: boolean, base) =>
     store({ client, library: row.library }, { type: "item.tag", item, tag, present, base }),
   );
-  if (isReadOnly && held.length === 0) {
+  if (isReadOnly && held.length === 0 && !hasKept(cells.values())) {
     return null;
   }
   return (

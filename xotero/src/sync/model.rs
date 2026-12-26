@@ -218,10 +218,11 @@ pub enum Rule {
     Kind,
     Parent,
     Cycle,
+    Cells,
 }
 
 impl Rule {
-    const ALL: [Rule; 10] = [
+    const ALL: [Rule; 11] = [
         Rule::Id,
         Rule::Reused,
         Rule::Record,
@@ -232,6 +233,7 @@ impl Rule {
         Rule::Kind,
         Rule::Parent,
         Rule::Cycle,
+        Rule::Cells,
     ];
 
     pub fn code(self) -> i16 {

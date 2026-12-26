@@ -207,7 +207,8 @@ export function lineOf({ command, server, entry }: KeptEdit, names: Names): Line
 export function whyOf(why: KeptEdit["why"]): string {
   const { decide } = texts;
   if (why.startsWith("invalid:")) {
-    return why === "invalid:limit" ? decide.why.limit : decide.why.invalid;
+    const rule = why.slice("invalid:".length);
+    return rule === "limit" || rule === "cells" ? decide.why[rule] : decide.why.invalid;
   }
   return (decide.why as Record<string, string>)[why] ?? decide.why.invalid;
 }

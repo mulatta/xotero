@@ -133,16 +133,22 @@ function record(look: Look, at: ShownCopy, id: RecordId): RecordAnswer | null {
     (named(prefix) as RecordId[])
       .filter((other) => live.has(other))
       .map((other) => [other, cell<boolean>(prefix + other)] as const);
+  const toHere = `link:${id}`;
   const linked = look
     .all<{ uid: Id; local: LocalRecord }>(
       `select r.uid, r.id as local from member m cross join record r on r.id = m.record
-       where m.copy = ? and m.name = ?`,
+       where m.copy = ? and m.name = ?
+       union
+       select r.uid, r.id from edit d indexed by edit_state cross join record r on r.id = d.record
+       where d.library = ? and d.state in ('aside', 'expired', 'refused') and d.cell = ?`,
       at.copy,
-      `link:${id}`,
+      toHere,
+      at.library,
+      toHere,
     )
     .map(
       ({ uid, local }) =>
-        [uuid<RecordId>(uid), cellsOf(look, at, local).cell<boolean>(`link:${id}`)] as const,
+        [uuid<RecordId>(uid), cellsOf(look, at, local).cell<boolean>(toHere)] as const,
     );
 
   return {

@@ -1,10 +1,11 @@
 use reqwest::{Method, StatusCode};
 use serde_json::{json, Value};
 
+use crate::limits::MAX_CELLS_READ;
 use crate::support::api::Response;
 use crate::support::locks::{blocked_by, Holder};
 use crate::support::seed::{BOB_LIBRARY, GROUP, GROUP_LIBRARY};
-use crate::support::server::OWNER_USERNAME;
+use crate::support::server::{Server, OWNER_USERNAME};
 use crate::support::sessions::{log_out, password_session};
 use crate::support::sync::{
     alone, applied, create, digest, digest_of, family, id, invalid, moved, number, purge, refused,
@@ -1308,6 +1309,299 @@ pub async fn memberships_links_and_the_colour_of_a_tag_are_cells() {
     let entry = desk.pull(5).await.remove(0);
     assert_eq!(entry["kind"], json!("library"));
     assert_eq!(entry["record"], json!(desk.library));
+}
+
+fn collected(id: &str, item: &str, collection: &str) -> Value {
+    json!({"id": id, "type": "item.collect", "item": item, "collection": collection, "present": true, "base": null})
+}
+
+fn linked(id: &str, item: &str, other: &str) -> Value {
+    json!({"id": id, "type": "item.link", "item": item, "other": other, "present": true, "base": null})
+}
+
+fn cells_of(cells: &crate::support::sync::Cells, record: &str) -> usize {
+    cells.keys().filter(|(of, _)| of == record).count()
+}
+
+async fn tagged(desk: &Desk, item: &str, tags: usize) -> String {
+    let tags: Vec<Value> = (0..tags)
+        .map(|n| tag(&id(), item, &format!("t{n}"), true, None))
+        .collect();
+    for hundred in tags.chunks(100) {
+        let outcomes = desk.send(hundred).await;
+        assert!(outcomes
+            .iter()
+            .all(|outcome| outcome["result"] == "applied"));
+    }
+    tags[0]["id"].as_str().unwrap().to_owned()
+}
+
+fn older_tags(server: &Server<'_>, desk: &Desk, item: &str, made: &str, tags: usize) {
+    server.sql(&format!(
+        "insert into cells (number, changed_ms, library_id, record_id, command_id, account_id, \
+                            kind, field, value) \
+         select 1, 1, '{library}', '{item}', '{made}', '{owner}', 0, 'tag:old ' || g, 'true' \
+         from generate_series(1, {tags}) g",
+        library = desk.library,
+        owner = server.owner(),
+    ));
+}
+
+async fn purged(desk: &Desk, item: &str, number: i64) {
+    let seen = desk.cells().await;
+    let gone = id();
+    assert_eq!(
+        desk.one(purge(&gone, item, &digest(&seen, item))).await,
+        wrote(&gone, number)
+    );
+    let after = desk.cells().await;
+    assert_eq!(cells_of(&after, item), 1);
+    assert_eq!(
+        after[&(item.to_owned(), "purged".to_owned())].value,
+        json!(true)
+    );
+}
+
+#[tokio::test]
+async fn an_item_with_every_field_takes_cells_up_to_the_number_that_a_purge_reads_and_is_purged() {
+    const TEXTS: [&str; 26] = [
+        "DOI",
+        "ISBN",
+        "ISSN",
+        "PMID",
+        "abstract",
+        "accessed",
+        "archive",
+        "callNumber",
+        "citationKey",
+        "date",
+        "edition",
+        "extra",
+        "institution",
+        "issue",
+        "language",
+        "number",
+        "pages",
+        "place",
+        "publication",
+        "publisher",
+        "rights",
+        "series",
+        "shortTitle",
+        "title",
+        "url",
+        "volume",
+    ];
+    let (_server, desk) = alone().await;
+    let mut values = json!({"type": "book", "creators": [{"role": "author", "name": "a"}]});
+    for field in TEXTS {
+        values[field] = json!("x");
+    }
+    let (item, _) = with_item(&desk, values).await;
+    let (other, _) = with_item(&desk, json!({})).await;
+    let (third, _) = with_item(&desk, json!({})).await;
+    assert!(item < other && item < third);
+    let (shelf, second, bin, out) = (id(), id(), id(), id());
+    desk.send(&[
+        create(&id(), "collection", &shelf, None, json!({"name": "s"})),
+        create(&id(), "collection", &second, None, json!({"name": "t"})),
+        trash(&bin, &item, true, None),
+        trash(&out, &item, false, Some(&bin)),
+    ])
+    .await;
+    let listed = 2 + 2 + TEXTS.len();
+    assert_eq!(cells_of(&desk.cells().await, &item), listed);
+
+    let first = tagged(&desk, &item, MAX_CELLS_READ - listed - 2).await;
+    let (put, link, over, title) = (id(), id(), id(), id());
+    let head = desk.head().await;
+    assert_eq!(
+        desk.send(&[
+            collected(&put, &item, &shelf),
+            linked(&link, &other, &item),
+            tag(&over, &item, "over", true, None),
+            set(&title, &other, "title", "y", None),
+        ])
+        .await,
+        [
+            wrote(&put, head + 1),
+            wrote(&link, head + 2),
+            invalid(&over, "cells"),
+            wrote(&title, head + 3),
+        ]
+    );
+    assert_eq!(cells_of(&desk.cells().await, &item), MAX_CELLS_READ);
+
+    let (again, never, shelved, tied) = (id(), id(), id(), id());
+    assert_eq!(
+        desk.send(&[
+            tag(&again, &item, "again", true, None),
+            tag(&never, &item, "never there", false, None),
+            collected(&shelved, &item, &second),
+            linked(&tied, &item, &third),
+        ])
+        .await,
+        [
+            invalid(&again, "cells"),
+            invalid(&never, "cells"),
+            invalid(&shelved, "cells"),
+            invalid(&tied, "cells"),
+        ]
+    );
+
+    let (removed, back, trashed) = (id(), id(), id());
+    assert_eq!(
+        desk.send(&[
+            tag(&removed, &item, "t0", false, Some(&first)),
+            tag(&back, &item, "t0", true, Some(&removed)),
+            trash(&trashed, &item, true, Some(&out)),
+        ])
+        .await,
+        [
+            wrote(&removed, head + 4),
+            wrote(&back, head + 5),
+            wrote(&trashed, head + 6),
+        ]
+    );
+    assert_eq!(cells_of(&desk.cells().await, &item), MAX_CELLS_READ);
+    purged(&desk, &item, head + 7).await;
+    let fresh = id();
+    assert_eq!(
+        desk.send(&[
+            tag(&over, &item, "over", true, None),
+            tag(&fresh, &item, "over", true, None),
+        ])
+        .await,
+        [invalid(&over, "cells"), refused(&fresh, "gone")]
+    );
+}
+
+fn coloured(id: &str, tag: &str) -> Value {
+    json!({"id": id, "type": "tag.color", "tag": tag, "color": "#ff8800", "base": null})
+}
+
+#[tokio::test]
+async fn a_library_takes_colours_past_the_number_that_bounds_a_record() {
+    let (_server, desk) = alone().await;
+    let colours: Vec<Value> = (0..MAX_CELLS_READ - 1)
+        .map(|n| coloured(&id(), &format!("c{n}")))
+        .collect();
+    for hundred in colours.chunks(100) {
+        let outcomes = desk.send(hundred).await;
+        assert!(outcomes
+            .iter()
+            .all(|outcome| outcome["result"] == "applied"));
+    }
+    let head = desk.head().await;
+    for n in 1..=3 {
+        let (colour, bin) = (id(), id());
+        assert_eq!(
+            desk.send(&[
+                coloured(&colour, &format!("more {n}")),
+                trash(&bin, &desk.library, true, None),
+            ])
+            .await,
+            [wrote(&colour, head + n), refused(&bin, "gone")],
+            "{n}"
+        );
+    }
+    assert_eq!(
+        cells_of(&desk.cells().await, &desk.library),
+        MAX_CELLS_READ + 2
+    );
+}
+
+#[tokio::test]
+async fn an_item_keeps_one_cell_for_the_trash_until_it_was_there_and_is_purged_from_the_trash() {
+    let (_server, desk) = alone().await;
+    let (item, _) = with_item(&desk, json!({})).await;
+    tagged(&desk, &item, MAX_CELLS_READ - 3).await;
+    let (last, over, title, trashed, late) = (id(), id(), id(), id(), id());
+    let head = desk.head().await;
+    assert_eq!(
+        desk.send(&[
+            tag(&last, &item, "last", true, None),
+            tag(&over, &item, "over", true, None),
+            set(&title, &item, "title", "first", None),
+            trash(&trashed, &item, true, None),
+            tag(&late, &item, "late", true, None),
+        ])
+        .await,
+        [
+            wrote(&last, head + 1),
+            invalid(&over, "cells"),
+            invalid(&title, "cells"),
+            wrote(&trashed, head + 2),
+            invalid(&late, "cells"),
+        ]
+    );
+    assert_eq!(cells_of(&desk.cells().await, &item), MAX_CELLS_READ);
+    purged(&desk, &item, head + 3).await;
+}
+
+#[tokio::test]
+async fn an_item_of_an_older_database_that_a_purge_can_read_is_purged() {
+    let (server, desk) = alone().await;
+    let (fits, made) = with_item(&desk, json!({})).await;
+    older_tags(&server, &desk, &fits, &made, MAX_CELLS_READ - 2);
+    let (at_the_number, born) = with_item(&desk, json!({"title": "x"})).await;
+    older_tags(&server, &desk, &at_the_number, &born, MAX_CELLS_READ - 2);
+    let seen = desk.cells().await;
+    assert_eq!(cells_of(&seen, &fits), MAX_CELLS_READ - 1);
+    assert_eq!(cells_of(&seen, &at_the_number), MAX_CELLS_READ);
+
+    let (trashed, refused, removed) = (id(), id(), id());
+    assert_eq!(
+        desk.send(&[
+            trash(&trashed, &fits, true, None),
+            trash(&refused, &at_the_number, true, None),
+            tag(&removed, &at_the_number, "old 1", false, Some(&born)),
+        ])
+        .await,
+        [
+            wrote(&trashed, 3),
+            invalid(&refused, "cells"),
+            wrote(&removed, 4),
+        ]
+    );
+    purged(&desk, &fits, 5).await;
+    purged(&desk, &at_the_number, 6).await;
+}
+
+#[tokio::test]
+async fn an_item_that_an_older_database_left_past_the_number_keeps_its_cells_and_its_guard() {
+    let (server, desk) = alone().await;
+    let (item, made) = with_item(&desk, json!({})).await;
+    older_tags(&server, &desk, &item, &made, MAX_CELLS_READ);
+    let seen = desk.cells().await;
+    assert_eq!(cells_of(&seen, &item), 1 + MAX_CELLS_READ);
+
+    let whole = desk
+        .post(&[purge(&id(), &item, &digest(&seen, &item))])
+        .await;
+    assert_eq!(whole.status, StatusCode::PAYLOAD_TOO_LARGE, "{whole:?}");
+
+    let (removed, added, trashed) = (id(), id(), id());
+    let head = desk.head().await;
+    assert_eq!(
+        desk.send(&[
+            tag(&removed, &item, "old 1", false, Some(&made)),
+            tag(&added, &item, "new", true, None),
+            trash(&trashed, &item, true, None),
+        ])
+        .await,
+        [
+            wrote(&removed, head + 1),
+            invalid(&added, "cells"),
+            invalid(&trashed, "cells"),
+        ]
+    );
+    let seen = desk.cells().await;
+    assert_eq!(cells_of(&seen, &item), 1 + MAX_CELLS_READ);
+    let still = desk
+        .post(&[purge(&id(), &item, &digest(&seen, &item))])
+        .await;
+    assert_eq!(still.status, StatusCode::PAYLOAD_TOO_LARGE, "{still:?}");
 }
 
 #[tokio::test]
