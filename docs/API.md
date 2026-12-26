@@ -655,7 +655,7 @@ that gives a result.
 8. The records that the command names decide next: `gone`, or `invalid`
    with the rule `kind`, `parent` or `cycle`. The rules for an attachment
    under a note are decided here, so `attachment.set_file` with another
-   file than an image and `attachment.set` of a `url` are `invalid` there
+   file than an image and `attachment.set` of a `url` that is not empty are `invalid` there
    whatever their `base` is.
 9. The `base` decides next. A cell with another version than `base` gives
    `applied` when it holds the same value and `conflict` when it does not.

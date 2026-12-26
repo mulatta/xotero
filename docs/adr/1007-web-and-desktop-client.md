@@ -16,7 +16,7 @@ connection, in a browser first and as a desktop program later.
 - The client keeps a full copy of the metadata and notes of every library that the
   account can read, and reads its screens from that copy only. The user does not
   choose which libraries a device copies, as in Zotero by default. The owner decided
-  this on 2026-12-27. Files are stored when the user opens or pins them.
+  this on 2026-12-27. A file is stored when the user pins it, and a small one when it is opened.
 - The copy, the outbox, the refused edits and the list of waiting uploads live in
   one SQLite database for each account. In the browser it is SQLite in WebAssembly
   on the origin private file system, in a worker, through the pool of synchronous
@@ -95,8 +95,7 @@ The [roadmap](../ROADMAP.md#decisions-the-owner-has-to-make) records the choice.
   grow with the number of groups that the account is in. The first copy of a library
   holds no bytes of files. A file that the server has takes room on a device only after
   the user opened or pinned it. A file that the user adds on a device is on its disk at
-  once, and stays there at least until
-  [the server applied its command](../API.md#a-file-that-the-user-chose).
+  once.
 - The boot page of Web Library and its adapters go with the old client.
 - The desktop client avoids the limits of browser storage and is the answer for very
   large libraries.

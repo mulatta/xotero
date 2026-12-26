@@ -1451,8 +1451,8 @@ only the answer to the last request for the list, and takes it once.
 The device copies every library of the list, the personal one and each group, and the user
 cannot leave one out. The first load and the stored copy therefore grow with the number of
 groups of the account. The bytes of files are not part of that load. A file that the server has
-is stored on the device when the user opens or pins it, and a file that the user adds on the
-device is stored [at once](#files).
+is stored on the device when the user pins it, and [Large files](#large-files) says what opening
+one stores. A file that the user adds on the device is stored [at once](#files).
 
 An answer from before a restore can arrive late. If the device knows the new epoch by then, the
 answer changes nothing and the same edits go out again. If it does not, the edits count as applied
