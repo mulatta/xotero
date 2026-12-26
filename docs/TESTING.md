@@ -55,7 +55,9 @@ A changed limit stops only at the first place, because a limit is a value and no
 a type.
 
 The check `client` does not generate the file again. A file that is out of date
-therefore fails only in the tests of the package `xotero`. Every change builds all
+fails the types of the client only when the client uses what it lacks. One that still passes
+the types fails only in the tests of the package `xotero`, which compare the file with a
+fresh one. Every change builds all
 the checks before it merges, and each check that runs the server needs that
 package.
 
