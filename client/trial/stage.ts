@@ -391,7 +391,7 @@ export async function logIn(
   if (remember) {
     await tab.getByLabel("Remember this device").check();
   }
-  await tab.getByRole("button", { name: "Log in" }).click();
+  await tab.getByRole("button", { name: "Sign in" }).click();
 }
 
 export class Device {

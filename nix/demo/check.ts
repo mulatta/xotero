@@ -197,7 +197,7 @@ class Person {
     await tab.getByLabel("Password").fill(password);
     await tab.getByLabel("Remember this device").check();
     await person.picture("login");
-    await tab.getByRole("button", { name: "Log in" }).click();
+    await tab.getByRole("button", { name: "Sign in" }).click();
     await gridOf(tab).waitFor();
     await synced(tab);
     return person;

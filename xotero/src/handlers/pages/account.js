@@ -337,7 +337,7 @@ async function reachable() {
 function describe(scopes, known) {
   const lines = scopes.map((scope) => {
     const found = known.find((entry) => entry.id === scope.library);
-    const name = found?.kind === "personal" ? "Personal library" : `Group library ${scope.library}`;
+    const name = found?.kind === "personal" ? "My library" : `Group library ${scope.library}`;
     const extra = [scope.write && "write", scope.files && "files"];
     return [`${name}: read`, ...extra.filter(Boolean)].join(", ");
   });

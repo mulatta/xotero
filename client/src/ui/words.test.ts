@@ -17,6 +17,7 @@ test.each([
   [/\bAll items\b|\bItems in\b/, "entries, because the list has notes and files too"],
   [/\bAdd a web address\b/, "a link, which has a web address"],
   [/\bLoad the page again\b/, "Reload the page"],
+  [/\bPersonal library\b/, "My library"],
 ])("no table of texts says %s", (pattern, word) => {
   expect(
     found(pattern, (path) => path.endsWith("/texts.ts") || path === "./texts.ts"),

@@ -114,10 +114,10 @@ fn unusable() -> Response {
         StatusCode::BAD_REQUEST,
         "'self'",
         document(
-            "Login link not accepted",
-            "<h1>This login link does not work</h1>\n\
+            "Sign-in link not accepted",
+            "<h1>This sign-in link does not work</h1>\n\
              <p>The application that sent you here made a request xotero does not accept. \
-             Go back to the application and start the login again.</p>\n",
+             Go back to the application and start the sign-in again.</p>\n",
         ),
     )
 }
@@ -153,12 +153,12 @@ fn login_page(
         Attempt::Fresh => (StatusCode::OK, ""),
         Attempt::Refused => (
             StatusCode::UNAUTHORIZED,
-            "<p class=\"error\" role=\"alert\">The login did not succeed. \
+            "<p class=\"error\" role=\"alert\">The sign-in did not work. \
              Check the username and password and try again.</p>\n",
         ),
         Attempt::Unchecked => (
             StatusCode::SERVICE_UNAVAILABLE,
-            "<p class=\"error\" role=\"alert\">The login was not checked. \
+            "<p class=\"error\" role=\"alert\">The sign-in was not checked. \
              Try again in a moment.</p>\n",
         ),
     };
@@ -169,7 +169,7 @@ fn login_page(
              aria-describedby=\"about-remember\"{checked}>\n\
              <label for=\"remember\">Remember this device</label></p>\n\
              <p id=\"about-remember\">With this box, the browser keeps a copy of your libraries \
-             and you stay logged in for 30 days. Anyone who can use this browser profile or \
+             and you stay signed in for 30 days. Anyone who can use this browser profile or \
              this computer account can read the copy. xotero does not encrypt it. Without the \
              box, nothing is stored on this device.</p>\n"
         )
@@ -177,8 +177,8 @@ fn login_page(
         String::new()
     };
     let main = format!(
-        "<h1>Log in to xotero</h1>\n\
-         <p>After you log in, xotero sends you back to {origin}.</p>\n\
+        "<h1>Sign in to xotero</h1>\n\
+         <p>After you sign in, xotero sends you back to {origin}.</p>\n\
          {alert}\
          <form method=\"post\" action=\"{AUTHORIZE_PATH}\">\n\
          {hidden}\
@@ -189,7 +189,7 @@ fn login_page(
          <input id=\"password\" name=\"password\" type=\"password\" \
          autocomplete=\"current-password\" required>\n\
          {choice}\
-         <button type=\"submit\">Log in</button>\n\
+         <button type=\"submit\">Sign in</button>\n\
          </form>\n",
         origin = escape(authorization.redirect.origin()),
         username = escape(username),
@@ -197,7 +197,7 @@ fn login_page(
     let mut page = html(
         status,
         &format!("'self' {}", authorization.redirect.origin()),
-        document("Log in to xotero", &main),
+        document("Sign in to xotero", &main),
     );
     if let Attempt::Unchecked = attempt {
         page.headers_mut()
@@ -308,4 +308,69 @@ pub(crate) async fn accept_script() -> Response {
 
 pub(crate) async fn account_script() -> Response {
     asset("text/javascript; charset=utf-8", ACCOUNT_SCRIPT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn text(response: Response) -> String {
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        String::from_utf8(bytes.to_vec()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_pages_use_the_words_of_the_client() {
+        let origin = "https://ui.example.test".to_owned();
+        let authorization = Authorization {
+            redirect: crate::config::redirect_uri(std::slice::from_ref(&origin), &origin).unwrap(),
+            challenge: CodeChallenge::parse("E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM").unwrap(),
+            state: "s".to_owned(),
+        };
+        let mut pages = vec![text(unusable()).await];
+        for attempt in [Attempt::Fresh, Attempt::Refused, Attempt::Unchecked] {
+            pages.push(text(login_page(attempt, &authorization, "", false)).await);
+        }
+        for page in [ACCEPT_PAGE, ACCEPT_SCRIPT, ACCOUNT_PAGE, ACCOUNT_SCRIPT] {
+            pages.push(page.to_owned());
+        }
+        for (word, of_the_client) in [
+            ("log in", "sign in"),
+            ("logged in", "signed in"),
+            ("login", "sign-in"),
+            ("log out", "sign out"),
+            ("logged out", "signed out"),
+            ("logout", "sign out"),
+            ("personal library", "my library"),
+            ("edits", "changes"),
+            ("deleted permanently", "deleted for good"),
+            ("delete permanently", "delete for good"),
+            ("permanent deletion", "deletion for good"),
+            ("all items", "entries"),
+            ("items in", "entries"),
+            ("add a web address", "a link"),
+            ("load the page again", "reload the page"),
+        ] {
+            for page in &pages {
+                let read = page
+                    .to_lowercase()
+                    .replace("&nbsp;", " ")
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .replace(routes::path(Id::Login), "")
+                    .replace(routes::path(Id::Logout), "");
+                let whole = |at: usize| {
+                    let letter = |c: char| c.is_ascii_alphabetic();
+                    !read[..at].ends_with(letter) && !read[at + word.len()..].starts_with(letter)
+                };
+                assert!(
+                    !read.match_indices(word).any(|(at, _)| whole(at)),
+                    "a page says {word:?}, and the client says {of_the_client:?}: {page}"
+                );
+            }
+        }
+    }
 }

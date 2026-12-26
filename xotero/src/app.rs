@@ -411,7 +411,7 @@ mod body_tests {
         let body = axum::body::to_bytes(response.into_body(), 4096)
             .await
             .unwrap();
-        assert!(String::from_utf8_lossy(&body).contains("This login link does not work"));
+        assert!(String::from_utf8_lossy(&body).contains("This sign-in link does not work"));
 
         let response = router
             .oneshot(gzip_login_request(gzip_login_form(MAX_FORM + 1)))

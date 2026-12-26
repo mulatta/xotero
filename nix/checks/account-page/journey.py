@@ -246,11 +246,11 @@ def accept_invitation(visitor: Visitor, username: str) -> None:
 def sign_in(visitor: Visitor, username: str, password: str) -> None:
     page = visitor.page
     visitor.press(visitor.button("Sign in"))
-    expect(page.get_by_role("heading", name="Log in to xotero")).to_be_visible()
+    expect(page.get_by_role("heading", name="Sign in to xotero")).to_be_visible()
     expect(page.get_by_role("checkbox")).to_have_count(0)
     visitor.fill("Username", username)
     visitor.fill("Password", password)
-    visitor.press(visitor.button("Log in"))
+    visitor.press(visitor.button("Sign in"))
     expect(page).to_have_url(ORIGIN + "/v1/account")
     expect(page.get_by_role("heading", name="Signed-in devices")).to_be_visible()
 

@@ -22,8 +22,8 @@
 <h2 id="sessions-heading">Signed-in devices</h2>
 <p>Each sign-in is one entry. The time of the last use is exact to 10 minutes.</p>
 <ul>
-<li><strong>End session</strong> signs the device out. A copy of your libraries on it stays, and so do edits that it has not sent.</li>
-<li><strong>Delete copy</strong> signs the device out too. When the device next connects, it deletes the copy and those edits.</li>
+<li><strong>End session</strong> signs the device out. A copy of your libraries on it stays, and so do changes that it has not sent.</li>
+<li><strong>Delete copy</strong> signs the device out too. When the device next connects, it deletes the copy and those changes.</li>
 </ul>
 <p id="sessions-message" role="status" tabindex="-1"></p>
 <ul id="sessions" class="entries"></ul>
@@ -45,7 +45,7 @@
 <form id="create-key">
 <label for="key-name">Name</label>
 <input id="key-name" name="name" type="text" maxlength="255" autocomplete="off" required>
-<label for="key-library">Personal library</label>
+<label for="key-library">My library</label>
 <select id="key-library" name="library">
 <option value="read">Read</option>
 <option value="write">Read and write</option>
@@ -98,10 +98,10 @@
 <form id="order-form">
 <h2 id="order-heading"></h2>
 <p id="order-device"></p>
-<p id="order-warning" class="error">Edits on this device that it has not sent to xotero are lost. Nobody can bring them back.</p>
+<p id="order-warning" class="error">Changes on this device that it has not sent to xotero are lost. Nobody can bring them back.</p>
 <p>The session ends now. The device deletes the copy when it next connects. You can withdraw the order until then.</p>
 <p class="choice"><input id="order-sure" name="sure" type="checkbox" autofocus>
-<label for="order-sure">Delete the copy and the edits that were not sent</label></p>
+<label for="order-sure">Delete the copy and the changes that were not sent</label></p>
 <div class="actions">
 <button id="order-cancel" type="button">Cancel</button>
 <button id="order-give" class="danger" type="submit" disabled>Delete the copy</button>

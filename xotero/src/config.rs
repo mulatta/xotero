@@ -228,7 +228,7 @@ fn https_origin(value: &str) -> Option<String> {
         .filter(|origin| origin.starts_with("https://"))
 }
 
-fn redirect_uri(ui_origins: &[String], value: &str) -> Option<RedirectUri> {
+pub(crate) fn redirect_uri(ui_origins: &[String], value: &str) -> Option<RedirectUri> {
     if value.contains('#') {
         return None;
     }

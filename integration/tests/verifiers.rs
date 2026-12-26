@@ -142,7 +142,7 @@ async fn every_password_route_answers_503_when_no_verifier_frees_up_in_two_secon
     told_to_retry(&page, "login page");
     let html = served_page(&page.0, LOGIN_POLICY);
     assert!(
-        html.contains("The login was not checked."),
+        html.contains("The sign-in was not checked."),
         "{}",
         body(&page.0)
     );
