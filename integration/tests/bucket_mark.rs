@@ -4,15 +4,19 @@ use reqwest::StatusCode;
 use serde_json::{json, Value};
 
 use crate::restored::{on_bucket, COMMAND};
+use crate::support::locks::Holder;
 use crate::support::relay::Relay;
 use crate::support::s3::Bucket;
 use crate::support::seed::key_auth;
-use crate::support::server::{Server, ServerConfig, Stopped};
+use crate::support::server::{DatabaseTimeouts, Server, ServerConfig, Stopped};
 use crate::support::services::{bucket_name, Services};
 use crate::support::sync::{alone, with_item, Desk};
+use crate::upload_traces::ended;
 
 pub const MARK: &str = "xotero-mark";
 const BEHIND: &str = "The database is behind its bucket";
+const NEXT_LOOK: Duration = Duration::from_secs(75);
+const SOON: Duration = Duration::from_secs(30);
 
 async fn mark(stopped: &Stopped<'_>) -> i64 {
     let mark = left_in(&stopped.bucket()).await;
@@ -70,7 +74,7 @@ pub fn deletes_nothing(log: &str, waiting: usize) {
 }
 
 async fn logged(server: &Server<'_>, words: &str) {
-    let deadline = Instant::now() + Duration::from_secs(75);
+    let deadline = Instant::now() + NEXT_LOOK;
     while !server.log().contains(words) {
         assert!(Instant::now() < deadline, "{words}: {}", server.log());
         tokio::time::sleep(Duration::from_millis(200)).await;
@@ -397,6 +401,81 @@ async fn a_running_server_does_not_undo_a_take_over_of_its_bucket() {
     bucket.delete(MARK).await;
     let stopped = server.stop().await;
     assert_eq!(mark(&stopped).await, counted(&stopped));
+}
+
+async fn taken_over_after_the_read(marked: bool) {
+    let (taker, _) = alone().await;
+    let taker = taker.stop().await;
+    let (server, desk) = alone().await;
+    let patient = ServerConfig {
+        database_timeouts: Some(DatabaseTimeouts {
+            statement_seconds: 60,
+            lock_seconds: 60,
+        }),
+        ..ServerConfig::new()
+    };
+    let server = server.restart(patient).await.expect("the server starts");
+    let bucket = server.bucket();
+    if !marked {
+        bucket.delete(MARK).await;
+    }
+    let waits = "0f".repeat(32);
+    bucket
+        .put(&waits, b"a file that waits for its delete")
+        .await;
+    server.sql(&format!(
+        "insert into blob_retirements (blob_key, not_before) \
+         values ('{waits}', clock_timestamp() - interval '1 second')"
+    ));
+    change(&desk.on(&server)).await;
+
+    let holder = Holder::over(server.session(), "select from instance for update");
+    let counting = format!(
+        "select count(*) from pg_stat_activity where {} = any(pg_blocking_pids(pid))",
+        holder.pid
+    );
+    let deadline = Instant::now() + NEXT_LOOK;
+    while server.sql(&counting) != "1" {
+        assert!(Instant::now() < deadline, "the server read no mark");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let arguments = [&COMMAND[..], &["--take-over-bucket"]].concat();
+    let run = on_bucket(&taker, bucket.name(), &arguments).await;
+    assert!(run.status.success(), "{}", run.log);
+    let taken = left_in(&bucket).await;
+    holder.rollback();
+
+    let theirs = taker.sql("select id from instance");
+    let deadline = Instant::now() + SOON;
+    while !server.log().contains(&theirs) {
+        assert_eq!(left_in(&bucket).await, taken, "the server wrote its mark");
+        assert!(Instant::now() < deadline, "{}", server.log());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(left_in(&bucket).await, taken);
+    let ours = server.sql("select id from instance");
+    let log = server.log();
+    assert!(
+        log.contains("The bucket refused the mark of this server"),
+        "{log}"
+    );
+    warned_of(&log, &ours, Some(&theirs));
+    deletes_nothing(&log, 1);
+    let live = server.api().get("/health/live").send().await;
+    assert_eq!(live.status, StatusCode::NO_CONTENT, "{live:?}");
+    let log = ended(server.collect_with(&ServerConfig::new()), 0).await;
+    assert!(bucket.contains(&waits).await);
+    deletes_nothing(&log, 1);
+}
+
+#[tokio::test]
+async fn a_take_over_after_a_server_read_its_mark_is_not_written_over() {
+    taken_over_after_the_read(true).await;
+}
+
+#[tokio::test]
+async fn a_take_over_after_a_server_found_no_mark_is_not_written_over() {
+    taken_over_after_the_read(false).await;
 }
 
 #[tokio::test]

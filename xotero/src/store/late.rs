@@ -12,7 +12,7 @@ pub enum Looked {
 }
 
 pub async fn queue_late_objects(db: Db<'_>, storage: &Storage) -> Result<Looked, Fault> {
-    let left = storage.read_mark().await?;
+    let (left, _) = storage.read_mark().await?;
     let own = position(&mut *db.acquire().await?).await?;
     let mark = match Whose::of(&left, &own.database) {
         Whose::Own(mark) => mark,

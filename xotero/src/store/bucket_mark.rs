@@ -2,7 +2,7 @@ use sqlx::postgres::PgRow;
 use sqlx::{AssertSqlSafe, Connection, PgConnection, Row};
 
 use super::Db;
-use crate::s3::{BucketMark, LeftMark, S3Error, Storage};
+use crate::s3::{BucketMark, LeftMark, S3Error, Seen, Storage, Write};
 
 pub struct Behind {
     pub database: i64,
@@ -57,6 +57,8 @@ const WILL_DELETE: &str = "The collector deletes every file in the bucket that t
 pub const UNMARKED_FOR_THE_COLLECTOR: &str =
     "The bucket has no mark. The collector did not look for late uploads. A server that serves \
      leaves a mark within a minute.";
+const REFUSED: &str = "The bucket refused the mark of this server, because the mark in the bucket \
+                       changed after the server had read it. The server leaves that mark alone.";
 
 impl std::fmt::Display for ForeignMark {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -172,7 +174,7 @@ impl MarkKeeper {
     }
 
     async fn step(&mut self, db: Db<'_>, storage: &Storage) -> Result<Option<Behind>, Fault> {
-        let left = storage.read_mark().await?;
+        let (left, seen) = storage.read_mark().await?;
         let row = sqlx::query(AssertSqlSafe(format!(
             "select {MARK}, pg_current_snapshot()::text as snapshot from instance"
         )))
@@ -203,7 +205,7 @@ impl MarkKeeper {
         }
         if let State::Left { quiet } = &self.state {
             if row.try_get::<String, _>("snapshot")? == *quiet {
-                storage.write_mark(own).await?;
+                self.write(storage, &seen, own).await?;
                 return Ok(None);
             }
         }
@@ -219,7 +221,9 @@ impl MarkKeeper {
         .fetch_one(&mut *tx)
         .await?;
         tx.commit().await?;
-        storage.write_mark(mark(&row)?).await?;
+        if self.write(storage, &seen, mark(&row)?).await? == Write::Refused {
+            return Ok(None);
+        }
         let own: i64 = row.try_get("own")?;
         if row.try_get::<String, _>("snapshot")? == alone_at(own) {
             self.state = State::Left {
@@ -227,6 +231,20 @@ impl MarkKeeper {
             };
         }
         Ok(None)
+    }
+
+    async fn write(
+        &mut self,
+        storage: &Storage,
+        seen: &Seen,
+        mark: BucketMark,
+    ) -> Result<Write, S3Error> {
+        let written = storage.write_mark(seen, mark).await?;
+        if written == Write::Refused {
+            tracing::warn!("{REFUSED}");
+            self.state = State::Unread;
+        }
+        Ok(written)
     }
 }
 
@@ -265,7 +283,7 @@ pub async fn position(conn: &mut PgConnection) -> sqlx::Result<Position> {
 }
 
 pub async fn foreign_mark(db: Db<'_>, storage: &Storage) -> Result<Option<ForeignMark>, Fault> {
-    let left = storage.read_mark().await?;
+    let (left, _) = storage.read_mark().await?;
     let own = db.run(position).await?;
     Ok(match Whose::of(&left, &own.database) {
         Whose::Foreign(foreign) => Some(foreign),

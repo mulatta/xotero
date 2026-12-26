@@ -322,3 +322,61 @@ async fn an_empty_body_is_answered_as_unexpected_content_without_storing() {
     );
     assert!(!upload.bucket.contains(KEY).await);
 }
+
+const RACES: usize = 25;
+
+async fn conditional(case: &str) -> Bucket {
+    let endpoint = Services::shared().await.s3_endpoint();
+    let bucket = Bucket::new(endpoint, &bucket_name(&format!("bucket-contract-{case}")));
+    bucket.create().await;
+    bucket
+}
+
+async fn etag(bucket: &Bucket, key: &str) -> String {
+    let head = bucket.head(key).await;
+    head["etag"].to_str().expect("an ASCII ETag").to_owned()
+}
+
+#[tokio::test]
+async fn a_put_over_an_object_that_was_replaced_is_refused_without_storing() {
+    let bucket = conditional("put-over-replaced").await;
+    bucket.put(KEY, BODY).await;
+    let read = etag(&bucket, KEY).await;
+    bucket.put(KEY, OTHER).await;
+    for condition in [("if-match", read.as_str()), ("if-none-match", "*")] {
+        let status = bucket.put_if(KEY, condition, b"written late").await;
+        assert_eq!(status, StatusCode::PRECONDITION_FAILED, "{condition:?}");
+        assert_eq!(bucket.get(KEY).await.as_deref(), Some(&OTHER[..]));
+    }
+    let read = etag(&bucket, KEY).await;
+    let status = bucket.put_if(KEY, ("if-match", &read), BODY).await;
+    assert!(status.is_success(), "{status}");
+    assert_eq!(bucket.get(KEY).await.as_deref(), Some(BODY));
+}
+
+async fn race(bucket: &Bucket, key: &str, condition: (&str, &str)) {
+    let bodies = ["the first", "the second"].map(|writer| format!("{writer} with {condition:?}"));
+    let (first, second) = tokio::join!(
+        bucket.put_if(key, condition, bodies[0].as_bytes()),
+        bucket.put_if(key, condition, bodies[1].as_bytes()),
+    );
+    // S3 may answer 409 instead of 412 to the write that loses a race.
+    let refused = [StatusCode::PRECONDITION_FAILED, StatusCode::CONFLICT];
+    let stored = match (first, second) {
+        (stored, lost) if stored.is_success() && refused.contains(&lost) => &bodies[0],
+        (lost, stored) if stored.is_success() && refused.contains(&lost) => &bodies[1],
+        answers => panic!("{condition:?} was answered {answers:?}"),
+    };
+    assert_eq!(bucket.get(key).await.as_deref(), Some(stored.as_bytes()));
+}
+
+#[tokio::test]
+async fn of_two_puts_that_race_under_one_condition_one_is_stored() {
+    let bucket = conditional("put-race").await;
+    for round in 0..RACES {
+        let key = format!("raced-{round}");
+        race(&bucket, &key, ("if-none-match", "*")).await;
+        let read = etag(&bucket, &key).await;
+        race(&bucket, &key, ("if-match", &read)).await;
+    }
+}

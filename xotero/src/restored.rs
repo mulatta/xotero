@@ -119,7 +119,7 @@ pub async fn run(
     conn: &mut PgConnection,
     storage: Arc<Storage>,
 ) -> Result<(), Stop> {
-    let left = storage.read_mark().await?;
+    let (left, _) = storage.read_mark().await?;
     let position = store::position(conn).await?;
     let waiting = store::waiting_deletes(conn).await?;
     own_bucket(answers, &left, &position.database, waiting)?;
@@ -146,7 +146,7 @@ pub async fn run(
         number,
         served_ms,
     };
-    storage.write_mark(mark).await?;
+    storage.replace_mark(mark).await?;
     store::forget_uploads(conn).await?;
     compare_files(answers, conn, &storage).await?;
     queue_objects(conn, &storage).await?;

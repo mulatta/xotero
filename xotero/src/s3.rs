@@ -53,6 +53,17 @@ impl LeftMark {
     }
 }
 
+pub enum Seen {
+    Nothing,
+    Object(Option<String>),
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Write {
+    Stored,
+    Refused,
+}
+
 pub struct Listed {
     pub keys: Vec<Digest>,
     pub foreign: Vec<String>,
@@ -374,17 +385,20 @@ impl Storage {
         Ok(listed)
     }
 
-    pub async fn read_mark(&self) -> Result<LeftMark, S3Error> {
+    pub async fn read_mark(&self) -> Result<(LeftMark, Seen), S3Error> {
         let read = async {
             let answer = self.read(Method::GET, BUCKET_MARK, &[], &[]).await?;
-            Ok::<_, S3Error>((answer.status().as_u16(), answer.bytes().await?))
+            let etag = answer.headers().get(reqwest::header::ETAG);
+            let etag = etag.and_then(|etag| etag.to_str().ok()).map(str::to_owned);
+            Ok::<_, S3Error>((answer.status().as_u16(), etag, answer.bytes().await?))
         };
-        let (status, body) = within(BUCKET_MARK_WAIT, read).await?;
+        let (status, etag, body) = within(BUCKET_MARK_WAIT, read).await?;
         match (status, error_code(&body).as_deref()) {
-            (200, _) => {
-                Ok(serde_json::from_slice(&body).map_or(LeftMark::Unreadable, LeftMark::Mark))
-            }
-            (404, Some("NoSuchKey")) => Ok(LeftMark::Nothing),
+            (200, _) => Ok((
+                serde_json::from_slice(&body).map_or(LeftMark::Unreadable, LeftMark::Mark),
+                Seen::Object(etag),
+            )),
+            (404, Some("NoSuchKey")) => Ok((LeftMark::Nothing, Seen::Nothing)),
             (404, Some("NoSuchBucket")) => {
                 Err(S3Error(format!("there is no bucket named {:?}", self.name)))
             }
@@ -392,13 +406,30 @@ impl Storage {
         }
     }
 
-    pub async fn write_mark(&self, mark: BucketMark) -> Result<(), S3Error> {
-        let body = serde_json::to_vec(&mark).expect("a mark is JSON");
-        let write = self.send(Method::PUT, BUCKET_MARK, &[], &[], body);
-        match within(BUCKET_MARK_WAIT, write).await?.status().as_u16() {
+    pub async fn write_mark(&self, seen: &Seen, mark: BucketMark) -> Result<Write, S3Error> {
+        let condition = match seen {
+            Seen::Nothing => ("if-none-match", "*"),
+            Seen::Object(Some(etag)) => ("if-match", etag.as_str()),
+            Seen::Object(None) => return Err(S3Error("the mark has no ETag".into())),
+        };
+        match self.put_mark(&mark, &[condition]).await? {
+            200..=299 => Ok(Write::Stored),
+            412 => Ok(Write::Refused),
+            status => Err(S3Error::status(status, "the write of the mark")),
+        }
+    }
+
+    pub async fn replace_mark(&self, mark: BucketMark) -> Result<(), S3Error> {
+        match self.put_mark(&mark, &[]).await? {
             200..=299 => Ok(()),
             status => Err(S3Error::status(status, "the write of the mark")),
         }
+    }
+
+    async fn put_mark(&self, mark: &BucketMark, headers: &[(&str, &str)]) -> Result<u16, S3Error> {
+        let body = serde_json::to_vec(mark).expect("a mark is JSON");
+        let write = self.send(Method::PUT, BUCKET_MARK, &[], headers, body);
+        Ok(within(BUCKET_MARK_WAIT, write).await?.status().as_u16())
     }
 
     pub fn sign_download(&self, key: &str, content_type: &str) -> String {
@@ -905,10 +936,68 @@ mod tests {
             number: 1,
             served_ms: None,
         };
-        storage.write_mark(mark).await.unwrap();
+        storage.replace_mark(mark).await.unwrap();
         let target_heard = hears.recv().await.unwrap();
         assert!(!target_heard.contains("X-Amz-"), "{target_heard}");
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_mark_is_written_only_over_what_the_read_found() {
+        const NO_SUCH_KEY: &str = "<Error><Code>NoSuchKey</Code></Error>";
+        for (found, etag, answer, expected) in [
+            (
+                StatusCode::OK,
+                Some("\"read\""),
+                StatusCode::OK,
+                Some(Write::Stored),
+            ),
+            (
+                StatusCode::NOT_FOUND,
+                None,
+                StatusCode::PRECONDITION_FAILED,
+                Some(Write::Refused),
+            ),
+            (StatusCode::OK, None, StatusCode::OK, None),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let storage = storage(&format!("http://{}", listener.local_addr().unwrap()), true);
+            let (heard, mut hears) = tokio::sync::mpsc::unbounded_channel();
+            let provider = Router::new().fallback(any(
+                move |method: Method, uri: Uri, headers: HeaderMap| async move {
+                    if method == Method::GET {
+                        let etag = etag.map(|etag| (axum::http::header::ETAG, etag));
+                        return (found, axum::response::AppendHeaders(etag), NO_SUCH_KEY);
+                    }
+                    let condition = |name| {
+                        let signed = uri.query().unwrap().contains(&format!("%3B{name}"));
+                        headers.get(name).map(|value| (signed, value.clone()))
+                    };
+                    heard
+                        .send((condition("if-match"), condition("if-none-match")))
+                        .unwrap();
+                    (answer, axum::response::AppendHeaders(None), "")
+                },
+            ));
+            let server = tokio::spawn(async move { axum::serve(listener, provider).await });
+            let (_, seen) = storage.read_mark().await.unwrap();
+            let mark = BucketMark {
+                database: "d".into(),
+                number: 1,
+                served_ms: None,
+            };
+            let written = storage.write_mark(&seen, mark).await.ok();
+            assert_eq!(written, expected);
+            let sent = written.map(|_| hears.try_recv().unwrap());
+            let named = |value: &'static str| Some((true, value.parse().unwrap()));
+            match etag {
+                Some(etag) => assert_eq!(sent, Some((named(etag), None))),
+                None if found == StatusCode::OK => assert_eq!(sent, None),
+                None => assert_eq!(sent, Some((None, named("*")))),
+            }
+            assert!(hears.is_empty());
+            server.abort();
+        }
     }
 
     #[test]

@@ -61,6 +61,13 @@ impl Bucket {
         assert!(response.status().is_success(), "PutObject {key:?}");
     }
 
+    pub async fn put_if(&self, key: &str, condition: (&str, &str), body: &[u8]) -> StatusCode {
+        let response = self
+            .send_with(Method::PUT, Some(key), &[], &[condition], body.to_vec())
+            .await;
+        response.status()
+    }
+
     pub async fn put_with_checksum(&self, key: &str, body: &[u8]) {
         let checksum = checksum(body);
         let headers = [("x-amz-checksum-sha256", checksum.as_str())];
