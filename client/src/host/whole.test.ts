@@ -336,7 +336,8 @@ test("a note takes its images along when it is deleted for good, and its item ke
   const { note } = await createNote(at, item);
   const { last: paper } = await addFiles(at, item, [new File(["%PDF"], "paper.pdf")]);
   const image = one.client.newRecord(groupId);
-  expect(await addImage(at, note, image, new File(["bytes"], "a.png"))).toBeNull();
+  const picture = new File(["bytes"], "a.png", { type: "image/png" });
+  expect(await addImage(at, note, image, picture)).toBeNull();
   const held = (record: RecordId | null, cell: string) =>
     online.server.held(groupId, record as RecordId, cell);
   await until(() => held(image, "file") !== undefined && held(paper, "file") !== undefined, 90_000);

@@ -295,7 +295,9 @@ export const texts = {
               ? "The entry of this file was deleted."
               : why === "file_too_large"
                 ? "The file is too large for the server."
-                : `The server did not take the file (${why}).`,
+                : why === "invalid:parent"
+                  ? "A note takes only images, and this file is none."
+                  : `The server did not take the file (${why}).`,
   },
 
   sync: {

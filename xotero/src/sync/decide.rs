@@ -4,7 +4,7 @@ use sha2::{Digest as _, Sha256};
 
 use super::model::{
     stamp, Body, Creation, Decision, Field, FileRef, Final, Home, Kind, Millis, Needs, Number,
-    Rule, Sent, Stored, Target, Write, AHEAD, KEPT, PARENT, PURGED, VALID,
+    Rule, Sent, Stored, Target, Write, AHEAD, KEPT, PARENT, PURGED, URL, VALID,
 };
 use crate::domain::{CommandId, Digest, RecordId, UploadId, UserId};
 
@@ -44,6 +44,7 @@ pub struct Wanted {
     pub commands: Vec<CommandId>,
     pub cells: Vec<WantedCell>,
     pub above: Vec<RecordId>,
+    pub under: Vec<RecordId>,
     pub whole: Vec<RecordId>,
     pub enters: Vec<(RecordId, RecordId)>,
     pub filed: Vec<RecordId>,
@@ -60,6 +61,21 @@ impl Wanted {
             bytes: 0,
         });
     }
+
+    fn place(&mut self, record: RecordId) {
+        self.cells.push(WantedCell {
+            record,
+            field: Field::listed(PARENT),
+            base: None,
+            always: true,
+            bytes: 0,
+        });
+        self.under.push(record);
+    }
+}
+
+fn links(field: &Field, value: &Stored) -> bool {
+    field.as_str() == URL && value.as_str() != r#""""#
 }
 
 pub fn wanted(sent: &[Sent], library: RecordId) -> Wanted {
@@ -73,6 +89,9 @@ pub fn wanted(sent: &[Sent], library: RecordId) -> Wanted {
                 if let Some(parent) = creation.parent {
                     wanted.life(parent);
                     wanted.enters.push((creation.record, parent));
+                    if creation.kind == Kind::Annotation {
+                        wanted.place(parent);
+                    }
                 }
             }
             Ok(Body::Write(write)) => {
@@ -93,6 +112,20 @@ pub fn wanted(sent: &[Sent], library: RecordId) -> Wanted {
                 if let Some(file) = &write.file {
                     wanted.filed.push(record);
                     wanted.digests.push(file.digest.clone());
+                    wanted.place(record);
+                }
+                let of_attachment = matches!(
+                    write.target,
+                    Target::Record {
+                        kinds: [Kind::Attachment],
+                        ..
+                    }
+                );
+                if of_attachment && links(&write.field, &write.value) {
+                    wanted.place(record);
+                }
+                if write.field.as_str() == PARENT {
+                    wanted.under.push(record);
                 }
                 match write.needs {
                     Some(Needs::Parent(parent)) => {
@@ -305,6 +338,14 @@ impl Seen {
         true
     }
 
+    fn of_note(&self, attachment: RecordId) -> bool {
+        self.cells
+            .get(&(attachment, Field::listed(PARENT)))
+            .and_then(|cell| cell.value.as_ref())
+            .and_then(Stored::as_parent)
+            .is_some_and(|parent| matches!(self.life(parent), Life::Live(Kind::Note)))
+    }
+
     fn create(&mut self, id: CommandId, creation: &Creation) -> Final {
         match self.life(creation.record) {
             Life::Live(_) => return Final::Conflict,
@@ -315,6 +356,17 @@ impl Seen {
             match self.life(parent) {
                 Life::Absent | Life::Purged => return Final::Gone,
                 Life::Live(kind) if !creation.kind.parents().contains(&kind) => {
+                    return Final::Invalid(Rule::Parent)
+                }
+                Life::Live(Kind::Attachment) if self.of_note(parent) => {
+                    return Final::Invalid(Rule::Parent)
+                }
+                Life::Live(Kind::Note)
+                    if creation
+                        .cells
+                        .iter()
+                        .any(|(field, value)| links(field, value)) =>
+                {
                     return Final::Invalid(Rule::Parent)
                 }
                 Life::Live(_) => {}
@@ -347,8 +399,17 @@ impl Seen {
                 Life::Live(kind) => (id, Home::Record(kind)),
             },
         };
+        let held = self.cells.get(&(record, write.field.clone()));
+        let stays = held.is_some_and(|cell| cell.value.as_ref() == Some(&write.value));
+        let moves = write.field.as_str() == PARENT && !stays;
+        let other_file = write.file.as_ref().is_some_and(|file| !file.is_image());
+        let unfit = moves || other_file || links(&write.field, &write.value);
+        if unfit && home == Home::Record(Kind::Attachment) && self.of_note(record) {
+            return Final::Invalid(Rule::Parent);
+        }
         let (other, wanted): (_, &[Kind]) = match write.needs {
             Some(Needs::Parent(parent)) => match home {
+                Home::Record(kind) if moves => (Some(parent), kind.moves_under()),
                 Home::Record(kind) => (Some(parent), kind.parents()),
                 Home::Library => (Some(parent), &[]),
             },
@@ -1343,7 +1404,7 @@ mod tests {
 
     #[test]
     fn a_note_holds_attachments_and_no_other_kind() {
-        let (mut library, [item, note, paper, _]) = with_family();
+        let (mut library, [_, note, ..]) = with_family();
         let picture = record(5);
         let born = v7(T, 5);
         assert_eq!(
@@ -1369,18 +1430,272 @@ mod tests {
                 "{kind}"
             );
         }
-        let (enters, leaves) = (v7(T, 11), v7(T, 12));
-        assert_eq!(
-            library.one(moved(&enters, &paper, Some(&note), Some(&v7(T, 3)))),
-            applied(6, &enters)
-        );
-        assert_eq!(
-            library.one(moved(&leaves, &picture, Some(&item), Some(&born))),
-            applied(7, &leaves)
-        );
         assert_eq!(
             library.one(moved(&v7(T, 13), &note, Some(&picture), Some(&v7(T, 2)))),
             Decision::Final(Final::Invalid(Rule::Parent))
+        );
+    }
+
+    fn typed(mut command: Value, content_type: &str) -> Value {
+        command["content_type"] = json!(content_type);
+        command
+    }
+
+    fn with_picture() -> (Library, [String; 4], String, String) {
+        let (mut library, family) = with_family();
+        let (picture, born) = (record(5), v7(T, 5));
+        assert_eq!(
+            library.one(create(
+                &born,
+                "attachment",
+                &picture,
+                Some(&family[1]),
+                json!({"title": "a.png"})
+            )),
+            applied(5, &born)
+        );
+        (library, family, picture, born)
+    }
+
+    #[test]
+    fn the_file_of_an_attachment_below_a_note_is_an_image() {
+        let (mut library, _, picture, _) = with_picture();
+        ready(&mut library, 'a', 1, 3);
+        ready(&mut library, 'b', 2, 3);
+        for (n, other) in [
+            (6, "application/pdf"),
+            (7, "IMAGE/png"),
+            (8, "text/image/png"),
+        ] {
+            assert_eq!(
+                library.one(typed(file(&v7(T, n), &picture, 'a', 3, None), other)),
+                Decision::Final(Final::Invalid(Rule::Parent)),
+                "{other}"
+            );
+        }
+        assert!(library.seen.used.is_empty());
+        assert!(library.seen.filed.is_empty());
+        let first = v7(T, 9);
+        assert_eq!(
+            library.one(typed(file(&first, &picture, 'a', 3, None), "image/png")),
+            applied(6, &first)
+        );
+        assert_eq!(
+            library.one(file(&v7(T, 10), &picture, 'b', 3, Some(&first))),
+            Decision::Final(Final::Invalid(Rule::Parent))
+        );
+        assert_eq!(
+            library.one(file(&v7(T, 11), &picture, 'a', 3, None)),
+            Decision::Final(Final::Invalid(Rule::Parent))
+        );
+        let held = RecordId::parse(&picture).unwrap();
+        assert_eq!(library.seen.filed[&held].content_type, "image/png");
+        assert_eq!(library.seen.used, [upload(1)]);
+        assert!(library.seen.retired.is_empty());
+        let second = v7(T, 12);
+        assert_eq!(
+            library.one(typed(
+                file(&second, &picture, 'b', 3, Some(&first)),
+                "image/jpeg"
+            )),
+            applied(7, &second)
+        );
+    }
+
+    #[test]
+    fn a_file_of_any_type_goes_below_an_item_or_below_nothing() {
+        let (mut library, [_, _, paper, _]) = with_family();
+        let alone = record(5);
+        library.one(create(&v7(T, 5), "attachment", &alone, None, json!({})));
+        ready(&mut library, 'a', 1, 3);
+        ready(&mut library, 'a', 2, 3);
+        let (one, two) = (v7(T, 6), v7(T, 7));
+        assert_eq!(
+            library.send(&[
+                file(&one, &paper, 'a', 3, None),
+                file(&two, &alone, 'a', 3, None)
+            ]),
+            [applied(6, &one), applied(7, &two)]
+        );
+    }
+
+    #[test]
+    fn an_attachment_below_a_note_holds_no_annotation() {
+        let (mut library, [_, _, paper, _], picture, _) = with_picture();
+        assert_eq!(
+            library.one(create(
+                &v7(T, 6),
+                "annotation",
+                &record(6),
+                Some(&picture),
+                json!({})
+            )),
+            Decision::Final(Final::Invalid(Rule::Parent))
+        );
+        let beside = v7(T, 7);
+        assert_eq!(
+            library.one(create(
+                &beside,
+                "annotation",
+                &record(7),
+                Some(&paper),
+                json!({})
+            )),
+            applied(6, &beside)
+        );
+    }
+
+    #[test]
+    fn an_attachment_below_a_note_stays_there_and_no_other_enters() {
+        let (mut library, [item, note, paper, _], picture, born) = with_picture();
+        let other = record(6);
+        library.one(create(&v7(T, 6), "item", &other, None, json!({})));
+        for (n, parent) in [(7, Some(&item)), (8, None), (9, Some(&other))] {
+            assert_eq!(
+                library.one(moved(
+                    &v7(T, n),
+                    &picture,
+                    parent.map(String::as_str),
+                    Some(&born)
+                )),
+                Decision::Final(Final::Invalid(Rule::Parent)),
+                "{parent:?}"
+            );
+        }
+        assert_eq!(library.version(&picture, "parent"), Some(born.clone()));
+        assert_eq!(
+            library.one(moved(&v7(T, 10), &paper, Some(&note), Some(&v7(T, 3)))),
+            Decision::Final(Final::Invalid(Rule::Parent))
+        );
+        let away = v7(T, 11);
+        assert_eq!(
+            library.one(moved(&away, &paper, Some(&other), Some(&v7(T, 3)))),
+            applied(7, &away)
+        );
+        let moves = v7(T, 12);
+        assert_eq!(
+            library.one(moved(&moves, &note, Some(&other), Some(&v7(T, 2)))),
+            applied(8, &moves)
+        );
+        assert_eq!(
+            library.one(moved(&v7(T, 13), &picture, Some(&item), Some(&born))),
+            Decision::Final(Final::Invalid(Rule::Parent))
+        );
+    }
+
+    #[test]
+    fn an_attachment_takes_no_tag_no_collection_and_no_link() {
+        let (mut library, [item, ..], picture, _) = with_picture();
+        let shelf = record(6);
+        library.one(create(
+            &v7(T, 6),
+            "collection",
+            &shelf,
+            None,
+            json!({"name": "s"}),
+        ));
+        let commands = [
+            json!({"type": "item.tag", "item": picture, "tag": "to read", "present": true, "base": null}),
+            json!({"type": "item.collect", "item": picture, "collection": shelf, "present": true, "base": null}),
+            json!({"type": "item.link", "item": picture, "other": item, "present": true, "base": null}),
+        ];
+        for (n, mut command) in commands.into_iter().enumerate() {
+            command["id"] = json!(v7(T, 7 + n as u16));
+            assert_eq!(
+                library.one(command.clone()),
+                Decision::Final(Final::Invalid(Rule::Kind)),
+                "{command}"
+            );
+        }
+    }
+
+    fn address(id: &str, attachment: &str, value: &str, base: Option<&str>) -> Value {
+        json!({"id": id, "type": "attachment.set", "attachment": attachment,
+            "field": "url", "value": value, "base": base})
+    }
+
+    const PAGE: &str = "https://example.org/paper";
+
+    #[test]
+    fn an_attachment_below_a_note_is_no_link() {
+        let (mut library, [_, note, paper, _], picture, born) = with_picture();
+        let link = record(6);
+        assert_eq!(
+            library.one(create(
+                &v7(T, 6),
+                "attachment",
+                &link,
+                Some(&note),
+                json!({"title": "a page", "url": PAGE})
+            )),
+            Decision::Final(Final::Invalid(Rule::Parent))
+        );
+        assert!(!library.lives(&link));
+        for (n, base) in [(7, None), (8, Some(born.as_str()))] {
+            assert_eq!(
+                library.one(address(&v7(T, n), &picture, PAGE, base)),
+                Decision::Final(Final::Invalid(Rule::Parent)),
+                "{base:?}"
+            );
+        }
+        assert_eq!(library.version(&picture, "url"), None);
+        assert_eq!(library.seen.head, Number(5));
+        let (late, made) = (record(9), v7(T, 9));
+        assert_eq!(
+            library.send(&[
+                create(&made, "attachment", &late, Some(&note), json!({})),
+                address(&v7(T, 10), &late, PAGE, None),
+            ]),
+            [
+                applied(6, &made),
+                Decision::Final(Final::Invalid(Rule::Parent))
+            ]
+        );
+        let beside = v7(T, 11);
+        assert_eq!(
+            library.one(address(&beside, &paper, PAGE, None)),
+            applied(7, &beside)
+        );
+    }
+
+    #[test]
+    fn an_empty_address_below_a_note_is_no_link() {
+        let (mut library, [_, note, ..], picture, _) = with_picture();
+        let (empty, cleared) = (v7(T, 6), v7(T, 7));
+        assert_eq!(
+            library.send(&[
+                create(
+                    &empty,
+                    "attachment",
+                    &record(6),
+                    Some(&note),
+                    json!({"url": ""})
+                ),
+                address(&cleared, &picture, "", None),
+            ]),
+            [applied(6, &empty), applied(7, &cleared)]
+        );
+        assert_eq!(
+            library.one(address(&v7(T, 8), &picture, PAGE, Some(&cleared))),
+            Decision::Final(Final::Invalid(Rule::Parent))
+        );
+    }
+
+    #[test]
+    fn a_move_of_an_attachment_to_the_note_above_it_is_applied() {
+        let (mut library, [_, note, ..], picture, born) = with_picture();
+        assert_eq!(
+            library.one(moved(&v7(T, 6), &picture, Some(&note), None)),
+            applied(5, &born)
+        );
+        let again = v7(T, 7);
+        assert_eq!(
+            library.one(moved(&again, &picture, Some(&note), Some(&born))),
+            applied(6, &again)
+        );
+        assert_eq!(
+            library.one(moved(&v7(T, 8), &picture, Some(&note), Some(&born))),
+            applied(6, &again)
         );
     }
 
@@ -1389,8 +1704,7 @@ mod tests {
         for of_the_item in [false, true] {
             let (mut library, [item, note, paper, mark]) = with_family();
             ready(&mut library, 'a', 1, 3);
-            let (picture, line) = (record(5), record(6));
-            let filed = v7(T, 7);
+            let picture = record(5);
             library.send(&[
                 create(
                     &v7(T, 5),
@@ -1399,19 +1713,18 @@ mod tests {
                     Some(&note),
                     json!({"title": "a.png"}),
                 ),
-                create(&v7(T, 6), "annotation", &line, Some(&picture), json!({})),
-                file(&filed, &picture, 'a', 3, None),
+                typed(file(&v7(T, 7), &picture, 'a', 3, None), "image/png"),
             ]);
-            assert_eq!(library.seen.head, Number(7));
-            let below = [&note, &picture, &line];
-            let whole = [&item, &note, &paper, &mark, &picture, &line];
+            assert_eq!(library.seen.head, Number(6));
+            let below = [&note, &picture];
+            let whole = [&item, &note, &paper, &mark, &picture];
             let taken: &[&String] = if of_the_item { &whole } else { &below };
             let named: Vec<&str> = taken.iter().map(|record| record.as_str()).collect();
             let digest = library.digest(&named);
             let gone = v7(T, 8);
             assert_eq!(
                 library.one(purge(&gone, taken[0], &digest)),
-                applied(8, &gone)
+                applied(7, &gone)
             );
             for record in whole {
                 assert_eq!(library.lives(record), !taken.contains(&record), "{record}");

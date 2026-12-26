@@ -173,6 +173,13 @@ pub fn set_file(id: &str, attachment: &str, bytes: &[u8], base: Option<&str>) ->
            "content_type": "application/pdf", "base": base})
 }
 
+pub fn set_image(id: &str, attachment: &str, bytes: &[u8], base: Option<&str>) -> Value {
+    let mut command = set_file(id, attachment, bytes, base);
+    command["filename"] = json!("figure.png");
+    command["content_type"] = json!("image/png");
+    command
+}
+
 pub async fn attachment(desk: &Desk) -> String {
     let (record, made) = (id(), id());
     let outcome = desk

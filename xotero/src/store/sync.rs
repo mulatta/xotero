@@ -392,6 +392,21 @@ async fn read_all(
         .fetch_all(&mut *conn)
         .await?;
     }
+    if !wanted.under.is_empty() {
+        let records: Vec<Uuid> = wanted.under.iter().map(|id| id.uuid()).collect();
+        sqlx::query(
+            "select p.record_id, p.field, p.kind, p.command_id, p.number, p.value \
+             from cells c \
+             join cells p on p.library_id = $1 and p.field = 'purged' \
+                  and p.record_id = nullif(trim(both '\"' from c.value), 'null')::uuid \
+             where c.library_id = $1 and c.field = 'parent' and c.record_id = any($2)",
+        )
+        .bind(library)
+        .bind(&records)
+        .try_map(|row| hold(seen, &row))
+        .fetch_all(&mut *conn)
+        .await?;
+    }
     if !wanted.above.is_empty() {
         let parents: Vec<Uuid> = wanted.above.iter().map(|id| id.uuid()).collect();
         let read = sqlx::query(

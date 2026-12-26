@@ -595,6 +595,7 @@ describe("the command of a file", () => {
     ["gone", { result: "gone" }],
     ["denied", { result: "denied" }],
     ["invalid:value", { result: "invalid", rule: "value" }],
+    ["invalid:parent", { result: "invalid", rule: "parent" }],
     ["expired", { result: "expired" }],
   ])("that ends as %s keeps the file, once", (why, outcome) => {
     const it = commanded();

@@ -117,6 +117,7 @@ const parents: Record<Kind, readonly Kind[]> = {
   annotation: ["attachment"],
   collection: ["collection"],
 };
+const movesUnder: Record<Kind, readonly Kind[]> = { ...parents, attachment: ["item"] };
 
 let made = 0;
 
@@ -387,6 +388,11 @@ export function modelServer(clock: number): ModelServer {
   const parentOf = (held: ReadonlyMap<string, Held>): RecordId | null =>
     JSON.parse(held.get("parent")?.value ?? "null");
 
+  const isOfNote = (library: Library, attachment: Place): boolean => {
+    const parent = parentOf(library.cells.get(attachment) ?? new Map());
+    return parent !== null && lifeOf(library, parent) === "note";
+  };
+
   const familyOf = (
     library: Library,
     heads: readonly RecordId[],
@@ -449,7 +455,9 @@ export function modelServer(clock: number): ModelServer {
         if (above === "absent" || above === "purged") {
           return { result: "gone" };
         }
-        if (!parents[work.kind].includes(above)) {
+        const isOfImage = above === "attachment" && isOfNote(library, work.parent);
+        const isLink = above === "note" && "url" in work.values && work.values.url !== "";
+        if (!parents[work.kind].includes(above) || isOfImage || isLink) {
           return invalid("parent");
         }
       }
@@ -486,13 +494,22 @@ export function modelServer(clock: number): ModelServer {
     if (!work.kinds.includes(kind)) {
       return invalid("kind");
     }
+    const cell = library.cells.get(work.record)?.get(work.cell);
+    const moves = work.cell === "parent" && cell?.value !== JSON.stringify(work.value);
+    if (kind === "attachment" && isOfNote(library, work.record)) {
+      const isOtherFile =
+        work.cell === "file" && !(work.value as StoredFile).content_type.startsWith("image/");
+      if (moves || isOtherFile || (work.cell === "url" && work.value !== "")) {
+        return invalid("parent");
+      }
+    }
     if (work.needs) {
       const { record, as } = work.needs;
       const other = lifeOf(library, record);
       if (other === "absent" || other === "purged") {
         return { result: "gone" };
       }
-      const wanted = as === "parent" ? parents[kind as Kind] : [as];
+      const wanted = as === "parent" ? (moves ? movesUnder : parents)[kind as Kind] : [as];
       if (!wanted.includes(other)) {
         return invalid(as === "parent" ? "parent" : "kind");
       }
@@ -500,7 +517,6 @@ export function modelServer(clock: number): ModelServer {
         return invalid("cycle");
       }
     }
-    const cell = library.cells.get(work.record)?.get(work.cell);
     if ((cell?.version ?? null) !== work.base) {
       return cell?.value === JSON.stringify(work.value) && !missing.has(cell)
         ? { result: "applied", number: cell.number, version: cell.version }

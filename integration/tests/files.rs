@@ -2,14 +2,14 @@ use reqwest::{Method, StatusCode};
 use serde_json::{json, Value};
 
 use crate::support::files::{
-    ask, attach, attachment, count, digest, due, file, issue, queue, set_file, uploaded,
+    ask, attach, attachment, count, digest, due, file, issue, queue, set_file, set_image, uploaded,
     QUEUE_WAIT_SECONDS,
 };
 use crate::support::seed::{key_auth_server, personal_library, GROUP};
 use crate::support::server::Server;
 use crate::support::sync::{
-    alone, create, digest as record_digest, id, purge, refused, set, shared, text, trash, Cells,
-    Desk,
+    alone, create, digest as record_digest, id, invalid, purge, refused, set, shared, text, trash,
+    wrote, Cells, Desk,
 };
 
 const BYTES: &[u8] = b"the bytes of one file";
@@ -262,7 +262,7 @@ async fn a_purge_of_a_note_takes_its_files_and_leaves_those_of_its_item() {
             ),
             create(&id(), "attachment", &picture, Some(&note), json!({})),
             create(&id(), "attachment", &paper, Some(&item), json!({})),
-            set_file(&id(), &picture, BYTES, None),
+            set_image(&id(), &picture, BYTES, None),
             set_file(&id(), &paper, OTHER, None),
             trash(&id(), &note, true, None),
         ])
@@ -287,6 +287,72 @@ async fn a_purge_of_a_note_takes_its_files_and_leaves_those_of_its_item() {
     );
     assert_eq!(count(&server, "files", BYTES), "0");
     assert_eq!(count(&server, "files", OTHER), "1");
+}
+
+#[tokio::test]
+async fn a_note_takes_an_image_and_no_other_file() {
+    let (server, desk) = alone().await;
+    uploaded(&desk, BYTES).await;
+    uploaded(&desk, OTHER).await;
+    let (item, note, picture) = (id(), id(), id());
+    let made = desk
+        .send(&[
+            create(&id(), "item", &item, None, json!({})),
+            create(&id(), "note", &note, Some(&item), json!({"text": "t"})),
+            create(&id(), "attachment", &picture, Some(&note), json!({})),
+        ])
+        .await;
+    assert!(
+        made.iter().all(|outcome| outcome["result"] == "applied"),
+        "{made:?}"
+    );
+    let paper = id();
+    assert_eq!(
+        desk.one(set_file(&paper, &picture, BYTES, None)).await,
+        invalid(&paper, "parent")
+    );
+    assert_eq!(rows(&server), "");
+    assert_eq!(count(&server, "uploads", BYTES), "1");
+
+    let first = id();
+    assert_eq!(
+        desk.one(set_image(&first, &picture, BYTES, None)).await,
+        wrote(&first, 4)
+    );
+    let other = id();
+    assert_eq!(
+        desk.one(set_file(&other, &picture, OTHER, Some(&first)))
+            .await,
+        invalid(&other, "parent")
+    );
+    let row = format!("{} {} image/png false", digest(BYTES), BYTES.len());
+    assert_eq!(rows(&server), format!("{picture} {row}"));
+    assert_eq!(desk.cell(&picture, "file").await.unwrap().version, first);
+    assert_eq!(count(&server, "uploads", OTHER), "1");
+
+    let (late, wrong, right, replaced) = (id(), id(), id(), id());
+    let together = desk
+        .send(&[
+            create(&id(), "attachment", &late, Some(&note), json!({})),
+            set_file(&wrong, &late, OTHER, None),
+            set_image(&right, &late, BYTES, None),
+            set_file(&replaced, &late, OTHER, Some(&right)),
+        ])
+        .await;
+    assert_eq!(
+        together[1..],
+        [
+            invalid(&wrong, "parent"),
+            wrote(&right, 6),
+            invalid(&replaced, "parent")
+        ]
+    );
+    let second = id();
+    assert_eq!(
+        desk.one(set_image(&second, &picture, OTHER, Some(&first)))
+            .await,
+        wrote(&second, 7)
+    );
 }
 
 type Change = fn(&Cells, &str, &str) -> Value;

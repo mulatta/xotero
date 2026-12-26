@@ -5,6 +5,7 @@ import type { Base } from "../core/command.ts";
 import type { KeptEdit } from "../core/read/kept.ts";
 import type { ServerMs } from "../core/time.ts";
 import { again, fileOf, lineOf, namedIn, retaken, whyOf } from "./kept.ts";
+import { texts } from "./texts.ts";
 
 const id = "01a28dc0-1f4b-7d63-9a27-3e5c8b1f6d04" as CommandId;
 const [item, other, shelf] = ["a", "b", "c"].map(
@@ -290,6 +291,14 @@ describe("why a change was not taken", () => {
     ["lost", /no longer reach/],
   ] as const)("%s", (why, text) => {
     expect(whyOf(why)).toMatch(text);
+  });
+});
+
+describe("why a file was not taken", () => {
+  test("names the rule of a note for a file that is no image", () => {
+    const { fileWhy } = texts.decide;
+    expect(fileWhy("invalid:parent")).toMatch(/note takes only images/);
+    expect(fileWhy("invalid:value")).toMatch(/did not take the file \(invalid:value\)/);
   });
 });
 

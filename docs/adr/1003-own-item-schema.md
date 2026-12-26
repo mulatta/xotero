@@ -37,10 +37,18 @@ Cells need less. A command sets one field, so most rules concern one value.
   form and its length, the record exists and belongs to the library, and a
   parent or a collection is in the same library.
 - An attachment has an item or a note above it, or nothing. Below a note it is an image of
-  that note: it goes to the trash with the note and is purged with it. The server takes any
-  attachment there. It does not read the text of a note, and an attachment is created before
-  it has a file, so the server could not tell an image from another file. The owner decided
-  this on 2026-12-25. Before that an image was beside its note and stayed when the note went.
+  that note: it goes to the trash with the note and is purged with it. The owner decided this
+  on 2026-12-25. Before that an image was beside its note and stayed when the note went.
+- Below a note the server takes an image and nothing else, as Zotero does for an embedded
+  image. An attachment gets there only by its creation. Its file needs a content type that
+  begins with `image/`, it gets no annotation, and it never moves. It gets no `url` either,
+  because an attachment with a `url` and without a file is a link. The owner decided this on
+  2026-12-27. The rule needs no new kind and no new field, because the parent of the
+  attachment, the content type of its file and its `url` decide. The attachment is created
+  before it has a file, so the server checks the type when the file arrives and for each
+  file that replaces it. It does not read the text of a note, so it does not know whether
+  the text names the image. [API.md](../API.md#command-types) has the rules as a client
+  meets them.
 - The server does not check that a field suits the type of the item. A change of
   the type on one device and an edit on another would otherwise refuse one of
   them. The client offers the fields of the type and does not show the others.
