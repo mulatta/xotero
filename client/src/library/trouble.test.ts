@@ -31,11 +31,13 @@ describe("a trouble with the translation service", () => {
     expect(wordsOf({ why: "busy", seconds: 1 }, "lookup")).toContain("1 second.");
   });
 
-  test("tells a broken file from a service that failed", () => {
+  test("of a service that failed on a file says that the file may be the cause", () => {
     const said = (trouble: Trouble) => wordsOf(trouble, "convert");
     expect(said({ why: "unreadable" })).toContain("It is damaged");
     const failed = said({ why: "refused", rule: "status" });
-    expect(failed).toContain("The service failed on this file");
+    expect(failed).toBe(
+      "The service failed on this file. The file may be damaged, or the service has a fault. Try again.",
+    );
     expect(said({ why: "refused", rule: "broken" })).toBe(failed);
   });
 

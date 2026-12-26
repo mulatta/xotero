@@ -375,7 +375,7 @@ export const texts = {
         `xotero refused the answer of the service, because it was broken or unsafe (${rule}).`,
       convert: (rule: string) =>
         rule === "status" || rule === "broken"
-          ? "The service failed on this file. Try again. If it fails again, an entry of the file may be damaged."
+          ? "The service failed on this file. The file may be damaged, or the service has a fault. Try again."
           : rule === "limit"
             ? "A value in this file is too long for xotero, so nothing of the file was read."
             : `xotero refused what the service made of this file, because it was broken or unsafe (${rule}).`,

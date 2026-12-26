@@ -716,7 +716,10 @@ async function wrongFile(at: Trial): Promise<void> {
   await says(tab, "The service could not read this file.");
   at.equal(await buttonOf(tab, "Try again").count(), 0, "a broken file is not tried again");
   await chooseFile(tab, text("names.bib", "@string{a = }\n@article{b, title = {T}}"));
-  await says(tab, "The service failed on this file.");
+  await says(
+    tab,
+    "The service failed on this file. The file may be damaged, or the service has a fault. Try again.",
+  );
   await buttonOf(tab, "Try again").waitFor();
 
   const asked = lookupsOf(device);
