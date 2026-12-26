@@ -495,19 +495,27 @@ outcome repeats the `id` as the request wrote it.
   an annotation under an attachment. An annotation needs a parent.
   `item.create` takes no `parent`.
 - An attachment under a note is an image of that note. The server keeps
-  three rules for it. A command that breaks one of them is `invalid` with
+  four rules for it. A command that breaks one of them is `invalid` with
   the rule `parent`, and the other commands of the request are decided as
   usual.
   - `attachment.create` is the only command that puts an attachment under a
     note. `record.move` moves no attachment to a note and no attachment
     away from its note, also not to the top. A note that moves takes its
-    attachments along.
+    attachments along. A `record.move` to the note that the attachment is
+    already under moves nothing and breaks no rule. Its `base` decides it,
+    like any command that sends the value that a cell holds.
   - `attachment.set_file` needs a `content_type` that begins with `image/`
     in lowercase. The server compares this text and does not read the
     bytes. The attachment is created without a file, so the rule applies
     when the file arrives and to every file that replaces it. A refused
     command leaves the attachment as it was, without a file or with the
     image that it had, and uses no upload up.
+  - The attachment is never a link, so it gets no `url`.
+    `attachment.create` with a `url` in its `values` is refused under a
+    note, and so is `attachment.set` of `url` for an attachment under a
+    note, in the request of the creation or in a later one. An empty `url`
+    is no address and is taken. An attachment that is created without a
+    `url` and waits for its image is taken too.
   - `annotation.create` takes no such attachment as its `parent`.
 
   The server does not read the text of a note, so an image that the text
@@ -622,7 +630,7 @@ An `invalid` outcome names one of these rules in `rule`.
 | `base` | `base` is neither `null` nor a UUID in lowercase, or the digest of a purge is not 64 lowercase hexadecimal digits. |
 | `limit` | A value is over one of the [limits](#limits). |
 | `kind` | The record has another kind than the command takes. `record.move` takes no item and no annotation. The collection of `item.collect` is no collection, or the other record of `item.link` is no item. |
-| `parent` | `annotation.create` has `null` as its parent, or the parent has a kind that cannot hold the record. The command breaks a rule for an [attachment under a note](#command-types): it moves an attachment to a note or away from one, sets a file that is no image there, or creates an annotation there. |
+| `parent` | `annotation.create` has `null` as its parent, or the parent has a kind that cannot hold the record. The command breaks a rule for an [attachment under a note](#command-types): it moves an attachment to a note or away from one, sets a file that is no image there, gives the attachment a `url`, or creates an annotation there. |
 | `cycle` | `record.move` would put a record under itself or under a record below it. |
 
 #### How a command is decided
@@ -647,7 +655,8 @@ that gives a result.
 8. The records that the command names decide next: `gone`, or `invalid`
    with the rule `kind`, `parent` or `cycle`. The rules for an attachment
    under a note are decided here, so `attachment.set_file` with another
-   file than an image is `invalid` there whatever its `base` is.
+   file than an image and `attachment.set` of a `url` are `invalid` there
+   whatever their `base` is.
 9. The `base` decides next. A cell with another version than `base` gives
    `applied` when it holds the same value and `conflict` when it does not.
 10. `attachment.set_file` then needs its file, and is `file_missing` or
@@ -1562,7 +1571,7 @@ without a new epoch. It stops syncing and reports it.
   file from them.
 - Under a note the client creates an attachment for an image only, and
   sends its file with a `content_type` that begins with `image/`. The
-  server [refuses any other file there](#command-types).
+  server [refuses any other file and a link there](#command-types).
 
 ### A library out of reach
 

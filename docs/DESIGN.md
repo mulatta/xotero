@@ -363,8 +363,8 @@ earlier one. `into_writes` returns the rows to write.
 9. It reads all rows that the commands need, in at most five statements.
    These are the outcomes of the command IDs, the cells that the commands
    name with the cell `purged` of every record they name, the cell `purged`
-   of the record above each record that gets a file, an annotation or
-   a new parent, the parents above each new parent, and all cells of the
+   of the record above each record that gets a file, a `url`, an annotation
+   or a new parent, the parents above each new parent, and all cells of the
    records of step 7. The record above an attachment tells `decide` whether
    the attachment is [below a note](API.md#command-types). A value comes
    back only where the decision compares it. That is when the cell has
@@ -1450,8 +1450,9 @@ only the answer to the last request for the list, and takes it once.
 
 The device copies every library of the list, the personal one and each group, and the user
 cannot leave one out. The first load and the stored copy therefore grow with the number of
-groups of the account. The bytes of files are not part of a copy. A file is stored
-[when the user opens or pins it](#files).
+groups of the account. The bytes of files are not part of that load. A file that the server has
+is stored on the device when the user opens or pins it, and a file that the user adds on the
+device is stored [at once](#files).
 
 An answer from before a restore can arrive late. If the device knows the new epoch by then, the
 answer changes nothing and the same edits go out again. If it does not, the edits count as applied

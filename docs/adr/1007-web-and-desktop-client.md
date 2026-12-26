@@ -92,8 +92,11 @@ The [roadmap](../ROADMAP.md#decisions-the-owner-has-to-make) records the choice.
 - A browser can delete the local data. The client asks for persistent storage, shows
   the number of unsent edits and warns when the browser refused the request.
 - A device copies every library of its account, so the first load and the stored copy
-  grow with the number of groups that the account is in. The bytes of files are not
-  part of that. A file takes room on a device only after the user opened or pinned it.
+  grow with the number of groups that the account is in. The first copy of a library
+  holds no bytes of files. A file that the server has takes room on a device only after
+  the user opened or pinned it. A file that the user adds on a device is on its disk at
+  once, and stays there at least until
+  [the server applied its command](../API.md#a-file-that-the-user-chose).
 - The boot page of Web Library and its adapters go with the old client.
 - The desktop client avoids the limits of browser storage and is the answer for very
   large libraries.

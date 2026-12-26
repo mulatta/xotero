@@ -198,7 +198,7 @@ the copies, and [DESIGN.md](DESIGN.md#signing-out) what the screens say.
 
 1327 is done. [DESIGN.md](DESIGN.md#changes-to-decide) says what a refused note holds until the user
 decides. Below a note the server takes only an image: a file of
-another type, an annotation below the image and a move of it are `invalid` with the rule `parent`. The owner
+another type, a `url`, an annotation below the image and a move of it to another parent are `invalid` with the rule `parent`. The owner
 decided this on 2026-12-27, and that a device copies every library of its account.
 
 1324 is done. [DESIGN.md](DESIGN.md#the-mark-in-the-bucket) says who replaces the mark in a bucket.
