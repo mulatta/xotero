@@ -886,6 +886,79 @@ async fn a_family_counts_its_cells_below_a_note_too() {
 }
 
 #[tokio::test]
+async fn an_attachment_below_a_note_takes_no_mark_and_no_tag_and_stays_there() {
+    let (_server, desk) = alone().await;
+    let (item, other, note, picture, paper) = (id(), id(), id(), id(), id());
+    let (born, filed, written) = (id(), id(), id());
+    let made = desk
+        .send(&[
+            create(&id(), "item", &item, None, json!({})),
+            create(&id(), "item", &other, None, json!({})),
+            create(&written, "note", &note, Some(&item), json!({"text": "t"})),
+            create(&born, "attachment", &picture, Some(&note), json!({})),
+            create(&filed, "attachment", &paper, Some(&item), json!({})),
+        ])
+        .await;
+    assert!(made.iter().all(|outcome| outcome["result"] == "applied"));
+    let before = desk.cells().await;
+    let refusals = [
+        (
+            create(&id(), "annotation", &id(), Some(&picture), json!({})),
+            "parent",
+        ),
+        (tag(&id(), &picture, "to read", true, None), "kind"),
+        (moved(&id(), &picture, Some(&other), Some(&born)), "parent"),
+        (moved(&id(), &picture, None, Some(&born)), "parent"),
+        (moved(&id(), &paper, Some(&note), Some(&filed)), "parent"),
+    ];
+    for (command, rule) in &refusals {
+        let sent = command["id"].as_str().expect("an id");
+        assert_eq!(
+            desk.one(command.clone()).await,
+            invalid(sent, rule),
+            "{command}"
+        );
+    }
+    assert_eq!(desk.cells().await, before);
+
+    let (second, image, made_image) = (id(), id(), id());
+    let (mark, leaves) = (id(), id());
+    let together = desk
+        .send(&[
+            create(&id(), "note", &second, Some(&item), json!({})),
+            create(&made_image, "attachment", &image, Some(&second), json!({})),
+            create(&mark, "annotation", &id(), Some(&image), json!({})),
+            moved(&leaves, &image, Some(&item), Some(&made_image)),
+        ])
+        .await;
+    assert_eq!(
+        together[2..],
+        [invalid(&mark, "parent"), invalid(&leaves, "parent")]
+    );
+
+    let (line, away, with_note, late) = (id(), id(), id(), id());
+    assert_eq!(
+        desk.send(&[
+            create(&line, "annotation", &id(), Some(&paper), json!({})),
+            moved(&away, &paper, Some(&other), Some(&filed)),
+            moved(&with_note, &note, Some(&other), Some(&written)),
+            moved(&late, &picture, Some(&item), Some(&born)),
+        ])
+        .await,
+        [
+            wrote(&line, 8),
+            wrote(&away, 9),
+            wrote(&with_note, 10),
+            invalid(&late, "parent")
+        ]
+    );
+    assert_eq!(
+        desk.cell(&picture, "parent").await.unwrap().value,
+        json!(note)
+    );
+}
+
+#[tokio::test]
 pub async fn a_purge_and_a_child_refuse_each_other() {
     let Shared {
         server: _server,

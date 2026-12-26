@@ -117,6 +117,7 @@ const parents: Record<Kind, readonly Kind[]> = {
   annotation: ["attachment"],
   collection: ["collection"],
 };
+const movesUnder: Record<Kind, readonly Kind[]> = { ...parents, attachment: ["item"] };
 
 let made = 0;
 
@@ -387,6 +388,11 @@ export function modelServer(clock: number): ModelServer {
   const parentOf = (held: ReadonlyMap<string, Held>): RecordId | null =>
     JSON.parse(held.get("parent")?.value ?? "null");
 
+  const isOfNote = (library: Library, attachment: Place): boolean => {
+    const parent = parentOf(library.cells.get(attachment) ?? new Map());
+    return parent !== null && lifeOf(library, parent) === "note";
+  };
+
   const familyOf = (
     library: Library,
     heads: readonly RecordId[],
@@ -449,7 +455,8 @@ export function modelServer(clock: number): ModelServer {
         if (above === "absent" || above === "purged") {
           return { result: "gone" };
         }
-        if (!parents[work.kind].includes(above)) {
+        const isOfImage = above === "attachment" && isOfNote(library, work.parent);
+        if (!parents[work.kind].includes(above) || isOfImage) {
           return invalid("parent");
         }
       }
@@ -486,13 +493,20 @@ export function modelServer(clock: number): ModelServer {
     if (!work.kinds.includes(kind)) {
       return invalid("kind");
     }
+    if (kind === "attachment" && isOfNote(library, work.record)) {
+      const isOtherFile =
+        work.cell === "file" && !(work.value as StoredFile).content_type.startsWith("image/");
+      if (work.cell === "parent" || isOtherFile) {
+        return invalid("parent");
+      }
+    }
     if (work.needs) {
       const { record, as } = work.needs;
       const other = lifeOf(library, record);
       if (other === "absent" || other === "purged") {
         return { result: "gone" };
       }
-      const wanted = as === "parent" ? parents[kind as Kind] : [as];
+      const wanted = as === "parent" ? movesUnder[kind as Kind] : [as];
       if (!wanted.includes(other)) {
         return invalid(as === "parent" ? "parent" : "kind");
       }

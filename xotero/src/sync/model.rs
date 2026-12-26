@@ -79,6 +79,13 @@ impl Kind {
             Self::Collection => &[Self::Collection],
         }
     }
+
+    pub fn moves_under(self) -> &'static [Kind] {
+        match self {
+            Self::Attachment => &[Self::Item],
+            kind => kind.parents(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -312,6 +319,12 @@ pub struct FileRef {
     pub digest: Digest,
     pub size: u64,
     pub content_type: String,
+}
+
+impl FileRef {
+    pub fn is_image(&self) -> bool {
+        self.content_type.starts_with("image/")
+    }
 }
 
 pub struct Write {

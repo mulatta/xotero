@@ -10,6 +10,7 @@ import {
   type Page,
   type RecordId,
   type Rule,
+  type Sha256,
   type UserId,
 } from "../src/api/generated.ts";
 import { groupId } from "./rows.ts";
@@ -807,27 +808,54 @@ describe("what API.md says beyond the traces", () => {
 
   test("a note holds attachments, and they go with it", () => {
     const { a, item, note, paper, mark, seen, held } = withFamily();
-    const [image, stray] = [idAt<RecordId>(T), idAt<RecordId>(T)];
+    const image = idAt<RecordId>(T);
     const wrong = [create("note", idAt(T), note), create("attachment", idAt(T), paper)];
     expect(a.send(...wrong)).toEqual(wrong.map((command) => invalid(command, "parent")));
     const born = create("attachment", image, note, { title: "a.png" });
+    expect(a.send(born)).toEqual([wrote(born, 5)]);
+    const { id } = born;
+    const gone = purge(note, seen.note, idAt(T), [[image, { purged: id, parent: id, title: id }]]);
+    expect(a.send(gone)).toEqual([wrote(gone, 6)]);
+    const lives = (record: RecordId) => held("purged", record)?.value;
+    expect([note, image].map(lives)).toEqual(["true", "true"]);
+    expect([item, paper, mark].map(lives)).toEqual(["false", "false", "false"]);
+  });
+
+  test("below a note is an image, which holds nothing and stays there", () => {
+    const { a, item, note, paper, seen, held } = withFamily();
+    const image = idAt<RecordId>(T);
+    const born = create("attachment", image, note, { title: "a.png" });
+    expect(a.send(born)).toEqual([wrote(born, 5)]);
+    const file = (attachment: RecordId, content_type: string): Command => ({
+      id: idAt(T),
+      type: "attachment.set_file",
+      attachment,
+      sha256: "a".repeat(64) as Sha256,
+      size: 3,
+      filename: "a",
+      content_type,
+      base: null,
+    });
     const line: Command = {
       id: idAt(T),
       type: "annotation.create",
-      annotation: stray,
+      annotation: idAt(T),
       parent: image,
       values: {},
     };
-    expect(a.send(born, line)).toEqual([wrote(born, 5), wrote(line, 6)]);
-    const { id } = born;
-    const gone = purge(note, seen.note, idAt(T), [
-      [image, { purged: id, parent: id, title: id }],
-      [stray, { purged: line.id, parent: line.id }],
-    ]);
-    expect(a.send(gone)).toEqual([wrote(gone, 7)]);
-    const lives = (record: RecordId) => held("purged", record)?.value;
-    expect([note, image, stray].map(lives)).toEqual(["true", "true", "true"]);
-    expect([item, paper, mark].map(lives)).toEqual(["false", "false", "false"]);
+    const wrong = [
+      file(image, "application/pdf"),
+      file(image, "IMAGE/png"),
+      line,
+      move(image, item, born.id),
+      move(image, null, born.id),
+      move(paper, note, seen.paper.parent),
+    ];
+    expect(a.send(...wrong)).toEqual(wrong.map((command) => invalid(command, "parent")));
+    const taken = [file(image, "image/png"), file(paper, "application/pdf")];
+    expect(a.send(...taken)).toEqual(taken.map((command) => refused(command, "file_missing")));
+    expect(held("parent", image)?.value).toBe(JSON.stringify(note));
+    expect(held("parent", paper)?.value).toBe(JSON.stringify(item));
   });
 
   test("a purge of a record below leaves the records above and beside it", () => {
