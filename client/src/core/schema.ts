@@ -271,7 +271,7 @@ create table entry(
   primary key(copy, record)
 ) strict, without rowid;
 create index entry_title on entry(copy, kind, trashed, title_key, record) where listed = 1;
-create index entry_parent on entry(copy, parent) where parent is not null;
+create index entry_parent on entry(copy, parent, record, trashed) where parent is not null;
 create index entry_alone on entry(copy, trashed, title_key, record)
   where listed = 1 and parent is null and kind in ('note', 'attachment');
 create index entry_creators on entry(copy, trashed, creators_key, title_key, record)
@@ -288,12 +288,12 @@ create table member(
   primary key(copy, name, record)
 ) strict, without rowid;
 
-create table search(
-  copy int not null,
-  record int not null,
-  text text not null,
-  primary key(copy, record)
-) strict, without rowid;
+create virtual table search using fts5(
+  text,
+  content = '',
+  contentless_delete = 1,
+  tokenize = "unicode61 remove_diacritics 0 categories 'L* M* N* P* S* C*'"
+);
 `;
 
 export const steps: readonly string[] = [kept + loaded];
@@ -304,19 +304,34 @@ export class NewerSchema extends Error {
   override name = "NewerSchema";
 }
 
+const tables = [...loaded.matchAll(/^create (?:virtual )?table (\w+)/gm)].map(([, name]) => name);
+const loadedAgain = `
+update library set shown = null;
+${tables.map((name) => `drop table ${name};`).join("\n")}
+${loaded}`;
+
+// Until a schema is released the first step changes in place, so a copy with its number can hold the tables of an earlier build.
+function isOfThisBuild(driver: Driver): boolean {
+  const search = driver.prepare(
+    "select 1 from sqlite_schema where name = 'search' and sql like 'create virtual table%'",
+  );
+  return search.all([]).length > 0;
+}
+
 export function migrate(driver: Driver, to = steps): void {
   const at = Number(driver.prepare("pragma user_version").all([])[0]?.["user_version"]);
   if (at > to.length) {
     throw new NewerSchema(`the database has schema ${at}, and this client knows ${to.length}`);
   }
-  if (at === to.length) {
+  const missing = at === to.length && !isOfThisBuild(driver) ? [loadedAgain] : to.slice(at);
+  if (missing.length === 0) {
     return;
   }
   // SQLite ignores this setting inside a transaction, and a step has to drop a table that others refer to.
   driver.exec("pragma foreign_keys = off");
   try {
     driver.exec("begin immediate");
-    for (const step of to.slice(at)) {
+    for (const step of missing) {
       driver.exec(step);
     }
     const [broken] = driver.prepare("pragma foreign_key_check").all([]);

@@ -110,6 +110,16 @@ const whole =
     return number >= least && number <= most ? String(number) : null;
   };
 
+// The project of the core compiles this module, and it has no types of the browser.
+declare const URL: {
+  parse(address: string): {
+    readonly protocol: string;
+    readonly hostname: string;
+    readonly pathname: string;
+    readonly href: string;
+  } | null;
+};
+
 export function linkOf(value: string): string | null {
   const url = URL.parse(value);
   const isWhole =
@@ -573,7 +583,7 @@ export function htmlOf(nodes: readonly Node[]): string {
   return parts.join("").toWellFormed();
 }
 
-export function plainOf(nodes: readonly Node[]): string {
+export function plainOf(nodes: readonly Node[], picture = ""): string {
   const parts: string[] = [];
   const line = () => {
     if (parts.length > 0 && parts.at(-1) !== "\n") {
@@ -585,6 +595,8 @@ export function plainOf(nodes: readonly Node[]): string {
     open: ({ tag }) => {
       if (BLOCK.has(tag) || tag === "br") {
         line();
+      } else if (tag === "img" && picture !== "") {
+        parts.push(picture);
       }
     },
     close: ({ tag }) => {

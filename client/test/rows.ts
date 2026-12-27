@@ -1,5 +1,5 @@
 import type { CommandId, Epoch, LibraryId, RecordId } from "../src/api/generated.ts";
-import type { Tx } from "../src/core/db.ts";
+import type { Look, Tx } from "../src/core/db.ts";
 import {
   bytes,
   type CopyId,
@@ -10,6 +10,7 @@ import {
   rankOf,
   type Seq,
 } from "../src/core/ids.ts";
+import { SPAN } from "../src/core/view.ts";
 
 export const homeId = "8d4b6f0a-2c1e-4a39-b7f5-1e3c5a7d9b02" as LibraryId;
 export const groupId = "5a0c8e2f-9d6b-4b17-a3c4-e6f8a0b2d4c6" as LibraryId;
@@ -58,6 +59,16 @@ export function known<T>(value: T | undefined): T {
     throw new Error("nothing was found");
   }
   return value;
+}
+
+export function tokens(look: Look, ...copies: CopyId[]) {
+  return look.all<{ copy: CopyId; record: LocalRecord; text: string }>(
+    `select doc / ${SPAN} as copy, doc % ${SPAN} as record,
+       group_concat(term, ' ' order by offset) as text
+     from temp.tokens where doc / ${SPAN} in (select value from json_each(?))
+     group by doc order by doc`,
+    JSON.stringify(copies),
+  );
 }
 
 export const states = [

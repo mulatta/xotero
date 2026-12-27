@@ -58,6 +58,8 @@ export function driverOf({ capi, wasm }: Sqlite3Static, database: Database): Dri
       };
     },
     transacting: () => capi.sqlite3_get_autocommit(database) === 0,
+    // SQLite counts each row that a statement inserts, updates or deletes, in the tables of FTS5 too.
+    written: () => Number(database.changes(true, true)),
     close: () => database.close(),
   };
 }

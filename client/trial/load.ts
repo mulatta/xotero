@@ -143,6 +143,7 @@ function* records(items: number): Generator<Made> {
 function feedOf(items: number) {
   const entries: string[] = [];
   let cells = 0;
+  let rare = "";
   const add = ({ record, kind }: Made, values: Record<string, unknown>, time?: string) => {
     const number = entries.length + 1;
     const command = `01a28dbf-63a8-74d9-8f1b-${number.toString(16).padStart(12, "0")}`;
@@ -152,6 +153,10 @@ function feedOf(items: number) {
   for (const made of records(items)) {
     const time = new Date(Date.UTC(2020, 0, 1) + entries.length * 60_000).toISOString();
     add(made, { ...made.cells, purged: false }, time);
+    if (made.kind === "item") {
+      const names = (made.cells["creators"] as { family: string }[]).map(({ family }) => family);
+      rare = names.toSorted((a, b) => b.length - a.length)[0] ?? rare;
+    }
     for (const member of made.members) {
       add(made, { [member]: true });
     }
@@ -177,13 +182,13 @@ function feedOf(items: number) {
     size += entry.length;
   }
   page(page(after, waiting), []);
-  return { head, cells, pages };
+  return { head, cells, pages, rare };
 }
 
 type Task =
   | { readonly load: Tokens; readonly list?: ListQuestion }
   | { readonly screens: string }
-  | { readonly open: string; readonly ask: typeof questions };
+  | { readonly open: string; readonly ask: Record<string, Question> };
 
 const page = `
 import { open } from "/src/host/tab.ts";
@@ -224,7 +229,10 @@ if (load) {
     return until(list, () => true);
   })).total;
   for (const [name, question] of Object.entries(others)) {
-    await timed(name, () => until(question, () => true));
+    const { total } = await timed(name, () => until(question, () => true));
+    if (question.match) {
+      took[name + ", rows"] = total;
+    }
   }
 }
 await fetch("/done", { method: "POST", body: JSON.stringify(took) });
@@ -263,7 +271,14 @@ const libraries = client.watch({ ask: "libraries" });
 state.subscribe(() => {});
 libraries.subscribe(() => {});
 await until(() => state.get() && libraries.get());
-const updates = { stage: live("none"), look: () => {}, take: () => {} };
+const updates = {
+  stage: live("none"),
+  hasFiles: live(true),
+  start: () => () => {},
+  store: async () => {},
+  look: async () => {},
+  take: () => {},
+};
 const place = { at: "open", client, state, libraries };
 createRoot(document.getElementById("root")).render(createElement(Library, { place, frame: {}, updates }));
 await until(() => all("tr[data-record]").length > 0);
@@ -482,14 +497,17 @@ const list: ListQuestion = {
   from: 0,
   to: 60,
 };
-const questions: Record<string, Question> = {
+const questions = (rare: string): Record<string, Question> => ({
   list,
   "order by year": { ...list, sort: "year" },
   "order by creators": { ...list, sort: "creators" },
-  search: { ...list, match: "protein" },
+  "search for one letter": { ...list, match: "p" },
+  "search for a common word": { ...list, match: "protein" },
+  "search for a rare word": { ...list, match: rare },
+  "search for two words": { ...list, match: "coastal memory" },
   unfiled: { ...list, scope: "unfiled" },
   tags: { ask: "tags", library: home, scope: "all" },
-};
+});
 const limits: Record<string, number> = {
   "first load, s": 180,
   "open and list, ms": 1000,
@@ -621,7 +639,7 @@ async function measured(binary: string, browser: Browser, origin: string, items:
       } satisfies Took;
     }
     const first = await visit(binary, options, origin, { load: tokens(true) });
-    const second = await visit(binary, options, origin, { open: home, ask: questions });
+    const second = await visit(binary, options, origin, { open: home, ask: questions(feed.rare) });
     const { "first load": loaded = Number.NaN, stored = Number.NaN } = first.took;
     const { total, "open and list": opened = Number.NaN, ...others } = second.took;
     if (total !== items) {
@@ -632,7 +650,12 @@ async function measured(binary: string, browser: Browser, origin: string, items:
       "open and list, ms": opened,
       "memory added, MB": first.added,
       "stored, MB": stored / 1e6,
-      ...Object.fromEntries(Object.entries(others).map(([name, took]) => [`${name}, ms`, took])),
+      ...Object.fromEntries(
+        Object.entries(others).map(([name, took]) => [
+          name.endsWith(" rows") ? name : `${name}, ms`,
+          took,
+        ]),
+      ),
     } satisfies Took;
   } finally {
     await rm(profile, { recursive: true, force: true, maxRetries: 5 });

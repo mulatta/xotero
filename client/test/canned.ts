@@ -208,10 +208,10 @@ export const read = {
         let order = orders.get(key);
         if (order === undefined) {
           settings.sorted += 1;
-          order = look.numbers("select id from record order by id");
+          order = { records: look.numbers("select id from record order by id"), commit: 0 };
           orders.set(key, order);
         }
-        return { total: order.length, rows: [], kept: orders.size };
+        return { total: order.records.length, rows: [], kept: orders.size };
       }
       default:
         return [];

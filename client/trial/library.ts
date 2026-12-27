@@ -57,6 +57,7 @@ const names = [
   "the bar of the list",
   "hostile values",
   "the text of files",
+  "a word of every part",
   "a library to read",
   "a library without files",
   "two people at one field",
@@ -138,7 +139,7 @@ const unprotected = "The browser may delete the copy on this device";
 
 const selectedOf = (tab: Tab) =>
   tab.locator('tr[aria-selected="true"] .line-title bdi').allInnerTexts();
-const searchOf = (tab: Tab) => tab.getByLabel("Search the title, creators, tags and numbers");
+const searchOf = (tab: Tab) => tab.getByLabel("Search all fields, tags, notes and file names");
 const undecided = (tab: Tab) => tab.getByRole("button", { name: /^Changes to decide/ }).count();
 
 const paper = (name: string, words: string): Upload => ({
@@ -1740,7 +1741,7 @@ async function byKeyboard(at: Trial): Promise<void> {
   await tabTo("Year");
   await keyboard.press("Enter");
   await shows(tab, "Two", "One", "Three");
-  await tabTo("Search the title, creators, tags and numbers", "Shift+Tab");
+  await tabTo("Search all fields, tags, notes and file names", "Shift+Tab");
   await keyboard.type("t");
   await shows(tab, "Two", "Three");
   await keyboard.press("Enter");
@@ -1908,7 +1909,7 @@ async function byKeyboard(at: Trial): Promise<void> {
   await tab.getByText("1 entry restored").waitFor();
   await tabTo("All entries", "Shift+Tab");
   await keyboard.press("Enter");
-  await tabTo("Search the title, creators, tags and numbers");
+  await tabTo("Search all fields, tags, notes and file names");
   await keyboard.type("estuary");
   await tabTo("Search in files");
   await keyboard.press("Enter");
@@ -2188,6 +2189,153 @@ async function textOfFiles(at: Trial): Promise<void> {
   await shows(tab, "A paper about water");
 }
 
+async function everyPart(at: Trial): Promise<void> {
+  const { send } = await program(at.user);
+  const [item, note, alone] = Array.from({ length: 3 }, () => newId<RecordId>()) as [
+    RecordId,
+    RecordId,
+    RecordId,
+  ];
+  const filler = "A line that says little. ".repeat(60);
+  await send(
+    {
+      type: "item.create",
+      item,
+      values: {
+        type: "book",
+        title: "Slow tides",
+        creators: [{ role: "editor", family: "Okonkwo", given: "Ada" }],
+        date: "2019-03",
+        publisher: "Lantern Reach",
+        place: "Verrin",
+        abstract: "It measures the turbidity of an estuary.",
+        edition: "Revised",
+        series: "Shore papers",
+        volume: "412",
+        ISBN: "978-0-00-000000-2",
+        url: "https://example.org/tides",
+        shortTitle: "Ebb",
+        callNumber: "QH 541",
+        archive: "Depot nine",
+        rights: "CC0",
+        extra: "Printed on demand",
+        citationKey: "okonkwo2019",
+      },
+    },
+    { type: "item.tag", item, tag: "fieldwork", present: true, base: null },
+    { type: "item.create", item: newId(), values: { type: "article", title: "Harbour walls" } },
+    {
+      type: "note.create",
+      note,
+      parent: item,
+      values: {
+        text: `<h1>Plan for the spring survey</h1><p>${filler}</p><p>The <b>still</b>ing basin &amp; its weir</p><p>caf&eacute; marl</p><style>phantom</style><table><tbody><tr><td>red</td><td>wood</td></tr></tbody></table>`,
+      },
+    },
+    {
+      type: "note.create",
+      note: alone,
+      parent: null,
+      values: { text: `<p>Loose thoughts</p><p>${filler}</p><p>on quillwort</p>` },
+    },
+    {
+      type: "attachment.create",
+      attachment: newId(),
+      parent: item,
+      values: { title: "Gauge readings", url: "https://example.org/gauge" },
+    },
+  );
+  const tab = await at.device(0).open(at.user);
+  await synced(tab);
+  const search = searchOf(tab);
+  const none = tab.getByText("Nothing matches the words and tags.");
+  const finds = async (all: string[], words: string, titles: string[], about: string) => {
+    await search.fill("");
+    await shows(tab, ...all);
+    await search.fill(words);
+    const found = async () => ((await none.count()) > 0 ? [] : (await calm(tab), titlesOf(tab)));
+    await at.becomesEqual(found, titles, about);
+  };
+  const everything = ["Harbour walls", "Loose thoughts", "Slow tides"];
+  const others =
+    "tides 2019-03 revised shore papers 412 example.org/tides ebb qh 541 depot cc0 demand okonkwo2019";
+  const parts = [
+    ["lantern reach verrin", "the publisher and the place"],
+    ["turbidity", "the abstract"],
+    ["ada okonkwo", "a creator"],
+    ["978-0-00", "a number"],
+    ["fieldwork", "a tag"],
+    [others, "every other field"],
+    ["stilling", "a note below it, past a thousand letters and across its markup"],
+    ["cafe marl", "a letter that the note writes as a reference"],
+    ["red wood", "two cells of a table in the note"],
+    ["gauge readings", "the title of a link below it"],
+    ["okonkwo stilling gauge", "words of the item, its note and its link together"],
+  ] as const;
+  for (const [words, about] of parts) {
+    await finds(everything, words, ["Slow tides"], `${about} finds the item`);
+  }
+  await finds(everything, "quillwort", ["Loose thoughts"], "a note alone is found by a late word");
+  await finds(everything, "book", [], "the type of an item is not read");
+  await finds(everything, "example.org/gauge", [], "the address of a file is not read");
+  await finds(everything, "&amp;", [], "the markup of a note is not read");
+  await finds(everything, "eacute", [], "the name of a reference in a note is not read");
+  await finds(everything, "phantom", [], "what the reader of a note hides is not read");
+  await finds(everything, "redwood", [], "two cells of a table are not one word");
+  await at.named(tab, "a word of every part");
+
+  await search.fill("");
+  await select(tab, "Slow tides");
+  await write(tab, "Publisher", "Marrow Press");
+  await finds(everything, "marrow", ["Slow tides"], "a field is found as soon as it is typed");
+  await finds(everything, "lantern", [], "the word that the field had is not found any more");
+  await search.fill("");
+  await select(tab, "Slow tides");
+  const device = at.device(0);
+  await device.connect(tab, false);
+  await tab.getByText("You are offline").waitFor();
+  await paneOf(tab)
+    .locator("input[type=file]")
+    .setInputFiles([paper("scan-7.pdf", "The word is estuary")]);
+  await press(tab, "Show scan-7.pdf");
+  const title = paneOf(tab).getByLabel("Title", { exact: true }).first();
+  await until("the file scan-7.pdf beside the list", async () => {
+    return (await title.inputValue()) === "scan-7.pdf";
+  });
+  await write(tab, "Title", "Delta sheet");
+  const spread = "words of the item, its note and the name of its file together";
+  await finds(everything, "delta sheet", ["Slow tides"], "the title of a file finds its item");
+  const byName = async (when: string) => {
+    await finds(
+      everything,
+      "scan-7",
+      ["Slow tides"],
+      `so does its name under another title ${when}`,
+    );
+    await finds(everything, "okonkwo stilling scan-7", ["Slow tides"], `${spread} find it ${when}`);
+  };
+  await byName("while the file waits");
+  await device.connect(tab, true);
+  await synced(tab);
+  await byName("after the sync");
+  await send({ type: "record.trash", record: note, trashed: true, base: null });
+  const late = "a note that went into the trash elsewhere no longer finds its item";
+  await at.becomes(
+    async () => {
+      await search.fill("stilling");
+      return (await none.count()) > 0;
+    },
+    (isGone) => isGone,
+    late,
+    "sync",
+  );
+  await search.fill("");
+  await press(tab, "Trash");
+  const trash = ["Plan for the spring survey"];
+  await finds(trash, "stilling", trash, "the note is found in the trash by a word of its text");
+  await finds(trash, "okonkwo", [], "the note in the trash is not found by a word of its item");
+}
+
 async function toRead(at: Trial): Promise<void> {
   const owner = `${at.user}owner`;
   await server.addUser(owner);
@@ -2245,7 +2393,7 @@ async function toRead(at: Trial): Promise<void> {
       "All entries",
       "Creator",
       "Export",
-      "Search the title, creators, tags and numbers",
+      "Search all fields, tags, notes and file names",
     ],
     ...["Title▴", "Trash", "Unfiled", "Year", "shared, 1 item"],
   ];
@@ -5137,6 +5285,7 @@ const scenarios: Partial<Record<Name, (at: Trial) => Promise<void>>> = {
   "the bar of the list": theBar,
   "hostile values": hostileValues,
   "the text of files": textOfFiles,
+  "a word of every part": everyPart,
   "a library to read": toRead,
   "a library without files": withoutFiles,
   "two people at one field": twoAtOnce,

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { earlier } from "../../test/migrations/earlier.ts";
 import { groupId, homeId } from "../../test/rows.ts";
 import { bobsHome, connect, online } from "../../test/online.ts";
 import { alice, bob, idAt } from "../../test/server.ts";
@@ -418,6 +419,174 @@ test("a list has each new item after several changes in a row", async () => {
   }
 });
 
+interface Three {
+  readonly rivers: RecordId;
+  readonly coasts: RecordId;
+  readonly note: RecordId;
+  readonly base: (record: RecordId, cell: string) => string | null;
+}
+
+const afterAnIdleEdit = async (
+  commands: (three: Three) => readonly object[],
+  { withAList = false, down = false } = {},
+) => {
+  const one = await tab();
+  await until(() => rowsOf("select id from library").length > 0);
+  const [rivers, coasts, note] = [1, 2, 3].map(() => one.client.newRecord(groupId)) as [
+    RecordId,
+    RecordId,
+    RecordId,
+  ];
+  await one.client.edit(groupId, [
+    { type: "item.create", item: rivers, values: { title: "Rivers" } },
+    { type: "item.create", item: coasts, values: { title: "Coasts" } },
+    { type: "note.create", note, parent: rivers, values: { text: "<p>about silt</p>" } },
+  ]);
+  const held = (record: RecordId, cell: string) => online.server.held(groupId, record, cell);
+  await until(() => held(note, "text") !== undefined, 30_000);
+  await pass(120_000);
+  const found = (match: string, down = false) => {
+    const list = watching(one, {
+      ask: "list",
+      library: groupId,
+      scope: "all",
+      tags: [],
+      match,
+      sort: "title",
+      down,
+      from: 0,
+      to: 9,
+    });
+    return () => list()?.rows.map(({ record, title }) => [record, title]);
+  };
+  const soon = async (holds: () => boolean) => {
+    for (let left = 300; left > 0 && !holds(); left -= 10) {
+      await pass(10);
+    }
+    expect(holds()).toBe(true);
+  };
+  const base = (record: RecordId, cell: string) => held(record, cell)?.version ?? null;
+  online.server.answer(bob, "commands", {
+    params: { library: groupId },
+    body: {
+      epoch: online.server.epoch,
+      commands: commands({ rivers, coasts, note, base }).map((command, n) => ({
+        ...command,
+        id: idAt<CommandId>(Date.now() + n + 1),
+      })),
+    },
+  } as never);
+  const parents = () =>
+    rowsOf<{ parent: number }>("select parent from entry where kind = 'note'").map(
+      ({ parent }) => parent,
+    );
+  const [before] = parents();
+  const page = Promise.withResolvers<void>();
+  const answered = globalThis.fetch;
+  vi.stubGlobal("fetch", async (address: string, request: RequestInit) => {
+    if (new URL(address, origin).pathname.endsWith("/changes")) {
+      await page.promise;
+    }
+    return answered(address, request);
+  });
+  const listed = withAList ? found("", true) : () => undefined;
+  const began = performance.now();
+  await one.client.edit(groupId, create(one.client.newRecord(groupId), "Deltas"));
+  const silt = found("silt", down);
+  await soon(() => silt() !== undefined);
+  expect(silt()).toEqual([[rivers, "Rivers"]]);
+  const heard = air.heard.length;
+  page.resolve();
+  await soon(() => parents()[0] !== before);
+  return { rivers, coasts, found, soon, began, heard, listed };
+};
+
+test("a first search after a page takes the parents of that page, before the owner orders again", async () => {
+  const { coasts, found, soon, began } = await afterAnIdleEdit(({ coasts, note, base }) => [
+    { type: "record.move", record: note, parent: coasts, base: base(note, "parent") },
+    { type: "note.set_text", note, text: "<p>about weir</p>", base: base(note, "text") },
+  ]);
+  const weir = found("weir");
+  await soon(() => weir() !== undefined);
+  expect(weir()).toEqual([[coasts, "Coasts"]]);
+  expect(performance.now() - began).toBeLessThan(500);
+}, 60_000);
+
+test("a search asked again after a page gives the rows of one commit, before the owner orders again", async () => {
+  const { rivers, coasts, found, soon, began } = await afterAnIdleEdit(
+    ({ rivers, coasts, note, base }) => [
+      { type: "record.move", record: note, parent: coasts, base: base(note, "parent") },
+      {
+        type: "item.set",
+        item: rivers,
+        field: "title",
+        value: "Desert",
+        base: base(rivers, "title"),
+      },
+    ],
+  );
+  const silt = found("silt");
+  await soon(() => silt() !== undefined);
+  expect([[[rivers, "Rivers"]], [[coasts, "Coasts"]]]).toContainEqual(silt());
+  expect(performance.now() - began).toBeLessThan(500);
+}, 60_000);
+
+test("a page gives a search one answer, and the owner's next order at most one more", async () => {
+  const { heard } = await afterAnIdleEdit(({ coasts, note, base }) => [
+    { type: "record.move", record: note, parent: coasts, base: base(note, "parent") },
+  ]);
+  await pass(2_000);
+  const asks = new Set(
+    air.heard
+      .slice(heard)
+      .flatMap((message) =>
+        message.is === "asked" && message.ask.do === "ask" && "match" in message.ask.question
+          ? [message.id]
+          : [],
+      ),
+  );
+  const answers = air.heard
+    .slice(heard)
+    .filter((message) => message.is === "answered" && asks.has(message.id))
+    .map((message) => (message.is === "answered" && message.reply === "same" ? "same" : "new"));
+  expect(answers.filter((answer) => answer === "new").length).toBeOneOf([1, 2]);
+}, 60_000);
+
+const orderedAgain = async (others: readonly string[], { down = false } = {}) => {
+  const { listed, found } = await afterAnIdleEdit(
+    ({ coasts, note, base }) => [
+      { type: "record.move", record: note, parent: coasts, base: base(note, "parent") },
+      {
+        type: "item.set",
+        item: coasts,
+        field: "title",
+        value: "Zeal",
+        base: base(coasts, "title"),
+      },
+    ],
+    { withAList: true, down },
+  );
+  const titles = () => listed()?.map(([, title]) => title);
+  await until(() => titles()?.includes("Zeal") === true);
+  expect(titles()).toEqual(["Rivers", "Deltas", "Zeal"]);
+  const searches = others.map((match) => found(match));
+  await until(() => searches.every((search) => search() !== undefined));
+  await pass(1_000);
+  expect(titles()).toEqual(["Zeal", "Rivers", "Deltas"]);
+};
+
+test("a list without words that kept its order through a page is ordered again", async () => {
+  await orderedAgain([]);
+}, 60_000);
+
+test("a list whose order other searches pushed out after a page is ordered again", async () => {
+  await orderedAgain(["rivers", "deltas"]);
+}, 60_000);
+
+test("a list without words is ordered again after a search with its sort read the page", async () => {
+  await orderedAgain([], { down: true });
+}, 60_000);
+
 test("a tab at rest shows what someone else changed", async () => {
   const one = await tab();
   const { item, cell } = await titled(one, "One");
@@ -526,6 +695,52 @@ test("a screen that stays open warns before an edit expires", async () => {
   await pass(30_000);
   expect(state()?.oldest).toMatchObject({ daysLeft: 14, soon: true });
 });
+
+test("a copy with the tables of an earlier build is loaded again, and its unsent edit goes out", async () => {
+  const one = await tab();
+  const { item } = await titled(one, "Rivers");
+  online.isDown = () => true;
+  const late = one.client.newRecord(groupId);
+  await one.client.edit(groupId, create(late, "Coasts"));
+  one.client.close();
+  await pass(5_000);
+  tabs = [];
+  disk.accounts.get(account)?.driver.exec(earlier);
+  const two = await tab({ who: { account } });
+  const found = (match: string) =>
+    watching(two, {
+      ask: "list",
+      library: groupId,
+      scope: "all",
+      tags: [],
+      match,
+      sort: "title",
+      down: false,
+      from: 0,
+      to: 9,
+    });
+  const [all, rivers, coasts] = ["", "rivers", "coasts"].map(found) as [
+    ReturnType<typeof found>,
+    ReturnType<typeof found>,
+    ReturnType<typeof found>,
+  ];
+  await until(() => coasts() !== undefined);
+  expect([all(), rivers(), coasts()]).toEqual(Array(3).fill({ total: 0, rows: [] }));
+  expect(states()).toEqual(["applied", "waiting"]);
+  let saved: unknown;
+  void two.client.edit(groupId, create(two.client.newRecord(groupId), "Deltas")).then((said) => {
+    saved = said;
+  });
+  await pass(2_000);
+  expect(saved).toBeUndefined();
+  online.isDown = () => false;
+  await until(() => saved !== undefined, 90_000);
+  expect(saved).toMatchObject({ saved: true });
+  await until(() => states().every((state) => state === "applied"), 90_000);
+  const records = (list: ReturnType<typeof found>) => list()?.rows.map(({ record }) => record);
+  await until(() => all()?.total === 3, 90_000);
+  expect([records(rivers), records(coasts)]).toEqual([[item], [late]]);
+}, 60_000);
 
 describe("an update to another schema", () => {
   type Schema = typeof import("../core/schema.ts");

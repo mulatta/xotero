@@ -23,5 +23,5 @@ ${aroundEdit}
 
 export const next = `${nextEdits}
 update library set shown = null;
-${[...loaded.matchAll(/^create table (\w+)/gm)].map(([, name]) => `drop table ${name};`).join("\n")}
+${[...loaded.matchAll(/^create (?:virtual )?table (\w+)/gm)].map(([, name]) => `drop table ${name};`).join("\n")}
 ${loaded}`;

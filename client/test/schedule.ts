@@ -49,7 +49,7 @@ import {
 } from "../src/core/view.ts";
 import { Killed, type TestDriver, testDriver } from "./driver.ts";
 import { next as nextSchema } from "./migrations/next.ts";
-import { groupId, known } from "./rows.ts";
+import { groupId, known, tokens } from "./rows.ts";
 import {
   alice,
   bob,
@@ -813,14 +813,15 @@ export function play(seed: number, steps: number): ReadonlySet<string> {
   const checkLists = ({ db }: Device, { records, copies }: Tables) => {
     class Undone extends Error {}
     const lists = (look: Look) =>
-      JSON.stringify(
-        ["entry", "member", "search"].map((table) =>
+      JSON.stringify([
+        ...["entry", "member"].map((table) =>
           look.all(
             `select * from ${table} where copy in (select value from json_each(?))`,
             JSON.stringify(copies.map(({ id }) => id)),
           ),
         ),
-      );
+        tokens(look, ...copies.map(({ id }) => id)),
+      ]);
     let [kept, anew] = ["", ""];
     try {
       db.change((tx) => {

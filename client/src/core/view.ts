@@ -1,12 +1,14 @@
-import type {
-  ChangeNumber,
-  CommandId,
-  Creator,
-  Fields,
-  Kind,
-  RecordId,
-  StoredFile,
+import {
+  type ChangeNumber,
+  type CommandId,
+  type Creator,
+  type Fields,
+  fields,
+  type Kind,
+  type RecordId,
+  type StoredFile,
 } from "../api/generated.ts";
+import { clean, plainOf } from "../note/tree.ts";
 import type { Copy } from "./copy.ts";
 import type { Project, Tx } from "./db.ts";
 import { type CopyId, type EpochRank, type LocalRecord, type Seq, uuid } from "./ids.ts";
@@ -82,6 +84,40 @@ export function fold(text: string): string {
     .normalize("NFC");
 }
 
+// FTS5 takes U+180E for a blank, as Unicode 6.1 did.
+const BLANK = /[\s\0\u180e]+/;
+const SURROGATE = /[\ud800-\udfff]/;
+const GRAM = 3;
+
+export const SPAN = 4294967296;
+
+export function runs(text: string): string[] {
+  return [...new Set(fold(text.replaceAll("\u00ad", "")).split(BLANK))].filter((run) => run !== "");
+}
+
+export function indexed(text: string): string {
+  const letters = new Set<string>();
+  let tokens = "";
+  for (const run of runs(text)) {
+    const points = SURROGATE.test(run) ? [...run] : run;
+    for (let at = 0; at < points.length; at += 1) {
+      const gram = points.slice(at, at + GRAM);
+      tokens += `${typeof gram === "string" ? gram : gram.join("")} `;
+      letters.add(points[at] as string);
+    }
+  }
+  return tokens + [...letters].join(" ");
+}
+
+export function phrase(run: string): string {
+  const points = [...run];
+  const grams = points
+    .slice(0, Math.max(1, points.length - GRAM + 1))
+    .map((_, at) => points.slice(at, at + GRAM).join(""));
+  const quoted = `"${grams.join(" ").replaceAll('"', '""')}"`;
+  return points.length > 1 && points.length < GRAM ? `${quoted} *` : quoted;
+}
+
 type Values = {
   readonly [K in keyof Fields["item"] | "name" | "text" | "comment"]?: string | null;
 } & {
@@ -89,27 +125,26 @@ type Values = {
   readonly purged?: boolean;
   readonly trashed?: boolean;
   readonly parent?: RecordId | null;
-  readonly file?: StoredFile;
+  readonly file?: Pick<StoredFile, "filename">;
 };
 
-const read = [
+type TextField = Exclude<keyof Fields["item"], "type" | "creators">;
+const texts = Object.entries(fields.item)
+  .filter(([, form]) => form === "text")
+  .map(([name]) => name as TextField);
+
+const read: readonly (keyof Values)[] = [
   "purged",
   "trashed",
   "parent",
   "type",
-  "title",
   "creators",
-  "publication",
-  "date",
-  "DOI",
-  "ISBN",
-  "ISSN",
-  "PMID",
+  ...texts,
   "name",
   "text",
   "comment",
   "file",
-] as const satisfies readonly (keyof Values)[];
+];
 
 type ShownRecord = readonly [
   record: LocalRecord,
@@ -121,14 +156,6 @@ type ShownRecord = readonly [
 ];
 
 const CUT = 1000;
-const entities: Readonly<Record<string, string>> = {
-  "&lt;": "<",
-  "&gt;": ">",
-  "&quot;": '"',
-  "&#39;": "'",
-  "&nbsp;": " ",
-  "&amp;": "&",
-};
 
 function firstLine(text: string | null | undefined): string {
   const line = (text ?? "")
@@ -138,17 +165,9 @@ function firstLine(text: string | null | undefined): string {
   return [...(line ?? "").trim()].slice(0, 120).join("");
 }
 
-function untagged(html: string | null | undefined): string {
-  return (html ?? "")
-    .slice(0, CUT)
-    .replace(/<\/(?:p|div|li|h\d)>|<br\s*\/?>/gi, "\n")
-    .replace(/<[^>]*(?:>|$)/g, "")
-    .replace(/&(?:lt|gt|quot|#39|nbsp|amp);/g, (entity) => entities[entity] ?? entity);
-}
-
 const titles: { readonly [K in Kind]: (cells: Values) => string } = {
   item: ({ title }) => title ?? "",
-  note: ({ text }) => firstLine(untagged(text)),
+  note: ({ text }) => firstLine(text),
   attachment: ({ title, file }) => title || (file?.filename ?? ""),
   annotation: ({ text, comment }) => firstLine(text) || firstLine(comment),
   collection: ({ name }) => name ?? "",
@@ -166,26 +185,38 @@ function named(people: readonly Creator[]): string {
   return names.length > 2 ? `${names[0]} et al.` : names.join(", ");
 }
 
-function rowOf([record, kind, cells, tags, added, account]: ShownRecord) {
-  if (cells.purged !== false || !Object.hasOwn(titles, kind)) {
+type Texts = readonly (string | null | undefined)[];
+const inTrash = ({ trashed }: Values, title: string): Texts => (trashed === true ? [title] : []);
+const searched: { readonly [K in Kind]: (cells: Values, title: string) => Texts } = {
+  item: (cells) => [
+    ...texts.map((name) => cells[name]),
+    ...(cells.creators ?? []).map(({ name, given, family }) => name ?? `${given ?? ""} ${family}`),
+  ],
+  note: ({ text }) => [text],
+  attachment: ({ title, file }) => [title, file?.filename],
+  annotation: inTrash,
+  collection: inTrash,
+};
+
+type Row = readonly [entry: readonly unknown[], tokens: string];
+
+function rowOf(
+  [record, kind, stored, tags, added, account]: ShownRecord,
+  waiting: string | undefined,
+): Row | null {
+  if (stored.purged !== false || !Object.hasOwn(titles, kind)) {
     return null;
   }
+  const nodes = kind === "note" ? clean(stored.text ?? "").nodes : null;
+  const cells = nodes === null ? stored : { ...stored, text: plainOf(nodes) };
   const people = cells.creators ?? [];
   const title = titles[kind as Kind](cells);
   const creators = named(people);
   const year = /\d{4}/.exec(cells.date ?? "");
-  const words = [
-    title,
-    ...people.map(({ name, given, family }) => name ?? `${given ?? ""} ${family}`.trim()),
-    cells.publication,
-    cells.date,
-    cells.DOI,
-    cells.ISBN,
-    cells.ISSN,
-    cells.PMID,
-    ...tags.toSorted(),
-  ];
-  return [
+  const filed = waiting === undefined ? cells : { ...cells, file: { filename: waiting } };
+  const inIndex = nodes === null ? filed : { ...cells, text: plainOf(nodes, " ") };
+  const words = [...searched[kind as Kind](inIndex, title), ...tags];
+  const entry = [
     record,
     kind,
     cells.parent ?? null,
@@ -198,8 +229,8 @@ function rowOf([record, kind, cells, tags, added, account]: ShownRecord) {
     fold(creators),
     added && inMillis(added),
     account,
-    kind === "item" ? fold(words.filter((word) => word).join("\n")) : null,
   ];
+  return [entry, indexed(words.join("\n"))];
 }
 
 const membership = (name: string) =>
@@ -214,8 +245,7 @@ const holds = (cell = "") =>
 const WITHOUT_EDITS = `
 select '[' || group_concat((
   select json_array(r.id, r.kind,
-    json_group_object(c.name, json(iif(c.name = 'text',
-      json_quote(substr(c.value ->> '$', 1, ${CUT})), c.value)))
+    json_group_object(c.name, json(c.value))
       filter (where c.name in (${read.map((name) => `'${name}'`).join(", ")})),
     json_group_array(substr(c.name, 5)) filter (where c.name >= 'tag:' and c.name < 'tag;' and c.value = 'true'),
     max(c.time),
@@ -248,9 +278,15 @@ select ?1, value ->> 0, value ->> 1,
   value ->> 10, value ->> 11, ?3
 from jsonb_each(?2) r`;
 
-const SEARCH = `
-insert or replace into search
-select ?1, value ->> 0, value ->> 12 from jsonb_each(?2) where value ->> 12 is not null`;
+const WAITING = `
+select u.attachment as record, u.filename
+from json_each(?) i cross join upload u on u.attachment = i.value left join edit d on d.id = u.edit
+where u.state <> 'over'
+  and (u.state in ('waiting', 'posting') or (u.state = 'commanded' and d.state = 'waiting'))
+order by u.id`;
+
+const TOKENS = `insert or replace into search(rowid, text) values(?1 * ${SPAN} + ?2, ?3)`;
+const NO_TOKENS = `delete from search where rowid = ?1 * ${SPAN} + ?2`;
 
 const held = (names: string) => `
 insert or ignore into member(copy, name, record) select ?1, ${names}`;
@@ -329,26 +365,30 @@ export function projectOn(tx: Tx, copy: Projected, records: Iterable<LocalRecord
   const without = tx.one<{ rows: string | null }>(WITHOUT_EDITS, copy.id, ids)?.rows;
   const edited = withEdits(tx, copy, ids);
   const seen: ShownRecord[] = [...JSON.parse(without ?? "[]"), ...edited.map(([seen]) => seen)];
+  const waiting = tx.all<{ record: LocalRecord; filename: string }>(WAITING, ids);
+  const names = new Map(waiting.map(({ record, filename }) => [record, filename]));
   const rows = [];
   const gone = [];
-  for (const one of seen) {
-    const row = rowOf(one);
-    if (row === null) {
+  // FTS5 writes a segment of its index at each row that does not come after the one before it.
+  for (const one of seen.sort(([a], [b]) => a - b)) {
+    const [entry, tokens] = rowOf(one, names.get(one[0])) ?? [null, ""];
+    if (entry === null) {
       gone.push(one[0]);
     } else {
-      rows.push(row);
+      rows.push(entry);
+    }
+    if (tokens === "") {
+      tx.run(NO_TOKENS, copy.id, one[0]);
+    } else {
+      tx.run(TOKENS, copy.id, one[0], tokens);
     }
   }
-  const there = JSON.stringify(rows);
-  for (const table of ["entry", "search"]) {
-    tx.run(
-      `delete from ${table} where copy = ? and record in (select value from json_each(?))`,
-      copy.id,
-      JSON.stringify(gone),
-    );
-  }
-  tx.run(ENTRIES, copy.id, there, copy.bulk ? 0 : 1);
-  tx.run(SEARCH, copy.id, there);
+  tx.run(
+    "delete from entry where copy = ? and record in (select value from json_each(?))",
+    copy.id,
+    JSON.stringify(gone),
+  );
+  tx.run(ENTRIES, copy.id, JSON.stringify(rows), copy.bulk ? 0 : 1);
   if (!copy.bulk) {
     tx.run(left(`${inCells} and not ${holds("c.")}`), copy.id, ids);
     tx.run(held(`${inCells} and ${holds("c.")}`), copy.id, ids);

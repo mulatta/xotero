@@ -1,8 +1,8 @@
 import type { LibraryId, RecordId } from "../api/generated.ts";
-import type { Bind, Look } from "./db.ts";
+import type { Bind, Look, Settled } from "./db.ts";
 import { bytes, uuid } from "./ids.ts";
 import type { Id, Orders, ShownCopy } from "./question.ts";
-import { fold } from "./view.ts";
+import { SPAN, phrase, runs } from "./view.ts";
 
 export type Scope =
   | "all"
@@ -31,8 +31,6 @@ export interface CollectionRow {
   readonly name: string;
 }
 
-const WORDS = 8;
-
 type Filter = readonly [sql: string, ...bind: Bind[]];
 
 const chosen = {
@@ -48,7 +46,7 @@ export function filters(
   look: Look,
   at: ShownCopy,
   among: Among,
-  { scope, tags, match }: Pick<Order, "scope" | "tags" | "match">,
+  { scope, tags }: Pick<Order, "scope" | "tags">,
 ): Filter[] {
   const found: Filter[] = [[chosen[among], at.copy]];
   const members = new Set(tags.map((tag) => `tag:${tag}`));
@@ -92,25 +90,6 @@ export function filters(
       members.size,
     ]);
   }
-  const words = fold(match).split(/\s+/).filter(Boolean);
-  if (words.length > 0 && among === "items") {
-    const first = words.slice(0, WORDS);
-    found.push([
-      `e.record in (select s.record from search s where s.copy = ?
-         ${first.map(() => "and instr(s.text, ?) > 0").join(" ")} and not exists(
-         select 1 from json_each(?) n where instr(s.text, n.value) = 0))`,
-      at.copy,
-      ...first,
-      JSON.stringify(words.slice(WORDS)),
-    ]);
-  } else if (words.length > 0) {
-    found.push([
-      `not exists(select 1 from json_each(?) n where instr(coalesce(
-         (select s.text from search s where s.copy = e.copy and s.record = e.record),
-         e.title_key), n.value) = 0)`,
-      JSON.stringify(words),
-    ]);
-  }
   return found;
 }
 
@@ -151,20 +130,88 @@ function compute(look: Look, at: ShownCopy, question: Order): Int32Array {
   );
 }
 
+const BELOW =
+  "entry e indexed by entry_parent where e.copy = ?1 and e.parent is not null and e.trashed = 0";
+const ABOVE = `select e.record from ${BELOW} union all select e.parent from ${BELOW}`;
+
+function parentsOf(look: Look, at: ShownCopy): Int32Array {
+  const both = look.numbers(ABOVE, at.copy);
+  const below = both.subarray(0, both.length / 2);
+  const parents = new Int32Array(below.reduce((most, record) => Math.max(most, record), 0) + 1);
+  below.forEach((record, place) => {
+    parents[record] = both[below.length + place] as number;
+  });
+  return parents;
+}
+
+const HOLDING = `
+select rowid - ?1 * ${SPAN} from search
+where search match ?2 and rowid between ?1 * ${SPAN} and ?1 * ${SPAN} + ${SPAN - 1}`;
+
+function holding(
+  look: Look,
+  at: ShownCopy,
+  words: readonly string[],
+  parents: Int32Array,
+  all: Int32Array,
+): Int32Array {
+  const limit = all.reduce((most, record) => Math.max(most, record + 1), parents.length);
+  const met = new Int32Array(limit);
+  const walked = new Int32Array(limit);
+  for (const [before, word] of words.entries()) {
+    const holders = look.numbers(HOLDING, at.copy, phrase(word));
+    if (holders.length === 0) {
+      return new Int32Array();
+    }
+    for (let record of holders) {
+      while (record > 0 && record < limit && walked[record] !== before + 1) {
+        walked[record] = before + 1;
+        if (met[record] === before) {
+          met[record] = before + 1;
+        }
+        record = parents[record] ?? 0;
+      }
+    }
+  }
+  return all.filter((record) => met[record] === words.length);
+}
+
 interface Ordered {
   readonly records: Int32Array;
   readonly isKnown: boolean;
   forget(): void;
 }
 
-export function ordered(look: Look, at: ShownCopy, question: Order, orders: Orders): Ordered {
-  const { scope, tags, match, sort, down } = question;
-  const key = JSON.stringify([at.copy, scope, tags, match, sort, down]);
-  const known = orders.get(key);
-  const records = known ?? compute(look, at, question);
-  orders.delete(key);
-  orders.set(key, records);
-  return { records, isKnown: known !== undefined, forget: () => orders.delete(key) };
+export function ordered(look: Settled, at: ShownCopy, question: Order, orders: Orders): Ordered {
+  const { scope, tags, sort, down } = question;
+  const words = runs(question.match);
+  const list = JSON.stringify([at.copy, scope, tags, sort, down]);
+  const parents = JSON.stringify([at.copy, "above"]);
+  const kept = (key: string, isOfThisCommit: boolean, make: () => Int32Array) => {
+    const before = orders.get(key);
+    const known = isOfThisCommit && before?.commit !== look.commit ? undefined : before;
+    const now = known ?? { records: make(), commit: look.commit };
+    orders.delete(key);
+    orders.set(key, now);
+    return { records: now.records, isKnown: known !== undefined };
+  };
+  const all = (isOfThisCommit: boolean) =>
+    kept(list, isOfThisCommit, () => compute(look, at, question));
+  if (words.length === 0) {
+    return { ...all(false), forget: () => orders.delete(list) };
+  }
+  const search = JSON.stringify([list, words]);
+  const found = kept(search, true, () => {
+    const rows = all(true);
+    const above = kept(parents, true, () => parentsOf(look, at));
+    return holding(look, at, words, above.records, rows.records);
+  });
+  const forget = () => {
+    for (const key of [search, parents, list]) {
+      orders.delete(key);
+    }
+  };
+  return { ...found, forget };
 }
 
 export function collections(look: Look, at: ShownCopy): CollectionRow[] {

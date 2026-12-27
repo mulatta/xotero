@@ -12,6 +12,7 @@ import {
   record,
   recordId,
   step,
+  tokens,
 } from "../../test/rows.ts";
 import type {
   ChangeNumber,
@@ -52,7 +53,7 @@ import {
   rankOf,
   type Seq,
 } from "./ids.ts";
-import { project } from "./view.ts";
+import { SPAN, project } from "./view.ts";
 
 const [first, second] = epochs;
 const account = "6f2a9c14-3b58-4e07-a1d6-9c4e2f7b5a83" as UserId;
@@ -205,12 +206,13 @@ const stored = (db: Db, copy: CopyId) =>
       )
       .map(({ uid, version, ...row }) => ({ ...row, record: hex(uid), version: hex(version) })),
   );
-const lists = (db: Db, copy: CopyId) =>
-  db.look((look) =>
-    ["entry", "member", "search"].map((table) =>
+const lists = (db: Db, copy: CopyId): unknown[][] =>
+  db.look((look) => [
+    ...["entry", "member"].map((table) =>
       look.all(`select * from ${table} where copy = ? order by record, 2, 3`, copy),
     ),
-  );
+    tokens(look, copy),
+  ]);
 const row = (db: Db, sql: string) => db.look((look) => look.one<Record<string, unknown>>(sql));
 
 describe("a page", () => {
@@ -1089,14 +1091,18 @@ function fromNothing({ db, home }: Home, copy: CopyId): unknown[][] {
   const undone = new Error("undone");
   try {
     db.change((tx) => {
-      for (const table of ["entry", "member", "search"]) {
+      for (const table of ["entry", "member"]) {
         tx.run(`delete from ${table} where copy = ?`, copy);
       }
+      tx.run(`delete from search where rowid / ${SPAN} = ?`, copy);
       const all = tx.all<{ id: LocalRecord }>("select id from record where library = ?", home);
       project(tx, new Set(all.map(({ id }) => id)));
-      rows = ["entry", "member", "search"].map((table) =>
-        tx.all(`select * from ${table} where copy = ? order by record, 2, 3`, copy),
-      );
+      rows = [
+        ...["entry", "member"].map((table) =>
+          tx.all(`select * from ${table} where copy = ? order by record, 2, 3`, copy),
+        ),
+        tokens(tx, copy),
+      ];
       throw undone;
     });
   } catch (failure) {

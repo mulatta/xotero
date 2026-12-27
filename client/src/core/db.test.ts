@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest";
 import { Killed, testDriver } from "../../test/driver.ts";
 import { group, library } from "../../test/rows.ts";
 import type { Epoch, LibraryId, RecordId } from "../api/generated.ts";
-import { type Committed, openDb, type Tx } from "./db.ts";
+import { type Committed, openDb, type Settled, type Tx } from "./db.ts";
 import { type LocalLibrary, type LocalRecord, localLibrary, localRecord } from "./ids.ts";
 
 const title = "01a28dbe-7900-7c1a-9e44-2b7d5f8a1c03" as RecordId;
@@ -162,6 +162,54 @@ describe("a notice", () => {
       }),
     ).toThrow();
     expect(db.commits).toBe(before);
+  });
+});
+
+describe("a look", () => {
+  test("knows the number of the last commit that changed a row", () => {
+    const db = openDb(testDriver(), nothing);
+    const seen = () => db.look((look) => look.commit);
+    const home = db.change(library).value;
+    expect(seen()).toBe(db.commits);
+    const before = seen();
+    expect(() =>
+      db.change((tx) => {
+        localRecord(tx, home, title);
+        throw new Error("a rule");
+      }),
+    ).toThrow();
+    expect(seen()).toBe(before);
+    db.change(() => null);
+    expect(seen()).toBe(before);
+    db.change((tx) => localRecord(tx, home, title));
+    expect(seen()).toBe(db.commits);
+    db.change((tx) => tx.run("insert into search(rowid, text) values(1, 'silt')"));
+    expect(seen()).toBe(db.commits);
+    db.change((tx) => tx.run("delete from search where rowid = 1"));
+    expect(seen()).toBe(db.commits);
+  });
+
+  test("keeps its number over a change that changed no row", () => {
+    const db = openDb(testDriver(), nothing);
+    const seen = () => db.look((look) => look.commit);
+    const home = db.change(library).value;
+    const before = seen();
+    db.change(() => null);
+    db.change((tx) => tx.run("delete from record where library = ? and uid = ?", home, null));
+    db.change((tx) => tx.run("delete from search where rowid = 1"));
+    db.change((tx) => tx.all("select id from record"));
+    expect(db.commits).toBe(before + 4);
+    expect(seen()).toBe(before);
+  });
+
+  test("does not run inside a change, whose rows are of no commit", () => {
+    const db = openDb(testDriver(), nothing);
+    expect(() => db.change(() => db.look(() => 1))).toThrow();
+    db.change((tx) => {
+      // @ts-expect-error the look of a change
+      const settled: Settled = tx;
+      expect(settled).toBe(tx);
+    });
   });
 });
 

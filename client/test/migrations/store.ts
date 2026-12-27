@@ -283,10 +283,13 @@ function filled(): TestDriver {
 
 function dump(driver: TestDriver): string {
   const all = <R extends Row>(sql: string) => driver.prepare(sql).all([]) as R[];
-  const made = all<{ type: string; name: string; sql: string }>(
-    "select type, name, sql from sqlite_schema where sql is not null and name not like 'sqlite_%' order by rowid",
+  const made = all<{ type: string; name: string; sql: string; quoted: string }>(
+    `select type, name, sql, quote(sql) as quoted from sqlite_schema
+     where sql is not null and name not like 'sqlite_%' order by rowid`,
   );
-  const tables = made.filter(({ type }) => type === "table");
+  const isVirtual = ({ sql }: { sql: string }) => sql.startsWith("CREATE VIRTUAL TABLE");
+  const virtual = made.filter(isVirtual);
+  const tables = made.filter((one) => one.type === "table" && !isVirtual(one));
   const rows = tables.flatMap(({ name }) => {
     const columns = all<{ name: string }>(`select name from pragma_table_info('${name}')`);
     const values = columns.map((column) => `quote("${column.name}")`).join(" || ', ' || ");
@@ -297,9 +300,15 @@ function dump(driver: TestDriver): string {
   const others = made.filter(({ type }) => type !== "table");
   return [
     "pragma foreign_keys = off;",
+    "pragma writable_schema = on;",
+    ...virtual.map(
+      ({ name, quoted }) =>
+        `insert into sqlite_schema values('table', '${name}', '${name}', 0, ${quoted});`,
+    ),
     ...tables.map(({ sql }) => `${sql};`),
     ...rows,
     ...others.map(({ sql }) => `${sql};`),
+    "pragma writable_schema = reset;",
     `pragma user_version = ${VERSION};`,
     "",
   ].join("\n");

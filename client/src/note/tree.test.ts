@@ -63,6 +63,11 @@ describe("the text of a note becomes a tree", () => {
     expect(plainOf(nodes)).toBe("T\na\nb c\nd\ne");
     expect(plainOf(clean("<div>x<p>a</p>b</div>c").nodes)).toBe("x\na\nb\nc");
   });
+
+  test("and a picture alone in a block adds no line to the plain text", () => {
+    const picture = '<img data-attachment="00000000-0000-7000-8000-000000000001">';
+    expect(plainOf(clean(`<p>red</p><p>${picture}</p><p>wood</p>`).nodes)).toBe("red\nwood");
+  });
 });
 
 describe("the form that a style gives", () => {

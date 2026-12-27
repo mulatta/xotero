@@ -16,6 +16,7 @@ export interface Driver {
   exec(sql: string): void;
   prepare(sql: string): Statement;
   transacting(): boolean;
+  written(): number;
   close(): void;
 }
 
@@ -23,6 +24,10 @@ export interface Look {
   all<R>(sql: string, ...bind: Bind[]): R[];
   one<R>(sql: string, ...bind: Bind[]): R | undefined;
   numbers(sql: string, ...bind: Bind[]): Int32Array;
+}
+
+export interface Settled extends Look {
+  readonly commit: number;
 }
 
 export interface Tx extends Look {
@@ -64,7 +69,7 @@ export interface Db {
   readonly life: Life;
   readonly commits: number;
   change<T>(work: (tx: Tx) => T & Now<T>): Committed<T>;
-  look<T>(work: (look: Look) => T & Now<T>): T;
+  look<T>(work: (look: Settled) => T & Now<T>): T;
   close(): void;
 }
 
@@ -122,6 +127,13 @@ export function openDb(driver: Driver, project: Project, to = steps): Db {
   };
 
   let commits = 0;
+  let wrote = 0;
+  const settled: Settled = {
+    ...look,
+    get commit() {
+      return wrote;
+    },
+  };
   const life = look.one<{ value: Life }>("select value from meta where key = 'life'");
   if (life === undefined) {
     throw new Error("the database has no life");
@@ -131,7 +143,12 @@ export function openDb(driver: Driver, project: Project, to = steps): Db {
     get commits() {
       return commits;
     },
-    look: (work) => work(look),
+    look: (work) => {
+      if (driver.transacting()) {
+        throw new Error("a look does not run inside a change");
+      }
+      return work(settled);
+    },
     change: (work) => {
       const touched = new Set<LocalRecord>();
       const turned = new Set<LocalLibrary>();
@@ -159,6 +176,7 @@ export function openDb(driver: Driver, project: Project, to = steps): Db {
           state = true;
         }),
       };
+      const rows = driver.written();
       driver.exec("begin immediate");
       try {
         const value = work(tx);
@@ -171,6 +189,9 @@ export function openDb(driver: Driver, project: Project, to = steps): Db {
         const changes = changed(touched, turned);
         driver.exec("commit");
         commits += 1;
+        if (driver.written() !== rows) {
+          wrote = commits;
+        }
         return new CommittedValue(value, { commit: commits, changes, state });
       } finally {
         ended = true;

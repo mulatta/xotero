@@ -41,6 +41,7 @@ import type { RecordAnswer } from "./read/record.ts";
 import { answer, concerns, type Question } from "./read.ts";
 import type { Scope } from "./scope.ts";
 import type { DeviceMs } from "./time.ts";
+import { SPAN, indexed } from "./view.ts";
 
 const day = 86_400_000;
 const today = 1_800_000_000_000;
@@ -121,7 +122,11 @@ function entry(tx: Tx, n: number, given: Entry = {}): LocalRecord {
   for (const name of members) {
     tx.run("insert into member values(?, ?, ?)", copy, name, local);
   }
-  tx.run("insert into search values(?, ?, ?)", copy, local, given.text ?? title.toLowerCase());
+  tx.run(
+    "insert into search(rowid, text) values(?, ?)",
+    copy * SPAN + local,
+    indexed(given.text ?? title),
+  );
   return local;
 }
 
@@ -390,6 +395,101 @@ describe("a list", () => {
     expect(listed({ match: "water", tags: ["river"] })).toEqual([1, 3]);
   });
 
+  test("finds a row by a word that it holds or that a record below it holds", () => {
+    write((tx) => {
+      entry(tx, 1, { title: "Rivers", text: "rivers kim" });
+      entry(tx, 2, { kind: "note", parent: 1, text: "plan for the spring survey of stilling" });
+      entry(tx, 3, { kind: "attachment", parent: 1, title: "Delta.pdf" });
+      entry(tx, 4, { kind: "annotation", parent: 3, trashed: true, text: "a mark of sand" });
+      entry(tx, 5, { title: "Coasts" });
+      entry(tx, 6, { kind: "note", title: "Alone", text: "alone with stilling" });
+      entry(tx, 7, { kind: "attachment", parent: 6, title: "Gauge.png" });
+      entry(tx, 8, { title: "Old", trashed: true });
+      entry(tx, 9, { kind: "note", parent: 8, text: "kept below the old one" });
+    });
+    expect(listed({ match: "stilling" })).toEqual([6, 1]);
+    expect(listed({ match: "delta" })).toEqual([1]);
+    expect(listed({ match: "gauge" })).toEqual([6]);
+    expect(listed({ match: "kim STILLING delta.pdf" })).toEqual([1]);
+    expect(listed({ match: "coasts stilling" })).toEqual([]);
+    expect(listed({ match: "kept" })).toEqual([]);
+    expect(listed({ scope: "trash", match: "kept" })).toEqual([8]);
+    expect(listed({ scope: "trash", match: "sand" })).toEqual([4]);
+    expect(listed({ scope: { records: [recordId(3)] }, match: "survey" })).toEqual([1]);
+  });
+
+  test("does not find a row by a word of a record below it that is in the trash", () => {
+    write((tx) => {
+      entry(tx, 1, { title: "Rivers" });
+      entry(tx, 2, { kind: "note", parent: 1, trashed: true, text: "thrown away" });
+      entry(tx, 3, { kind: "attachment", parent: 2, title: "Gauge.png" });
+      entry(tx, 4, { kind: "attachment", parent: 1, trashed: true, title: "Gone.pdf" });
+    });
+    expect(["thrown", "gauge", "gone"].map((match) => listed({ match }))).toEqual([[], [], []]);
+    expect(listed({ scope: "trash", match: "thrown" })).toEqual([2]);
+    expect(listed({ scope: "trash", match: "gauge" })).toEqual([2]);
+    expect(listed({ scope: "trash", match: "gone" })).toEqual([4]);
+  });
+
+  test("finds a word by any letters of it, however few, and no word across a blank", () => {
+    write((tx) => {
+      entry(tx, 1, { title: "a", text: "étude of 10.1000/ab-c 🦆🦆 한국어" });
+      entry(tx, 2, { title: "b", text: "tu de" });
+      entry(tx, 3, { title: "c", text: 'krills rills-o "any" *' });
+    });
+    const found = (match: string) => listed({ match });
+    expect(["e", "t", "tu", "tud", "ude", "étude", "ETUDE"].map(found)).toEqual([
+      [1, 2],
+      [1, 2],
+      [1, 2],
+      [1],
+      [1],
+      [1],
+      [1],
+    ]);
+    expect(["tude", "ud", "de", "tud e", "de tu", "ed"].map(found)).toEqual([
+      [1],
+      [1],
+      [1, 2],
+      [1],
+      [1, 2],
+      [],
+    ]);
+    expect(["0", "10.", "0/ab-", "ab-c", "abc", "1000/"].map(found)).toEqual([
+      [1],
+      [1],
+      [1],
+      [1],
+      [],
+      [1],
+    ]);
+    expect(["🦆", "🦆🦆", "🦆🦆🦆", "한", "국어", "한국어", "한어"].map(found)).toEqual([
+      [1],
+      [1],
+      [],
+      [1],
+      [1],
+      [1],
+      [],
+    ]);
+    expect(["krills-o", "rills-", "ills", '"', '"any"', "ANY", "*", "s*", '"a'].map(found)).toEqual(
+      [[], [3], [3], [3], [3], [3], [3], [], [3]],
+    );
+  });
+
+  test("finds no row by a word of another copy of its library", () => {
+    write((tx) => {
+      const local = entry(tx, 1, { title: "Rivers" });
+      tx.run(
+        "insert into search(rowid, text) values(?, ?)",
+        (copy + 1) * SPAN + local,
+        indexed("rivers of sand"),
+      );
+    });
+    expect(listed({ match: "rivers" })).toEqual([1]);
+    expect(listed({ match: "sand" })).toEqual([]);
+  });
+
   test("marks an item with an edit that waits", () => {
     write((tx) => {
       const [first, second, third] = [1, 2, 3].map((n) => entry(tx, n)) as [
@@ -426,6 +526,39 @@ describe("a list", () => {
     expect(listed({ from: 1 })).toEqual([2]);
     orders.clear();
     expect(listed()).toEqual([2, 1]);
+  });
+
+  test("reads the rows of a search again after a change of a row, before the owner drops them", () => {
+    write((tx) => {
+      entry(tx, 1, { title: "a", text: "silt" });
+      entry(tx, 2, { title: "b", text: "weir" });
+    });
+    expect(listed({ match: "silt" })).toEqual([1]);
+    write((tx) => {
+      const row = copy * SPAN + record(tx, home, 2);
+      tx.run("insert or replace into search(rowid, text) values(?, ?)", row, indexed("silt"));
+    });
+    expect(listed({ match: "silt" })).toEqual([1, 2]);
+  });
+
+  test("takes the kept order and parents after a change that changed no row", () => {
+    write((tx) => {
+      entry(tx, 1, { title: "a", text: "silt weir" });
+    });
+    listed({ match: "silt" });
+    const before = new Set([...orders.values()].map(({ records }) => records));
+    const kept = () => [...orders.values()].filter(({ records }) => before.has(records)).length;
+    expect(kept()).toBe(3);
+    write((tx) => {
+      tx.run("delete from entry where copy = ?", copy + 1);
+    });
+    listed({ match: "weir" });
+    expect(kept()).toBe(3);
+    write((tx) => {
+      entry(tx, 2, { title: "b" });
+    });
+    listed({ match: "wei" });
+    expect(kept()).toBe(1);
   });
 
   test("is ordered again when a row of it is gone", () => {
@@ -1554,10 +1687,11 @@ function seeded(tx: Tx, seed: number, items: number) {
     const title = pick(words);
     const parent = at > 2 ? 1000 + next(at) : undefined;
     const rest = { creators: "", year: null, added: null, tags: [] as string[], text: title };
-    return { n: 1000 + at, parent, trashed: next(5) === 0, title, ...rest };
+    return { n: 1000 + at, parent, trashed: next(5) === 0, title, ...rest, file: "" };
   });
   for (const { n, parent, trashed, title } of shelves) {
-    entry(tx, n, { kind: "collection", title, trashed, ...(parent && { parent }) });
+    const text = trashed ? title : "";
+    entry(tx, n, { kind: "collection", title, trashed, text, ...(parent && { parent }) });
   }
   const shown = (n: number | undefined): boolean => {
     const shelf = shelves.find((one) => one.n === n);
@@ -1568,9 +1702,11 @@ function seeded(tx: Tx, seed: number, items: number) {
     const inside = some(shelves, 2).map(({ n }) => n);
     const title = `${pick(words)} ${pick(words)}`;
     const text = [title, pick(words), ...tags].join("\n");
+    const file = pick(words);
     const row = {
       n: at + 1,
       title,
+      file,
       creators: pick(words),
       year: 1990 + next(20),
       added: `2026-01-${String(1 + next(28)).padStart(2, "0")}T00:00:00Z`,
@@ -1584,7 +1720,7 @@ function seeded(tx: Tx, seed: number, items: number) {
       ...inside.map((n) => `collection:${recordId(n)}`),
     ];
     entry(tx, row.n, { ...row, members });
-    entry(tx, 2000 + row.n, { kind: "attachment", parent: row.n, title: pick(words) });
+    entry(tx, 2000 + row.n, { kind: "attachment", parent: row.n, title: file });
     return row;
   });
   return { rows, shelves, shown };
@@ -1616,7 +1752,7 @@ test("a list and the tags equal a scan of every item", { timeout: 60_000 }, () =
     const down = next(2) === 1;
     const expected = [...scoped, ...others]
       .filter((row) => tags.every((tag) => row.tags.includes(tag)))
-      .filter((row) => match.every((word) => row.text.includes(word)))
+      .filter((row) => match.every((word) => row.text.includes(word) || row.file === word))
       .sort((a, b) => {
         const way = down ? -1 : 1;
         const order = (x: string | number, y: string | number) => (x < y ? -1 : x > y ? 1 : 0);
@@ -1655,7 +1791,8 @@ describe("the plan of each statement", () => {
     const asked = [...driver.prepared].filter((sql) => !before.has(sql));
     expect(asked.length).toBeGreaterThan(0);
     return asked.flatMap((sql) => {
-      const parameters = sql.includes("?1") ? 1 : sql.split("?").length - 1;
+      const numbered = [...sql.matchAll(/\?(\d)/g)].map(([, number]) => Number(number));
+      const parameters = Math.max(...numbered, numbered.length > 0 ? 0 : sql.split("?").length - 1);
       const nulls = Array.from({ length: parameters }, () => null);
       const steps = driver
         .prepare(`explain query plan ${sql}`)
@@ -1663,8 +1800,9 @@ describe("the plan of each statement", () => {
         .map(({ detail }) => String(detail));
       const whole = steps.filter(
         (step) =>
-          /^SCAN |\(copy=\?\)|entry_(title|creators|year|added|alone)/.test(step) &&
-          !/VIRTUAL TABLE|^SCAN (live|above|below)$/.test(step),
+          /^SCAN |\(copy=\?( AND parent>\?)?\)|entry_(title|creators|year|added|alone)/.test(
+            step,
+          ) && !/^SCAN (\w+ VIRTUAL TABLE INDEX 1:|live|above|below)$/.test(step),
       );
       return whole.length > 0 && steps.includes(sorted) ? [...whole, sorted] : whole;
     });
@@ -1678,7 +1816,8 @@ describe("the plan of each statement", () => {
   const byCreators = "SEARCH e USING COVERING INDEX entry_creators (copy=? AND trashed=?)";
   const byAdded = "SEARCH e USING COVERING INDEX entry_added (copy=? AND trashed=?)";
   const byYear = "SEARCH e USING COVERING INDEX entry_year (copy=? AND trashed=?)";
-  const texts = "SEARCH s USING PRIMARY KEY (copy=?)";
+  const below = "SEARCH e USING COVERING INDEX entry_parent (copy=? AND parent>?)";
+  const words = "SCAN search VIRTUAL TABLE INDEX 0:M1><";
   const openUploads = "SCAN u USING INDEX upload_open";
   const shelf = { collection: recordId(9) };
   const file = { records: [recordId(1)] };
@@ -1689,7 +1828,12 @@ describe("the plan of each statement", () => {
     ["a part of its ids", { ...list(), ask: "ids" }, [byTitle, alone]],
     ["the trash", list({ scope: "trash" }), [byTitle, sorted]],
     ["the list by year", list({ sort: "year" }), [byYear, some, sorted]],
-    ["a search", list({ match: "river delta" }), [byTitle, texts, alone]],
+    ["a search", list({ match: "river delta" }), [byTitle, alone, below, below, words]],
+    [
+      "a search in the trash",
+      list({ scope: "trash", match: "r" }),
+      [byTitle, sorted, below, below, words],
+    ],
     ["a collection", list({ scope: shelf }), [byTitle]],
     ["a collection by year", list({ scope: shelf, sort: "year" }), [byYear]],
     ["a tag by creators", list({ tags: ["ice"], sort: "creators" }), [byCreators]],

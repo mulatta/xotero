@@ -20,7 +20,7 @@ export interface TagRow {
 function tags(look: Look, at: ShownCopy, scope: Scope): TagRow[] {
   const isAll = scope === "all";
   const among = isAll || scope === "trash" ? "trash" : "items";
-  const found = filters(look, at, among, { scope, tags: [], match: "" });
+  const found = filters(look, at, among, { scope, tags: [] });
   const rows = look.all<{ tag: string; items: number }>(
     `select substr(m.name, 5) as tag, count(*) as items from member m
      where m.copy = ? and m.name >= 'tag:' and m.name < 'tag;'

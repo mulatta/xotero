@@ -26,7 +26,7 @@ import {
   uuid,
 } from "./ids.ts";
 import { prove, prune } from "./log.ts";
-import { finish, leaveLists, projectEdited, projectOn } from "./view.ts";
+import { SPAN, finish, leaveLists, projectEdited, projectOn } from "./view.ts";
 
 export interface Copy {
   readonly id: CopyId;
@@ -480,9 +480,16 @@ export function sweep(tx: Tx, records: number): boolean {
   }
   const end =
     tx.one<{ record: number }>(SLICE, dead.id, records)?.record ?? Number.MAX_SAFE_INTEGER;
-  const deleted = ["cell", "entry", "search"].map((table) =>
-    tx.run(`delete from ${table} where copy = ? and record < ?`, dead.id, end),
-  );
+  const deleted = [
+    ...["cell", "entry"].map((table) =>
+      tx.run(`delete from ${table} where copy = ? and record < ?`, dead.id, end),
+    ),
+    tx.run(
+      `delete from search where rowid >= ?1 * ${SPAN} and rowid < ?1 * ${SPAN} + min(?2, ${SPAN})`,
+      dead.id,
+      end,
+    ),
+  ];
   if (deleted.some((rows) => rows > 0)) {
     return true;
   }

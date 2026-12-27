@@ -39,7 +39,7 @@ export const texts = {
   },
 
   search: {
-    label: "Search the title, creators, tags and numbers",
+    label: "Search all fields, tags, notes and file names",
     hint: "Search",
     files: "Search in files",
     filesHint: "Search the text of all files of this library for these words",

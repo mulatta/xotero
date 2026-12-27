@@ -1,5 +1,5 @@
 import type { ItemType, Kind, RecordId, Timestamp } from "../../api/generated.ts";
-import type { Look } from "../db.ts";
+import type { Settled } from "../db.ts";
 import { uuid } from "../ids.ts";
 import {
   type Id,
@@ -31,7 +31,7 @@ interface ListAnswer {
   readonly rows: readonly ItemRow[];
 }
 
-function list(look: Look, at: ShownCopy, question: ListQuestion, orders: Orders): ListAnswer {
+function list(look: Settled, at: ShownCopy, question: ListQuestion, orders: Orders): ListAnswer {
   const { records, isKnown, forget } = ordered(look, at, question, orders);
   const window = records.slice(question.from, question.to);
   const rows = look.all<Omit<ItemRow, "record" | "waiting"> & { uid: Id; waiting: number }>(

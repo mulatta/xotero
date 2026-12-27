@@ -191,6 +191,7 @@ function filling(driver: Driver): Driver {
   return {
     ...driver,
     transacting: () => driver.transacting(),
+    written: () => driver.written(),
     prepare: (sql) => {
       const { all, numbers, run } = driver.prepare(sql);
       const met =

@@ -1,5 +1,5 @@
 import type { LibraryId } from "../api/generated.ts";
-import type { Look, Notice } from "./db.ts";
+import type { Look, Notice, Settled } from "./db.ts";
 import { bytes, type CopyId, type EpochRank, type LocalLibrary } from "./ids.ts";
 import type { DeviceMs } from "./time.ts";
 
@@ -13,10 +13,15 @@ export interface Around {
   readonly stayed: boolean;
 }
 
-export type Orders = Map<string, Int32Array>;
+export interface Kept {
+  readonly records: Int32Array;
+  readonly commit: number;
+}
+
+export type Orders = Map<string, Kept>;
 
 export interface Query<Question, Answer> {
-  answer(look: Look, question: Question, orders: Orders, around: Around): Answer;
+  answer(look: Settled, question: Question, orders: Orders, around: Around): Answer;
   concerns(question: Question, notice: Notice): boolean;
 }
 

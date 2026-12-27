@@ -1,4 +1,4 @@
-import type { Look, Notice } from "./db.ts";
+import type { Notice, Settled } from "./db.ts";
 import type { Around, Orders, Query } from "./question.ts";
 import * as questions from "./questions.ts";
 
@@ -12,7 +12,7 @@ export type Answer<Q extends Question> = ReturnType<Questions[Q["ask"]]["answer"
 const queries: Record<Ask, Query<never, unknown>> = questions;
 
 export function answer<Q extends Question>(
-  look: Look,
+  look: Settled,
   question: Q,
   orders: Orders,
   around: Around,

@@ -29,7 +29,11 @@ export interface TestDriver extends Driver {
 }
 
 export function testDriver(): TestDriver {
-  return owned(driverOf(sqlite, new sqlite.oo1.DB(":memory:")));
+  const database = new sqlite.oo1.DB(":memory:");
+  // SQLite drops every temporary table when this setting changes, and the client sets it.
+  database.exec("pragma temp_store = memory");
+  database.exec("create virtual table temp.tokens using fts5vocab(main, search, instance)");
+  return owned(driverOf(sqlite, database));
 }
 
 function owned(driver: Driver): TestDriver {
@@ -73,6 +77,7 @@ function owned(driver: Driver): TestDriver {
       };
     },
     transacting: () => driver.transacting(),
+    written: () => driver.written(),
     close: () => driver.close(),
   };
 }

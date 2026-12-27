@@ -14,7 +14,7 @@ import type { Cell } from "./cells.ts";
 import type { Build } from "./aside.ts";
 import type { Base, Draft, Drafted, Many } from "./command.ts";
 import { begin } from "./copy.ts";
-import { openDb } from "./db.ts";
+import { type Look, openDb } from "./db.ts";
 import { type LocalLibrary, localLibrary, rankOf } from "./ids.ts";
 import { add, type Fate, serverBuild } from "./log.ts";
 import type { RecordAnswer } from "./read/record.ts";
@@ -73,7 +73,7 @@ function world() {
       chance: 0,
       random: new Uint8Array(10),
     });
-    const home = (): LocalLibrary => known(db.look((look) => localLibrary(look, groupId)));
+    const home = (look: Look): LocalLibrary => known(localLibrary(look, groupId));
     const ask = <Q extends Question>(question: Q) =>
       db.look((look) => ({
         is: answer(look, question, new Map(), {
@@ -125,10 +125,10 @@ function world() {
     };
     const save = (drafts: Many<Draft>, settles: readonly CommandId[] = []): Many<Fate> => {
       const named = drafts.map((draft) => ({ ...draft, id: idAt<CommandId>(server.clock) }));
-      return db.change((tx) => add(tx, home(), named as unknown as Many<Drafted>, settles))
+      return db.change((tx) => add(tx, home(tx), named as unknown as Many<Drafted>, settles))
         .value as unknown as Many<Fate>;
     };
-    const load = () => db.change((tx) => begin(tx, home(), rankOf(tx, server.epoch)));
+    const load = () => db.change((tx) => begin(tx, home(tx), rankOf(tx, server.epoch)));
     sync();
     sync();
     return {

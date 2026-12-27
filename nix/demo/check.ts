@@ -218,7 +218,7 @@ class Person {
 
 async function readThePaper(person: Person): Promise<void> {
   const { tab } = person;
-  await tab.getByLabel("Search the title, creators, tags and numbers").fill("slow tides in");
+  await tab.getByLabel("Search all fields, tags, notes and file names").fill("slow tides in");
   await lineOf(tab, "Seven gauges, one winter").waitFor({ state: "hidden" });
   await lineOf(tab, "Slow tides in a closed lake").click();
   await person.picture("item");
@@ -241,7 +241,7 @@ async function readThePaper(person: Person): Promise<void> {
 const titleOf = (browser: Browser) => `Written in ${browser}`;
 
 async function writeABook({ tab }: Person, title: string): Promise<void> {
-  await tab.getByLabel("Search the title, creators, tags and numbers").fill("");
+  await tab.getByLabel("Search all fields, tags, notes and file names").fill("");
   await tab.getByRole("button", { name: "New item or file", exact: true }).click();
   await tab.getByRole("menuitem", { name: "Book", exact: true }).click();
   const field = paneOf(tab).getByLabel("Title", { exact: true });
