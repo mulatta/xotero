@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { LibraryId, RecordId } from "../api/generated.ts";
 import type { LibraryRow } from "../core/read/libraries.ts";
 import { useKeptFocus } from "../library/focus.ts";
@@ -11,11 +11,18 @@ import { Content } from "./content.tsx";
 import { Decide } from "./decide.tsx";
 import { GroupDialog, NewGroup } from "./group.tsx";
 import { aboutOf, type Gone, goneOf, nameOf } from "./groups.ts";
-import { type Action, isWhole, noticesOf, type Situation, summaryOf } from "./notices.ts";
+import {
+  type Action,
+  expectsList,
+  isWhole,
+  noticesOf,
+  type Situation,
+  summaryOf,
+} from "./notices.ts";
 import type { Frame, Place } from "./place.ts";
 import { SignOut } from "./sign-out.tsx";
 import { texts } from "./texts.ts";
-import type { Updates } from "./update.ts";
+import { storeAfterList, type Updates } from "./update.ts";
 
 const TIME_TO_PERSIST = 10_000;
 
@@ -63,6 +70,15 @@ export function Library({
   const [wasReady, setWasReady] = useState(false);
   useEffect(() => setWasReady((before) => before || isReady === true), [isReady]);
   const [picked, setPicked] = useState<LibraryId | "decide" | null>(null);
+  const row = rows.find(({ library }) => library === picked) ?? rows[0];
+  const [isListed, setIsListed] = useState(false);
+  const onListed = useCallback(() => setIsListed(true), []);
+  const isStored = state?.stored === true;
+  const isOver = isListed || (state !== undefined && !expectsList(state, all, row));
+  useEffect(
+    () => (isStored ? storeAfterList(updates, isOver, client.ended) : undefined),
+    [isStored, isOver, updates, client],
+  );
   const [from, setFrom] = useState<RecordId | null | undefined>(undefined);
   const decide = (file?: RecordId | null) => {
     setFrom(file);
@@ -103,11 +119,10 @@ export function Library({
     },
     update: updates.take,
     reload: () => location.reload(),
-    look: () => void updates.look(),
+    look: () => void updates.look(state.stored),
   };
   const isLoading = rows.some(({ loading }) => loading !== null);
   const summary = summaryOf(situation, isLoading);
-  const row = rows.find(({ library }) => library === picked) ?? rows[0];
   const isDeciding = picked === "decide";
   const { sidebar, content, sync, notices, name, groups } = texts;
   const managed = rows.find(({ library, kind }) => library === group && kind === "group");
@@ -258,6 +273,7 @@ export function Library({
             row={row}
             side={side}
             onDecide={(file) => decide(file ?? null)}
+            onListed={onListed}
           />
         )}
       </main>

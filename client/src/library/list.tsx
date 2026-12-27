@@ -132,6 +132,7 @@ function Block({
   selection,
   isDraggable,
   onRows,
+  onShown,
 }: {
   client: Client;
   order: Order;
@@ -141,6 +142,7 @@ function Block({
   selection: Selection;
   isDraggable: boolean;
   onRows: (from: number, rows: readonly ItemRow[]) => void;
+  onShown: () => void;
 }) {
   const from = n * BLOCK;
   const answer = useAnswer(client, { ask: "list", ...order, from, to: from + BLOCK });
@@ -153,6 +155,12 @@ function Block({
     }
   }, [answer, from, onRows]);
   useEffect(() => () => onRows(from, []), [from, onRows]);
+  const isShown = rows.length > 0;
+  useEffect(() => {
+    if (isShown) {
+      onShown();
+    }
+  }, [isShown, onShown]);
   return (
     <tbody className="block" style={{ top: HEAD + from * ROW }}>
       {rows.map((row, at) => (
@@ -180,6 +188,7 @@ export function List({
   grid,
   isDraggable,
   onSelect,
+  onShown,
   onFound,
   onSort,
   onOpen,
@@ -196,6 +205,7 @@ export function List({
   grid: RefObject<HTMLTableElement | null>;
   isDraggable: boolean;
   onSelect: (selection: Selection) => void;
+  onShown: () => void;
   onFound: (row: Row) => void;
   onSort: (sort: Sort) => void;
   onOpen: () => void;
@@ -525,6 +535,7 @@ export function List({
           selection={selection}
           isDraggable={isDraggable}
           onRows={onRows}
+          onShown={onShown}
         />
       ))}
       <tfoot aria-hidden="true" style={{ height: total * ROW }} />

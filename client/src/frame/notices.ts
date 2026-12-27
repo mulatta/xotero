@@ -107,6 +107,15 @@ const rules: readonly Rule[] = [
 export const noticesOf = (situation: Situation): Notice[] =>
   rules.map((rule) => rule(situation)).filter((notice) => notice !== null);
 
+export const expectsList = (
+  { tooOld, session }: StateAnswer,
+  known: readonly LibraryRow[],
+  onScreen: LibraryRow | undefined,
+): boolean =>
+  !tooOld &&
+  session !== "ended" &&
+  (onScreen === undefined ? known.length === 0 : onScreen.state !== "halted");
+
 export const isWhole = (rows: readonly LibraryRow[]): boolean =>
   rows.length > 0 && rows.every(({ state, whole }) => state !== "open" || whole);
 

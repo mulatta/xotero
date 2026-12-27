@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import type { LibraryId, RecordId } from "../src/api/generated.ts";
 import type { Draft } from "../src/core/command.ts";
 import type { ListQuestion } from "../src/core/read/list.ts";
@@ -142,13 +143,19 @@ declare global {
     screenOfTrial: Screen;
     ran?: string[];
     isOffline?: boolean;
+    listAtRegister?: { readonly rows: number; readonly empty: string | null };
   }
 }
 
 window.screenOfTrial = screen;
 
-export function Content({ client, row }: ContentProps) {
+export function Content({ client, row, onListed }: ContentProps) {
   shown = { client, library: row.library };
   started ??= timed(client, row.library);
+  useEffect(() => {
+    if (row.shown) {
+      onListed();
+    }
+  }, [row.shown, onListed]);
   return <p>{row.shown ? "The library is loaded" : "The library loads"}</p>;
 }

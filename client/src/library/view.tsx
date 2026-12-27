@@ -69,11 +69,13 @@ export function LibraryView({
   row,
   side,
   onDecide,
+  onListed,
 }: {
   client: Client;
   row: LibraryRow;
   side: Element | null;
   onDecide: (file?: RecordId) => void;
+  onListed: () => void;
 }) {
   const { library, rights } = row;
   const { records: canEdit, readFiles: canSearchFiles, files: canFile } = rights;
@@ -110,6 +112,12 @@ export function LibraryView({
   const total =
     useAnswer(client, { ask: "list", ...order, from: 0, to: 0 })?.total ?? asked?.total ?? null;
   const isBusy = JSON.stringify(order) !== JSON.stringify(wanted) || total === null;
+  const isEmpty = total === 0 && !isBusy;
+  useEffect(() => {
+    if (isEmpty) {
+      onListed();
+    }
+  }, [isEmpty, onListed]);
 
   const toList = () => {
     setTimeout(() => grid.current?.focus({ preventScroll: true }));
@@ -521,6 +529,7 @@ export function LibraryView({
               grid={grid}
               isDraggable={canEdit && !inTrash}
               onSelect={setSelection}
+              onShown={onListed}
               onFound={(row) => setSelection((now) => foundAt(now, row))}
               onSort={(sort) =>
                 setLook({
@@ -538,7 +547,7 @@ export function LibraryView({
                 }
               }}
             />
-            {total === 0 && !isBusy && <p className="empty">{nothingHere}</p>}
+            {isEmpty && <p className="empty">{nothingHere}</p>}
           </section>
           <footer className="status">
             <span>{total !== null && list.count(total)}</span>

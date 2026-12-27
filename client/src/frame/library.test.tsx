@@ -7,7 +7,7 @@ import type { StateAnswer } from "../core/read/state.ts";
 import { rightsOf, type Team } from "../core/rights.ts";
 import type { Client } from "../host/tab.ts";
 import { Library } from "./library.tsx";
-import { noticesOf, type Situation, summaryOf } from "./notices.ts";
+import { expectsList, noticesOf, type Situation, summaryOf } from "./notices.ts";
 import type { Frame } from "./place.ts";
 import type { Updates } from "./update.ts";
 
@@ -287,6 +287,7 @@ describe("a device that cannot start offline yet", () => {
     expect(says({}, [row({})], "none", false)).toBe(true);
     expect(says({}, [])).toBe(true);
     expect(says({}, [row({}), loading])).toBe(true);
+    expect(says({}, [row({ shown: false, whole: false })])).toBe(true);
     expect(says({}, [row({}), row({ ...loading, whole: true })])).toBe(false);
   });
 
@@ -306,6 +307,37 @@ test("the content says what became of the library", () => {
   expect(shown({}, [row({ shown: false })])).toContain("when the library is loaded");
   expect(shown({}, [row({ shown: false })])).not.toContain("All entries");
   expect(shown({}, [row({ state: "halted" })])).toContain("Ask the operator of the server");
+});
+
+describe("the first list", () => {
+  const loading = row({ shown: false, whole: false, loading: { cursor: 25, goal: 100 } });
+  const expects = (state: Partial<StateAnswer>, onScreen?: LibraryRow, known = [loading]) =>
+    expectsList(stateWith(state), known, onScreen);
+
+  test("is expected before the libraries are known, and while the one on the screen loads", () => {
+    expect(expects({}, undefined, [])).toBe(true);
+    expect(expects({}, loading)).toBe(true);
+    expect(expects({ online: false, diskFull: true }, loading)).toBe(true);
+  });
+
+  test("does not come to a client that is too old for the server", () => {
+    expect(expects({ tooOld: true }, undefined, [])).toBe(false);
+    expect(expects({ tooOld: true }, loading)).toBe(false);
+  });
+
+  test("does not come after the session has ended", () => {
+    expect(expects({ session: "ended" }, undefined, [])).toBe(false);
+    expect(expects({ session: "ended" }, loading)).toBe(false);
+  });
+
+  test("does not come for a library that has stopped", () => {
+    expect(expects({}, row({ ...loading, state: "halted" }))).toBe(false);
+  });
+
+  test("does not come when the server gives the device no library", () => {
+    const refused = (["hidden", "lost"] as const).map((state) => row({ ...loading, state }));
+    expect(expects({}, undefined, refused)).toBe(false);
+  });
 });
 
 test("a notice is on the page with the button that helps", () => {

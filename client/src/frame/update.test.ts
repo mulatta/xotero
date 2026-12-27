@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { known } from "../../test/rows.ts";
 import type { Word } from "../sw/words.ts";
-import { type Updates, updates } from "./update.ts";
+import { storeAfterList, type Updates, updates } from "./update.ts";
 
 const HOUR = 3_600_000;
 const SOON = 60_000;
+const WITHOUT_LIST = 180_000;
+const live = () => null;
 
 class Installing extends EventTarget {
   state = "installing";
@@ -205,12 +207,91 @@ describe("the files of the client", () => {
     end();
   });
 
+  test("are known to a tab that takes the worker which another tab stored", async () => {
+    await settled();
+    expect(shown.hasFiles.get()).toBe(false);
+    registration = new Registration();
+    registration.active = new Installing();
+    await shown.store();
+    expect(shown.hasFiles.get()).toBe(true);
+    expect(site.asked).toBe(0);
+  });
+
   test("are never on a device whose browser has no worker", async () => {
     vi.stubGlobal("navigator", {});
     const next = updates("this build", () => true);
     const end = next.start();
     await settled();
     expect(next.hasFiles.get()).toBe(false);
+    end();
+  });
+});
+
+describe("the files of a first visit", () => {
+  test("are not asked for while the first list is not there", async () => {
+    storeAfterList(shown, false, live);
+    await vi.advanceTimersByTimeAsync(WITHOUT_LIST - 1_000);
+    expect(site.asked).toBe(0);
+    expect(registration).toBeUndefined();
+    expect(shown.hasFiles.get()).toBe(false);
+  });
+
+  test("are asked for once the first list is there", async () => {
+    const end = storeAfterList(shown, false, live);
+    await vi.advanceTimersByTimeAsync(SOON);
+    end();
+    storeAfterList(shown, true, live);
+    await settled();
+    expect(site.asked).toBe(1);
+    installed();
+    expect(shown.hasFiles.get()).toBe(true);
+    await vi.advanceTimersByTimeAsync(WITHOUT_LIST);
+    expect(site.asked).toBe(1);
+  });
+
+  test("are asked for after three minutes without a list", async () => {
+    storeAfterList(shown, false, live);
+    await vi.advanceTimersByTimeAsync(WITHOUT_LIST);
+    expect(site.asked).toBe(1);
+    expect(registration?.installing).toBeInstanceOf(Installing);
+  });
+
+  test.each([null, "signing out", "deleted by order"] as const)(
+    "are not asked for after the page left the account: %s",
+    async (why) => {
+      const end = storeAfterList(shown, false, () => why);
+      end();
+      await vi.advanceTimersByTimeAsync(HOUR / 2);
+      expect(site.asked).toBe(0);
+    },
+  );
+
+  test("are asked for when the database of the tab was replaced before the list", async () => {
+    let ended: "another copy" | null = null;
+    const end = storeAfterList(shown, false, () => ended);
+    ended = "another copy";
+    end();
+    await settled();
+    expect(site.asked).toBe(1);
+  });
+
+  test("are not asked for by a look that the user did not ask for", async () => {
+    storeAfterList(shown, false, live);
+    window.dispatchEvent(new Event("online"));
+    await shown.look();
+    expect(site.asked).toBe(0);
+    expect(registration).toBeUndefined();
+  });
+
+  test("are asked for at once when the user looks for the update", async () => {
+    const end = storeAfterList(shown, false, live);
+    await shown.look(true);
+    expect(site.asked).toBe(1);
+    expect(shown.stage.get()).toBe("looking");
+    installed();
+    says({ is: "active", build: "the next build", isFirst: true });
+    expect(shown.stage.get()).toBe("ready");
+    expect(shown.hasFiles.get()).toBe(true);
     end();
   });
 });

@@ -1,4 +1,4 @@
-import type { Live } from "../host/tab.ts";
+import type { Client, Live } from "../host/tab.ts";
 import type { Looks, Order, Word } from "../sw/words.ts";
 import type { Stage } from "./notices.ts";
 
@@ -6,6 +6,8 @@ const AGAIN = 3_600_000;
 const SOON = 2_000;
 const FREE_AGAIN = 250;
 const LATE = 10_000;
+// The gate allows a first load 3 minutes.
+const WITHOUT_LIST = 180_000;
 
 // The browser asks these listeners before a tab closes. A tab in which one objects is not free to load again.
 export const isFree = () => window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
@@ -15,8 +17,26 @@ export interface Updates {
   readonly hasFiles: Live<boolean>;
   start(): () => void;
   store(): Promise<void>;
-  look(): Promise<void>;
+  look(isAsked?: boolean): Promise<void>;
   take(): void;
+}
+
+export function storeAfterList(
+  updates: Pick<Updates, "store">,
+  isOver: boolean,
+  ended: Client["ended"],
+): () => void {
+  if (isOver) {
+    void updates.store();
+    return () => {};
+  }
+  const late = setTimeout(() => void updates.store(), WITHOUT_LIST);
+  return () => {
+    clearTimeout(late);
+    if (ended() === "another copy") {
+      void updates.store();
+    }
+  };
 }
 
 export function updates(build: string, mayReload: () => boolean): Updates {
@@ -86,7 +106,7 @@ export function updates(build: string, mayReload: () => boolean): Updates {
   // A browser drops a registration whose first worker did not install, and register() brings it back.
   const failed = () => {
     if (retry === undefined) {
-      retry = setTimeout(look, pause);
+      retry = setTimeout(lookAgain, pause);
       pause = Math.min(2 * pause, AGAIN);
     }
   };
@@ -118,6 +138,7 @@ export function updates(build: string, mayReload: () => boolean): Updates {
     };
     found.addEventListener("updatefound", follow);
     follow();
+    lookForFiles();
     offer();
   };
   const hear = ({ data: word, ports }: MessageEvent<Word>) => {
@@ -155,7 +176,8 @@ export function updates(build: string, mayReload: () => boolean): Updates {
       return undefined;
     }
   };
-  const look = async () => {
+  const look = async (isAsked = false) => {
+    isKept ||= isAsked;
     if (stage !== "none") {
       return;
     }
@@ -169,6 +191,7 @@ export function updates(build: string, mayReload: () => boolean): Updates {
     }
     offer();
   };
+  const lookAgain = () => void look();
 
   return {
     stage: { get: () => stage, subscribe },
@@ -181,12 +204,12 @@ export function updates(build: string, mayReload: () => boolean): Updates {
         lookForFiles();
       });
       document.addEventListener("visibilitychange", offer);
-      window.addEventListener("online", look);
-      const looking = setInterval(look, AGAIN);
+      window.addEventListener("online", lookAgain);
+      const looking = setInterval(lookAgain, AGAIN);
       return () => {
         workers?.removeEventListener("message", hear);
         document.removeEventListener("visibilitychange", offer);
-        window.removeEventListener("online", look);
+        window.removeEventListener("online", lookAgain);
         clearInterval(looking);
         clearTimeout(retry);
         endWaits();

@@ -26,13 +26,7 @@ function Entry({ place, frame }: { place: Exclude<Place, { at: "open" }>; frame:
 export function App({ frame, updates }: { frame: Frame; updates: Updates }) {
   const place: Place = useLive(frame.place) ?? { at: "starting" };
   const stage = useLive(updates.stage);
-  const isStored = place.at === "open" && place.state.get()?.stored === true;
   useEffect(() => updates.start(), [updates]);
-  useEffect(() => {
-    if (isStored) {
-      void updates.store();
-    }
-  }, [isStored, updates]);
 
   if (place.at === "open") {
     return <Library place={place} frame={frame} updates={updates} />;

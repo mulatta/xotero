@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { LibraryId, RecordId } from "../src/api/generated.ts";
 import type { Draft, Many } from "../src/core/command.ts";
 import type { AnnotationRow } from "../src/core/read/annotations.ts";
@@ -145,10 +145,15 @@ declare global {
 
 window.readerOfTrial = trial;
 
-export function Content({ client, row }: ContentProps) {
+export function Content({ client, row, onListed }: ContentProps) {
   const [attachment, setAttachment] = useState<RecordId | null>(null);
   slow(client);
   shown = { client, row, open: setAttachment };
+  useEffect(() => {
+    if (row.shown) {
+      onListed();
+    }
+  }, [row.shown, onListed]);
   return (
     <>
       <p>{row.shown ? "The library is loaded" : "The library loads"}</p>

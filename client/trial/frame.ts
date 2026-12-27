@@ -7,7 +7,8 @@ import { call } from "../src/api/call.ts";
 import type { Command, LibraryId, RecordId } from "../src/api/generated.ts";
 import { nextEdits } from "../test/migrations/next.ts";
 import { askPage, type Context, type Tab } from "./browser.ts";
-import { limits, until } from "./limits.ts";
+import { programIn } from "./devices.ts";
+import { type Limit, limits, until } from "./limits.ts";
 import { addressOf } from "./place.ts";
 import { closeServer, listen, originOf } from "./proxy.ts";
 import { buildClient, Way } from "./site.ts";
@@ -50,6 +51,11 @@ const names = [
   "a stored copy that stays",
   "a file that is being stored",
   "a device that is not ready",
+  "the first list comes first",
+  "a first visit that is too old",
+  "a first visit whose session ends",
+  "a first visit that gets no library",
+  "the worker of another tab",
 ] as const;
 type Name = (typeof names)[number];
 const heading = (tab: Tab, name: string | RegExp) =>
@@ -97,6 +103,7 @@ const folders = {
   worker: inWork("worker"),
   broken: inWork("broken"),
   slow: inWork("slow"),
+  hasty: inWork("hasty"),
 };
 const speaking = (n: number) =>
   both(
@@ -120,6 +127,10 @@ const builds: Record<keyof typeof folders, () => Plugin[]> = {
   broken: both(
     withScreen,
     replaced(/src\/main\.tsx$/, "const root =", 'throw new Error("a broken build");\nconst root ='),
+  ),
+  hasty: both(
+    withScreen,
+    replaced(/src\/frame\/update\.ts$/, /WITHOUT_LIST = \w+/, "WITHOUT_LIST = 3e3"),
   ),
 };
 for (const name of Object.keys(folders) as (keyof typeof folders)[]) {
@@ -162,12 +173,15 @@ class Scenario extends Trial {
     return tab.getByText("The library is loaded").waitFor({ timeout: limits.sync });
   }
 
-  async kept(tab: Tab): Promise<void> {
-    await until("a stored client", () =>
-      tab.evaluate(async () => {
-        const found = await navigator.serviceWorker.getRegistration();
-        return found?.active?.state === "activated";
-      }),
+  async kept(tab: Tab, limit: Limit = "page"): Promise<void> {
+    await until(
+      "a stored client",
+      () =>
+        tab.evaluate(async () => {
+          const found = await navigator.serviceWorker.getRegistration();
+          return found?.active?.state === "activated";
+        }),
+      limit,
     );
   }
 
@@ -473,12 +487,21 @@ async function killedUpdate(at: Scenario): Promise<void> {
 }
 
 async function updateWaits(at: Scenario): Promise<void> {
+  at.site.folder = folders.hasty;
   const page = at.way.hold(/^GET .*\/changes$/);
   await at.launch();
   const one = await at.tab();
   await at.signIn(one);
   await at.kept(one);
   await page.caught;
+  at.holds(
+    (await one.getByText("The library loads").count()) === 1,
+    "a page without a list stores the client after a while",
+  );
+  at.holds(
+    (await notReady(one).count()) === 1,
+    "a device with the client and without its list cannot start offline yet",
+  );
   const saving = at.use(one, "create", "slow 0");
   saving.catch(() => {});
   at.site.folder = folders.second;
@@ -507,7 +530,7 @@ async function updateWaits(at: Scenario): Promise<void> {
   at.holds((await at.build(two)) === seen, "a visible tab is not updated without a question");
   await at.show(two, false);
   await Promise.all([one, two].map((tab) => onBuild(at, tab, folders.third)));
-  const [first, second, third] = [folders.first, folders.second, folders.third].map(nameOf);
+  const [first, second, third] = [folders.hasty, folders.second, folders.third].map(nameOf);
   const builds = (await one.evaluate(() => caches.keys())).filter((name) => /:build:/.test(name));
   at.holds(
     builds.length === 2 && !builds.join().includes(`${first}`),
@@ -763,13 +786,20 @@ async function notReadyYet(at: Scenario): Promise<void> {
   at.site.folder = packaged;
   const page = at.way.hold(/^GET .*\/changes$/);
   await at.launch();
+  await at.context.addInitScript(notesTheList);
   const tab = await at.tab();
   await at.signIn(tab);
   await page.caught;
-  await at.kept(tab);
   await notReady(tab).waitFor();
   await at.picture(tab, "not-ready-offline");
   page.release();
+  await at.kept(tab);
+  const list = await tab.evaluate(() => window.listAtRegister);
+  at.holds(
+    list?.rows === 0 && list.empty?.startsWith("This library is empty.") === true,
+    "the list says that it is empty when the page stores the client",
+    list,
+  );
   await notReady(tab).waitFor({ state: "hidden" });
   await synced(tab);
 
@@ -783,6 +813,137 @@ async function notReadyYet(at: Scenario): Promise<void> {
   await tab.getByRole("button", { name: /^Rivers Loading/ }).waitFor();
   at.holds((await notReady(tab).count()) === 0, "a new library does not bring the line back");
   more.release();
+}
+
+function notesTheList(): void {
+  if (typeof ServiceWorkerContainer === "undefined") {
+    return;
+  }
+  const { register } = ServiceWorkerContainer.prototype;
+  ServiceWorkerContainer.prototype.register = function (...given: Parameters<typeof register>) {
+    window.listAtRegister ??= {
+      rows: document.querySelectorAll("tr[data-record]").length,
+      empty: document.querySelector(".library-list .empty")?.textContent ?? null,
+    };
+    return register.apply(this, given);
+  };
+}
+
+async function listFirst(at: Scenario): Promise<void> {
+  at.site.folder = packaged;
+  const papers = Array.from({ length: 3 }, (_, n) => ({ item: newId(), title: `Paper ${n}` }));
+  await createAt(at.user, papers);
+  const page = at.way.hold(/^GET .*\/changes$/);
+  await at.launch();
+  await at.context.addInitScript(notesTheList);
+  const tab = await at.tab();
+  await at.signIn(tab);
+  await page.caught;
+  await tab.getByText("The entries appear when the library is loaded.").waitFor();
+  await sleep(3_000);
+  const found = await tab.evaluate(async () => {
+    return (await navigator.serviceWorker.getRegistration()) !== undefined;
+  });
+  at.holds(
+    !found && !at.site.asked.includes("/sw.js"),
+    "the client is not stored while the first list loads",
+    { found, asked: at.site.asked.filter((path) => !path.startsWith("/assets/")) },
+  );
+  await notReady(tab).waitFor();
+  page.release();
+  await tab.locator("tr[data-record]").first().waitFor({ timeout: limits.sync });
+  await at.kept(tab);
+  const list = await tab.evaluate(() => window.listAtRegister);
+  at.holds(
+    list !== undefined && list.rows > 0,
+    "the list shows a row when the page stores the client",
+    list,
+  );
+  await notReady(tab).waitFor({ state: "hidden" });
+}
+
+async function firstVisit(at: Scenario): Promise<{ tab: Tab; page: { release: () => void } }> {
+  const page = at.way.hold(/^GET .*\/changes$/);
+  await at.launch();
+  const tab = await at.tab();
+  await at.signIn(tab);
+  await page.caught;
+  await tab.getByText("The library loads").waitFor();
+  return { tab, page };
+}
+
+async function tooOldAtFirst(at: Scenario): Promise<void> {
+  const { tab, page } = await firstVisit(at);
+  at.site.folder = folders.second;
+  at.way.lowest = 2;
+  page.release();
+  await at.notice(tab, "This version is too old for the server");
+  await until("the look of the client after a 426", () => at.site.asked.includes("/sw.js"), "look");
+  await tab.getByRole("button", { name: "Update now" }).waitFor();
+  await press(tab, "Update now");
+  await onBuild(at, tab, folders.second);
+}
+
+async function endedAtFirst(at: Scenario): Promise<void> {
+  const { tab, page } = await firstVisit(at);
+  await (await accountPage(at.user)).end();
+  page.release();
+  await at.notice(tab, "You are signed out");
+  await at.kept(tab, "look");
+  at.holds(
+    (await tab.getByText("The library loads").count()) === 1,
+    "a page whose session ended stores the client without a list",
+  );
+}
+
+async function noLibraryAtFirst(at: Scenario): Promise<void> {
+  const { tab, page } = await firstVisit(at);
+  at.way.refuses = { what: /\/changes(\?|$)/, status: 404 };
+  page.release();
+  await at.kept(tab, "look");
+  at.holds(
+    at.way.answers.some((answer) => /\/changes 404$/.test(answer)) &&
+      (await tab.getByText("The library is loaded").count()) === 0,
+    "a page whose library the server refuses stores the client without a list",
+    at.way.answers.filter((answer) => /\/changes /.test(answer)),
+  );
+}
+
+async function workerOfAnotherTab(at: Scenario): Promise<void> {
+  const { library } = await programIn(stage, at.user);
+  const groups = await stage.groupsOf(at.user);
+  const rules = { libraryEditing: "members", fileEditing: "members" };
+  await groups("POST", "", { groupID: crypto.randomUUID(), name: "Rivers", ...rules });
+  const page = at.way.hold(new RegExp(`^GET /v1/libraries/${library}/changes$`));
+  await at.launch();
+  await at.context.addInitScript(notesTheList);
+  const one = await at.tab();
+  await at.signIn(one);
+  await page.caught;
+  const two = await at.tab();
+  await at.isOpen(two);
+  await press(two, /^Rivers/);
+  await at.loaded(two);
+  await at.kept(two);
+  const [first, second] = await Promise.all(
+    [one, two].map((tab) => tab.evaluate(() => window.listAtRegister !== undefined)),
+  );
+  at.holds(!first && second === true, "only the tab with its list has stored the client", {
+    first,
+    second,
+  });
+  at.holds(
+    (await one.getByText("The library loads").count()) === 1 && (await notReady(one).count()) === 1,
+    "a tab without its list is not ready when another tab stores the client",
+  );
+  page.release();
+  await at.loaded(one);
+  await at.becomesEqual(
+    () => notReady(one).count(),
+    0,
+    "a tab that takes the worker of another tab knows that the client is stored",
+    "look",
+  );
 }
 
 async function accountPage(user: string) {
@@ -1182,6 +1343,7 @@ async function firstInstallFails(at: Scenario, missing = /\.bcmap$/): Promise<Ta
   const tab = await at.tab();
   await at.signIn(tab);
   await at.loaded(tab);
+  await until("a try of the first install", () => at.site.asked.some((path) => missing.test(path)));
   await until("the end of the first install", () =>
     tab.evaluate(async () => (await navigator.serviceWorker.getRegistration()) === undefined),
   );
@@ -1368,6 +1530,11 @@ const scenarios: Partial<Record<Name, (at: Scenario) => Promise<void>>> = {
   "a stored copy that stays": copyThatStays,
   "a file that is being stored": fileBeingStored,
   "a device that is not ready": notReadyYet,
+  "the first list comes first": listFirst,
+  "a first visit that is too old": tooOldAtFirst,
+  "a first visit whose session ends": endedAtFirst,
+  "a first visit that gets no library": noLibraryAtFirst,
+  "the worker of another tab": workerOfAnotherTab,
 };
 await stage.run(scenarios, (name) => new Scenario(name));
 report(given, [stage], [JSON.stringify(numbers, null, 1)]);
