@@ -200,9 +200,27 @@ size, and the greeting that PDF.js sends from its worker by itself.
 **The reader.** `paper.test.ts` reads the letters, the links and the headings of the pages in
 `client/test/papers.ts`: two columns, vertical text, text from right to left, a rotated page, a page
 whose crop box does not begin at zero, and a scan. Their font comes from `client/test/font.ts`. Each
-letter is a full rectangle, so its ink ends where the letter does. `book.test.ts` replaces the worker
-and covers the order of the work, a page that never ends, a server that is away, and a file that
-arrives as a whole while it is open. `ranges.test.ts` covers the reads by range. The tests in
+letter is a full rectangle, so its ink ends where the letter does. `headsLast` in the same file has two
+pages with two columns, a picture without text, and a head and a foot that the file has after the
+columns. On it, and on two columns with gaps at one height, `paper.test.ts` holds that the letters
+keep the order of the file and that the search counts what the reader shows. It holds what a drag
+takes there: nothing inside the picture, the caption from where a way out of the picture first comes
+on text, and nothing of the column beside the one it runs down. A new highlight and one with an
+`order` of the older client stand in the list as their letters do. `ends.test.ts` reads the way of a
+drag on pages made by hand. It holds where a place is on text, for lines of two heights and for
+lines that run down or from right to left. A drag whose ends are on text takes what the file has
+between the nearest letters, on one page and over three, also beside a bullet without a width. A
+selection that begins beside such a bullet has a box with an area, and its ends are letters of
+lines that have an area. A drag that touches no text gives nothing, also on a page with a line that
+has no height or no letter with a width, and so does a drag that touches only blanks. A drag that
+comes on text begins at the first such place and ends at the last, also when one quick move crosses
+a line or cuts a corner beside it. One quick move over pages counts each part on the page that it
+lies on, also a page between two scans, and the place where it passes from one page to the other
+only on the lower one, in both directions. A way that is read in parts gives
+what the whole way gives. A page that cannot be read has no text to touch, and a page whose letters
+do not come keeps no drag waiting that began and ended on text of other pages. `book.test.ts`
+replaces the worker and covers the order of the work, a page that never ends, a server that is away,
+and a file that arrives as a whole while it is open. `ranges.test.ts` covers the reads by range. The tests in
 `client/src/reader` hold the form of a position, the selection, the search, the layout of the pages, the
 list, and changes that follow each other fast. Drawing, pointers and the keyboard are left to the [trial in a
 browser](#the-pdf-reader-in-a-browser).
@@ -1718,6 +1736,29 @@ and opens the reader. [`papers.ts`](../client/trial/papers.ts) makes the files. 
   the early ones.
 - **The mouse.** It moves and widens an area, selects a word and a line, copies them, and follows a link
   inside the file, a small page and a row of the list. A highlight that is too long is refused.
+- **What a drag takes.** The file has the heads and feet after the columns, and the trial stores one
+  highlight as the older client stored it, with an `order` at letter 12. A drag inside the picture
+  selects nothing at 100 %: no box, no bar, and Ctrl+C leaves the clipboard alone. With a tool at
+  35 % it marks nothing. One quick move from the far margin to the end of the caption copies the
+  caption. A drag from the picture down to the caption and along it copies the caption from the letter
+  under the place where it came down. A drag from the margin into the picture selects nothing. Three
+  clicks on the last letter of the caption copy the caption. With the text cursor, a click in the
+  margin beside a line and Shift with the right arrow copy the first letters of that line. The search
+  counts one match of a phrase that runs from the last line of the columns into the head, shows it and
+  copies it. A phrase that the file does not have in that order is not found and not shown. A
+  highlight from the picture down to the first letter of the caption and along it has the caption as
+  its text, one box on its line and an `order` at letter 0. The list has it before the older
+  highlight, whose stored fields and drawn place do not change. Over the page break, one quick move
+  between two white places selects nothing, and one from a white place of the first page to a word of
+  the second copies from the foot that it crosses. A highlight from the last line of the first page to
+  the first line of the second has what the file has between them, one box on each of its four lines,
+  and an `order` at the place of its first letter in the file, as a highlight of that word has. A
+  highlight that begins in the blank before a word has an `order` at that word. A drag on a page
+  whose text cannot be read brings the notice about it.
+- **Where the keys go.** In a file whose pages have the labels 1, 2, 1 and 2, Enter in the page number
+  inside the third page leads to the top of that page, and a typed 2 leads to the second page. The
+  typed number of the page that is shown leads to its top. After "Highlight" in the bar of a selection
+  and after Escape in a comment the pages have the focus, and the comment is stored.
 - **A comment.** A text that is too long stays in its field, and the reader asks before it closes. The
   notice about it comes above the next annotation while the mouse is down on that one, and the click still
   counts. A text

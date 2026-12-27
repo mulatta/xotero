@@ -2421,6 +2421,44 @@ with Hebrew or Arabic it takes these letters, because PDF.js puts a line with tw
 order. A scan has no letters. It takes notes, text, areas
 and drawings, but no highlight.
 
+**A selection** has two ends and marks the letters that the file has between them. `glyphs.ts`
+keeps the lines of a page in the order of the file, and the letters of a line in the order of
+reading. The selection, the text cursor, the search, and the `order` of an annotation count letters
+in that order. A selection over a page break takes the rest of the first page and the beginning of
+the next as the file has them. A head that the file stores after its columns is therefore among
+them. Two clicks take the word and three clicks the line of the letter under the pointer.
+
+A drag is the way of the pointer, in the units of each page (`ends.ts`). A place is on text when it
+is at most one height of a line above or below that line, and at most two heights before or after
+it. The height is that of the line's own box, so the same way selects the same letters at every
+zoom. A line runs the way of its first letter that has a width, and so do the boxes of a
+selection on it and of the highlight made from it. A line without a height, or without a letter
+that has a width, has no such place. The selection begins at the first place of the way that is on
+text and ends at the last one. Each of the two takes the nearest letter of a line that has such
+places, and a distance above or below a line counts three times. A drag whose way is never on
+text, or whose selection holds only blanks, selects nothing: the reader shows no bar for it, copies
+nothing and makes no highlight.
+
+Between two events of the pointer the way is the straight line between them, so one quick move
+counts each line that it crosses. Where the two events lie on different pages, the line is cut
+where it passes from one page to the next, and each part counts on the page that it lies on, also
+on a page between the two. The gap under a page belongs to that page, and the place where the line
+passes from one page to the other belongs to the lower one, as for a single place. A page whose
+letters cannot be read has no text for a drag. While the pointer is on such a page the reader says
+that the page could not be read, and selects and marks nothing new. The ends of a drag are found
+without waiting for the letters of a page where the way passes after its first place on text and
+before its last. To copy or mark a selection over three pages, the reader waits for the letters of
+the middle page, and so does a selection whose two ends hold only blanks.
+
+The text, the boxes and the `order` of a highlight come from the same letters, so the record agrees
+with what was marked. The `order` counts the first letter of the highlight that is not blank, which
+is the first letter with a box.
+
+**The focus.** "Highlight" and "Underline" in the bar of a selection, and Escape in a comment, give
+the focus to the pages, so the keys go on there. Enter in the field of the page number, before
+anything is typed into it, leads to the top of the page in the window. A typed label leads to the
+first page that has it.
+
 #### The annotations
 
 An annotation is a record under its attachment. The server stores its fields as text and does not
