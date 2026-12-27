@@ -513,7 +513,7 @@ async function works(at: Trial, tab: Tab): Promise<void> {
   await drop(tab, ".drop", "Alone.txt");
   await tab.getByText("1 file added").waitFor();
   await shows(tab, "Alone.txt", "Alpha deltas", "Beta rivers");
-  await pane.getByText("7 B").waitFor();
+  await pane.getByText("7 B", { exact: true }).waitFor();
   await press(tab, "Add to collection");
   await tab.getByRole("option", { name: "Water", exact: true }).click();
   await press(tab, "Add");
