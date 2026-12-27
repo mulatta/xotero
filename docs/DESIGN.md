@@ -407,7 +407,7 @@ memory hold them after the earlier commands of the request. The decision
 computes the [digest](API.md#digest-of-a-purge) of all their cells. When it
 is the digest that the command names, every one of these records gets its
 tombstone under one number. When it differs, the purge is `conflict` and
-deletes none of them. So a deletion for good on one device cannot delete
+deletes none of them. So a permanent deletion on one device cannot delete
 the notes and files of an item that another device changed in the meantime:
 the change gives the item another digest, and the item keeps everything
 below it. The decision also refuses a purge when it has not read every cell
@@ -1280,7 +1280,7 @@ these functions in a browser.
 | `library/` | The screens of a library: its sidebar, its list, the entry beside the list, and the edits that they make |
 | `note/` | The text of a note: its parser, its editor, its images and the comparison of two texts |
 | `reader/` | The [PDF reader](#the-pdf-reader) and its annotations |
-| `ui/` | The button, the menu, the dialog and the notice, in the style of shadcn/ui. `ui/live.ts` has the hooks that read a value of the tab, and `ui/press.ts` knows when the mouse is down. `ui/typing.ts` holds [what a user types](#what-a-user-types) until the device has it. `ui/form.ts` holds what is typed into a dialog until its button saves it. `ui/texts.ts` and `ui/format.ts` have the [words](#words) that several screens use, and `ui/unsaved.ts` says where the text of a save is now, or why it was not saved. `ui/late.tsx` shows that a part did not load |
+| `ui/` | The button, the menu, the dialog and the notice, in the style of shadcn/ui. `ui/live.ts` has the hooks that read a value of the tab, and `ui/press.ts` knows when the mouse is down. `ui/typing.ts` holds [what a user types](#what-a-user-types) until the device has it. `ui/form.ts` holds what is typed into a dialog until its button saves it. `ui/texts.ts` and `ui/format.ts` have the [words](#words) that several screens use, and `ui/unsaved.ts` says where the text of a save is now, or why it was not saved. `ui/selection.ts` is the selection of rows that the list of entries and the list of annotations share, and `ui/slices.ts` cuts many commands into edits of 200. `ui/late.tsx` shows that a part did not load |
 | `sw/` | The service worker |
 
 `client/src/imports.test.ts` holds the table of the imports that each module may have. It also
@@ -1447,7 +1447,7 @@ uses no other question.
   records of every kind.
 - Each order of the list has an index on `entry`. SQLite then sorts no rows, except to put the
   notes and files without a parent among the items.
-- Each row of `family` has `seen`, which a deletion for good has to name, and `above`, the
+- Each row of `family` has `seen`, which a permanent deletion has to name, and `above`, the
   row of the same answer that the record is below. A record that was asked for and has no
   such row has `null`.
 
@@ -2103,7 +2103,7 @@ or discarded.
   dialog. While they ask, the rest of the dialog is `inert`.
 - Chromium closes a dialog at the second Escape without asking the page. `Dialog` then opens it again.
 - While the dialog waits for the answer to its button, its fields take no input. In the dialog of a group they
-  take none under an open question either. "Delete for good" and "Leave" therefore have no text to drop.
+  take none under an open question either. "Delete permanently" and "Leave" therefore have no text to drop.
 - When the user loses the right to a change of the group, a field with a typed text stays without its button
   and takes no input. The text can be copied, and it goes when the dialog discards it.
 - An answer that comes after its dialog was closed changes no other dialog. Each dialog of a library clears only
@@ -2143,7 +2143,7 @@ One thing has one name on every screen:
 | Relation | What connects two items |
 | Member | Somebody in a group. An account is what signs in |
 | Move to the trash, restore | What can be undone, also for an annotation in the reader |
-| Delete, for good | What cannot be undone |
+| Delete, permanently | What cannot be undone |
 | Remove | To take something out of a set: a tag, a relation, a member of a group, an item of a collection |
 | Waits for the server | A change or a file that the server does not have yet |
 | Needs your decision | A change that the server or the device refused |
@@ -2262,7 +2262,7 @@ without one. Nothing opens with Control or Shift, on the head, or with several s
 double click also opens nothing on a row that was one of several selected rows before its first
 click. The key Tab leads from the list, past the heads of its columns, into the entry beside it.
 
-The list opens nothing itself. `view.tsx` holds one `Wish` of `library/selection.ts`. A wish names a
+The list opens nothing itself. `view.tsx` holds one `Wish` of `ui/selection.ts`. A wish names a
 record, says whether to write into it or to open it, and says where it stands: it waits, it is
 allowed, or it is gone. A double click names the row under the pointer. Enter names the one
 selected row at its key down, or, when earlier keys of the list still wait, the row that they leave
@@ -2286,6 +2286,10 @@ that it belongs to. A right click on another row therefore closes the menu and o
 that row. Only the button of a `MenuButton` is left out, because its own click closes the menu.
 Escape, Tab and a choice give the focus back to what had it when the menu opened.
 
+**The bar above the list** has the actions for the selection. "Move to the trash" and "Restore" are
+icons. Each has its words as its name and as its `title`. "Delete permanently" is a word. The
+buttons are disabled while nothing is selected. The menu of a row says each action in words.
+
 **The entry beside the list.** One answer brings all of it but the titles of the related items. A
 second question brings those. Until its answer is here, the list of the related items has
 `aria-busy`, because a list that still loads looks like the list of an item without relations.
@@ -2304,8 +2308,9 @@ of its own, so a change of the type deletes no value. A field that the new type 
 longer shown, and a dialog names the filled ones first. They are back when the type is changed
 back.
 
-**Many records at once.** `library/edits.ts` sends them in edits of 200 commands. A deletion
-for good counts the records that its commands take, so an edit of it takes about 200 records and
+**Many records at once.** `library/edits.ts` sends them in edits of 200 commands, which
+`slicesOf` in `ui/slices.ts` cuts. A permanent
+deletion counts the records that its commands take, so an edit of it takes about 200 records and
 can hold fewer commands. Another edit can
 come between two of them, and a full disk stops the rest. The message says how many were changed.
 One such change begins when the one before is stored, so a second click finds nothing left to do.
@@ -2317,10 +2322,10 @@ note or file alone shows it with its item and not in the library.
 
 A restore also writes the cell `trashed` of everything below the record, with the value that it has.
 Each of them gets a new version. A refused restore that the user takes again in [Changes to
-decide](#changes-to-decide) does the same. A deletion for good that another device made before it
+decide](#changes-to-decide) does the same. A permanent deletion that another device made before it
 knew of the restore then names old versions, and the server refuses it.
 
-**A deletion for good.** The dialog names only records that are in the trash at that moment, and
+**A permanent deletion.** The dialog names only records that are in the trash at that moment, and
 counts what goes with them. `purge` in `library/edits.ts` sends one `record.purge` for each chosen
 record that has no chosen record above it. The draft names the cells of that record and, in
 `below`, the cells of every record below it, as `family` gave them. The [server takes all of them
@@ -2636,21 +2641,114 @@ until it fits. A highlight that is too long is refused, and the user marks a sho
 
 The reader offers a change of an annotation only to the one who made it. The server does not check this.
 It lets every member who may change records change the annotations of others, as
-[ADR 1005](adr/1005-accounts-and-devices.md) decides. "Move to the trash" does the same as in the library, so a change that somebody made at the same time
-stays readable. The list has the annotations in the trash at its end, with "Restore" and "Delete for good".
+[ADR 1005](adr/1005-accounts-and-devices.md) decides.
+
+**The selection.** The list of the annotations works by selection, with the model of the
+[list of entries](#the-library) in `ui/selection.ts`. A click selects one annotation, Shift reaches
+from the last one, and Control or Command adds one or takes it out. The arrows, Home, End, Page Up,
+Page Down, Space and Control+A do what they do in the list of entries. The page shows which
+annotations are selected. A click on an annotation without Shift, Control or Command takes the page
+to it. One of these keys takes the page to an annotation when the key leaves it selected alone and
+it was not selected alone before. Space takes the page there also when the annotation was already
+selected alone. After a removal the list scrolls to the next annotation, and the page stays where
+it is. A click on a mark of the page selects that mark alone.
+
+`Chosen` in `reader/chosen.ts` is the selection: one part of the list, `alive` or `deleted`, and
+the rows of that part. `Open` in `reader/reader.tsx` holds it, and the pages, the list and the trash
+of the list read it. A selection has annotations of one part only, so no press moves some to the
+trash and restores others. `settledOf` takes out what the part no longer shows, and `Open` stores
+the result. So an annotation that leaves its part and comes back, because another device restored
+it, is not selected again. A selection of the trash ends when the trash or the list closes. The
+comment and the colour of an annotation can be changed while it is selected alone.
+
+`Chosen` also names the annotation where a range began, by its id. Shift reaches from the place that
+this annotation has when the user presses, so a row that comes back above it adds nothing to the
+range. The anchor is an id or nothing at every step, and only an action of the user makes one: a
+click or Space, with Control or without, and an arrow without Control make their row the anchor,
+Shift without an anchor makes the active row the anchor at the press, or the first row when no row
+is active, Control+A and a key that only moves the focus leave the anchor as it was, and once its
+selection is empty or its annotation leaves the part the anchor is gone until the user makes
+another. So an annotation that leaves and comes back is no more the anchor than it is selected. A
+new annotation is the anchor of its own selection before the list has its row, as described below.
+The list of entries keeps the place of that row as a number in `ui/selection.ts`.
+
+An annotation enters the selection in three ways. The user clicks it or reaches it with a key. The
+user makes it. Or it is the next annotation after a removal from the list, as described below.
+
+The reader selects a new annotation by its id before it sends the edit that makes it. So Escape or
+a click ends this selection like any other, also while the edit waits or the list has no row for
+the annotation yet. Until the list has the row, the active row of the selection has the index -1,
+no control has a target, and the page draws the new mark as selected once the edit is stored.
+`settledOf` gives the row its index when the list has it, and ends the selection when the list
+first has the annotation in the trash. A click or a key in the list starts from nothing while the
+row is missing. An annotation that is not saved is not selected.
+
+The comment of a new note or of a new text takes the focus once, when its field appears in the
+list, and only when the focus is still where the user made the annotation. Whatever the user
+selects before that ends the request.
+
+The annotations in the trash are at the end of the list, under "In the trash". Three controls act
+on the selection:
+
+| Control | Where | What it does |
+| --- | --- | --- |
+| "Move to the trash", an icon | Above the list | Moves the selected annotations to the trash. The key Delete does the same, in the list and on the page |
+| "Restore", an icon | Above the annotations in the trash | Brings the selected annotations back |
+| "Delete permanently", a word | Beside "Restore" | Asks first, and names how many annotations go. The key Delete on an annotation in the trash asks the same |
+
+Each icon has its words as its name and as its `title`. A control is disabled while the selection
+has nothing that the user may change. A library that the user only reads has none of the three.
+"Move to the trash" sends what it sends in the library, so a change that somebody made at the same
+time stays readable.
+
+A press acts on its targets. `targetsOf` makes them when the user presses. They are one command
+for each selected annotation that the user may change, with what the list knew of the annotation
+at that moment. That is its `seen` for a permanent deletion, and the base of its trash state
+otherwise. Nothing reads the selection for that press again. The question before a permanent
+deletion keeps the targets that it asked about. It closes by itself when they are no longer the
+targets of the selection, because the selection changed or because somebody changed one of the
+annotations. `keyOf` in `reader/marks.ts` names a command by what it means, so the order in which
+`seen` lists the cells of an annotation changes nothing. The question and the `Queue` compare
+commands by it.
+
+The targets of one press go out in one edit, or in edits of 200 when there are more, through
+`sendAll` of the reader's `Queue`. A command of an edit that has no answer yet is not sent a second
+time, so two quick presses are one edit. The server answers each command by itself. A refused one
+is a change to decide, and the others count. When an edit is not saved after others of the same
+press were, the notice says how many annotations the press removed and how many it did not. A
+command that the device refused does not count as removed.
+
+After an edit that a press in the list began, the list goes on to the next annotation, or to the
+one before it when there is no next one. That annotation is still in the part of the list where the
+user pressed when the edit ends. One that another device moved to the other part meanwhile is passed
+over. The list reads the buttons of that part once when the edit ends and finds each by the id of
+its annotation. The list goes on only when the focus went nowhere else while the edit waited.
+`remove` in `reader/list.tsx` listens for `focusin` during that time. A focus on
+anything but the control of the press ends the step, also when the user left that other field
+again before the edit ended. A control or a row that goes away fires no `focusin`, so the step
+goes on then. The list gives the row the focus and then scrolls to it with a call of its own,
+because `focus()` scrolls nothing when the row has the focus already. The list selects the row
+only when `document.elementFromPoint` finds the row at its middle. A row that is scrolled out,
+covered or in a closed trash is not selected, and the pages get the focus. So the reader selects
+no row that the user cannot see, and a user who went elsewhere while the edit waited keeps the
+focus and the selection. After the key Delete on the page nothing is selected, unless the user
+selected something else while the edit waited.
+
+The question before a permanent deletion is a dialog inside the reader. React passes the `cancel`
+and the `close` of an inner dialog on to the dialog around it, so the reader takes only its own.
 
 The changes of one reader go out one after the other. Each builds on the one before, also when the
 screen still shows the older value. The list shows a change that the server refused beside the value of
 the server. The user decides it in [Changes to decide](#changes-to-decide), and the list of the
 reader follows that place, because both read the same answer of the device. A refused change of an
-annotation that somebody deleted for good has no row any more, so the list names it at its top. The
+annotation that somebody deleted permanently has no row any more, so the list names it at its top. The
 device does not know to which file such an annotation belonged. Every file of the library therefore
 shows it until the user decides it.
 
 Each change that waits is one entry of the list. A new annotation that the server refused is one
 entry, and each change that the user made to it afterwards is another one below it. So the list has
 as many entries as the sidebar counts for the annotations of the file. One kind of change is
-missing from the list: the deletion of an annotation that is gone for good. The device cannot tell
+missing from the list: the deletion of an annotation that was deleted permanently. The device cannot tell
 that its record was an annotation, so only the place for the changes lists it.
 
 Above these entries the list says how many they are, and "Decide these changes" leads to
@@ -2725,13 +2823,13 @@ address when they begin like a PNG, a JPEG, a GIF or a WebP file and are at most
 not look at the stored content type or the name. No address in a note is ever loaded.
 
 The attachment of an image is below its note. The item of the note does not list it. It goes to the
-trash with the note, and a note that is deleted for good takes its images. The dialog of the
+trash with the note, and a note that is deleted permanently takes its images. The dialog of the
 deletion counts them as files. The server takes only an image below a note, and
 [API.md](API.md#command-types) has its rules. The client sends each image with the type that its
 first bytes show, which is `image/png`, `image/jpeg`, `image/gif` or `image/webp`. A file that the
 server refuses there stays in [Changes to decide](#changes-to-decide) with the sentence "A note
 takes only images, and this file is none." An image that the text no longer names stays below the
-note, and no screen shows it, until the note is deleted for good. An image whose attachment is
+note, and no screen shows it, until the note is deleted permanently. An image whose attachment is
 beside its note, as the client made it before, is still shown in the note, stays a file of the item
 or an entry of its own when the note goes, and is never moved below the note, because no command
 does that. Adding an image counts as opening its file, so the bytes stay on the device after the
@@ -2807,7 +2905,7 @@ it. An edit of a library that the user no longer reaches can be copied and given
 `kept` gives each edit the entry above its entry. The line of an annotation therefore names the
 words under the annotation and its file, such as "Comment of the annotation “…” in “Rivers.pdf”".
 A colour of an annotation or of a tag is shown by its name. A place is stored as JSON, so the line
-says only that the two places differ. The line of an annotation that was deleted for good says that the annotation is no
+says only that the two places differ. The line of an annotation that was deleted permanently says that the annotation is no
 longer on the device.
 
 When the user takes a refused restore again, the client also writes `trashed` of every record
@@ -2819,7 +2917,7 @@ to the button that asked. "Use my version" stays in the tab order while it works
 
 A button of the library or of the reader that leads here takes the focus along. From the reader
 the focus goes to the first change of an annotation of the file that was open. The place itself
-gets the focus when no change names that file, as after a deletion for good, and when the user
+gets the focus when no change names that file, as after a permanent deletion, and when the user
 came from a field of the library. The entry of the sidebar keeps the focus.
 
 ### What the static server sends
@@ -3032,8 +3130,8 @@ way. "Try again" imports the script once more. Chromium and Firefox then ask for
 - **The text of a page that is kept after a sign-out.** The page shows the screen that it had. It cannot
   open another entry, so a text of an entry that is not on the screen counts and cannot be read.
 - **A text that could not be saved and has no place.** It counts, and no screen shows it, when its entry was
-  deleted for good elsewhere, or when the entry got a type without that field. The address for a link of a note
-  is such a text after the note was deleted for good.
+  deleted permanently elsewhere, or when the entry got a type without that field. The address for a link of a note
+  is such a text after the note was deleted permanently.
 - **Identifiers that are typed under "Add by identifier".** They hold the tab, and a sign-out in another
   tab does not count them.
 - **A login beside unsaved work.** Without "Remember this device" the login page takes the

@@ -166,8 +166,8 @@ each of them. `server.test.ts`
 plays the traces of `integration/tests/traces.rs` on it, so a difference between the two servers
 shows. [A test of the integration check](#the-sync-model-against-the-server) fails when one is
 missing. Among them are `family_purge`, `change_then_family_purge`, `family_purge_then_change` and
-`child_left_then_family_purge`. `core/whole.test.ts` and `host/whole.test.ts` delete a family for
-good through the client against this server, with a change of another device before and after
+`child_left_then_family_purge`. `core/whole.test.ts` and `host/whole.test.ts` delete a family
+permanently through the client against this server, with a change of another device before and after
 the deletion. `client/test/schedule.ts` purges single records only. It runs two
 devices of two accounts against the model server, in a random order that a seed fixes. It loses, repeats and reorders messages, kills a device at any
 statement, cuts pages short, moves the clocks and restores the server. It also brings a device
@@ -222,8 +222,22 @@ do not come keeps no drag waiting that began and ended on text of other pages. `
 replaces the worker and covers the order of the work, a page that never ends, a server that is away,
 and a file that arrives as a whole while it is open. `ranges.test.ts` covers the reads by range. The tests in
 `client/src/reader` hold the form of a position, the selection, the search, the layout of the pages, the
-list, and changes that follow each other fast. Drawing, pointers and the keyboard are left to the [trial in a
-browser](#the-pdf-reader-in-a-browser).
+list, and changes that follow each other fast. `chosen.test.ts` holds the selection of annotations: a
+click, each key, what a selection loses when an annotation leaves its part of the list, that an
+annotation which comes back is not selected again and begins no range, that a new annotation is
+selected before the list has its row and not when the list first has it in the trash, which
+annotation comes after a removal, and the targets of a press with the cases in which a question no
+longer asks about them. `chosen.steps.test.ts` plays 400 sequences of clicks, keys and annotations
+that leave and come back, and checks after each step that the anchor is one the user made, that
+a range ends at the row the user reached, and that a key which moves the focus in a part with rows
+moves it to the row the test works out on its own.
+`queue.test.ts` holds the edits of one press: a second press while the first one waits sends
+nothing, also when it names the cells of an annotation in another order, more than 200 commands
+go out one edit after the other, and a failed edit ends the press with the number of commands
+that were saved, without the refused ones. `list.test.tsx` holds the
+controls of the list: their names, when each is disabled, and that no annotation has a button of
+its own. Drawing, pointers and the keyboard are left to the
+[trial in a browser](#the-pdf-reader-in-a-browser).
 
 **Tabs.** The tests of `client/src/host` open several tabs in one process.
 `client/test/tabs.ts` replaces the worker, the disk and the server, and can drop a message
@@ -313,7 +327,7 @@ of each save, a save that fails, keys during a save, a refused save whose place 
 takes, a save that was refused after the user saw it as saved and stays, and a newer version.
 `whole.test.ts` in `client/src/host` plays a refused note with the whole client: the user writes
 over all of it, goes on without a connection, decides once, and has it open in another editor, in
-another tab and after a reload. It also deletes a note with an image for good. `decide.test.tsx` in
+another tab and after a reload. It also deletes a note with an image permanently. `decide.test.tsx` in
 `client/src/frame` renders such a change with its earlier text. `diff.test.ts` covers the marks of
 two texts. Its bound of 5 seconds for two texts of 300,000 words counts the processor time of the
 thread of the test, so it holds down the work of the comparison, and the load of the machine does
@@ -790,7 +804,7 @@ below it, or nothing.
 
 `files.rs` has the case that these rules are for, in
 `a_late_deletion_takes_an_item_with_its_note_its_file_and_the_bytes_or_nothing`.
-One device deletes an item for good, with its note and its file, while another
+One device deletes an item permanently, with its note and its file, while another
 device changes the title, takes the item out of the trash or edits the note.
 The test runs each change in both orders of arrival. Either the item is there
 with its note, its file row and the object in the bucket, or the three records
@@ -1610,7 +1624,7 @@ the [notes](#notes-in-a-browser) and the [groups](#groups-and-roles-in-a-browser
 writes through the API makes what a scenario starts with.
 
 - **The scope, online and offline.** One device creates, changes, sorts into collections, tags,
-  relates, deletes, restores and deletes for good, and adds files and a link. It does the
+  relates, deletes, restores and deletes permanently, and adds files and a link. It does the
   same work once with a connection and once without. Afterwards a second device loads the library,
   and the trial compares each list and each entry of the two. It reads an entry when no part of it
   has `aria-busy`. The second device downloads a file, keeps it, opens it without a connection and
@@ -1618,8 +1632,11 @@ writes through the API makes what a scenario starts with.
 - **By keyboard alone.** The keys create items, a creator, collections, a tag, a relation, a web
   address and a file. They change the type, move a collection, colour a tag, sort and search, also in
   files. They select a range and rows that are apart. They download a file and keep it offline. They
-  delete, restore and delete for good. A timer in the page notes each time at which nothing had
+  delete, restore and delete permanently. A timer in the page notes each time at which nothing had
   the focus for 200 ms, and the list of these times has to be empty. Dragging needs a mouse.
+- **The bar of the list.** "Move to the trash" and "Restore" are icons with a name and a `title`.
+  They are disabled without a selection, the keyboard reaches them, and their focus shows. "Delete
+  permanently" is a word, and the menu of a row has words only.
 - **Hostile values.** Titles, tags, names and addresses hold HTML, scripts, 5,000 letters without a
   space, and characters that turn a text round. Nothing runs, no part of the page gets wider than
   its place, and only `http` and `https` become links.
@@ -1636,8 +1653,8 @@ writes through the API makes what a scenario starts with.
 - **A long list.** 300 items, of which only those near the window are drawn. The list follows the
   scroll, the keys and a row that moves. Keys that come at once, or while another place opens, have
   the effect that they have one by one. The trash holds 5,001 notes, which is one too many for one
-  deletion for good.
-- **A late deletion.** One device deletes an item for good without a connection, and the other
+  permanent deletion.
+- **A late deletion.** One device deletes an item permanently without a connection, and the other
   one restores it first. The item and the bytes of its file stay on both, and the first device asks
   about one refused deletion. Then two items with a file each go in one deletion, in two orders. In
   the first order the other device changes the title of one item and the title of the file of the
@@ -1656,7 +1673,7 @@ writes through the API makes what a scenario starts with.
   to decide, which names the limit for both. Before that the user moves the other item to the trash,
   where it still shows the change and "Decide". After the user dismissed them the other item shows
   nothing of the relation, in the trash and after its restore. The user then removes the tag that is
-  set and puts the item into the trash, which is its cell 10,000, and deletes it for good. The
+  set and puts the item into the trash, which is its cell 10,000, and deletes it permanently. The
   server has nothing of the item but its tombstone.
 - **Quick hands.** Two clicks at once on each button that removes something, and two types at once,
   leave no change to decide. The key Delete leaves an entry alone that the search has hidden.
@@ -1664,7 +1681,7 @@ writes through the API makes what a scenario starts with.
   another type offers only the download. The mouse makes a highlight, and keys make an underline
   and delete it. Each time the reader closes, the focus is on the button that opened it. A second
   device shows both marks. Its reader is open when the first device puts the file into the trash,
-  and the focus then goes to the list. The first device deletes the item for good. Afterwards
+  and the focus then goes to the list. The first device deletes the item permanently. Afterwards
   neither device has an entry in the library or in the trash, and none has a change to decide.
 - **A click beside a menu.** The menu of a row is open. A click on another row or on the head of the
   list closes it, and so does a click on the collection or on the tag that a menu belongs to. A
@@ -1955,10 +1972,81 @@ and opens the reader. [`papers.ts`](../client/trial/papers.ts) makes the files. 
   user gives up does not come back.
 - **Two devices.** They mark at once, then both without a connection. One deletes a mark while the
   other comments on it, and both comment on one mark. In the end they show the same, and the second
-  comment is in the list as refused. So is a comment on a mark that is deleted for good.
-- **A group.** The reader offers no change of a mark of somebody else. A second device of the member,
-  which has written nothing, shows the mark of the member as their own and changes it. Who may only
-  read the library gets no tools, and neither a key nor a selection makes a mark.
+  comment is in the list as refused. So is a comment on a mark that is deleted permanently.
+- **A selection of annotations.** Clicks with Shift and Control, the arrows, Space and Control+A select
+  as in the list of entries. The control above the list, the key Delete in the list and the key
+  Delete on the page move the selection to the trash, and the controls of the trash restore it and
+  delete it permanently after a question that names the count. Each press is one edit, which the
+  screen of the trial counts, and two presses at once are one edit too. After a press in the list
+  the next annotation is selected and has the focus. The keyboard reaches "Move to the trash" and
+  "Restore", and the focus shows on each. After the key Delete on the page the focus
+  stays on the page and nothing is selected. The key Delete on the page sends nothing while
+  the selection is in the trash. A selection of the trash ends when the trash closes. One device
+  restores two annotations without a connection while a second device changes one of them. The
+  server refuses that one, the first device keeps it as a change to decide, and the other one is
+  restored on both.
+- **A selection that changes by itself.** The screen of the trial holds an edit back, holds the rows
+  of the list back, and lets an edit fail as a full disk does. Each part begins with a new file.
+  - An annotation that goes to the trash and comes back by another edit is not selected again, and
+    the control leaves it alone.
+  - While an edit waits, the user selects another annotation and types in its comment. The focus
+    stays there, and the key Delete deletes no annotation. When the user leaves that comment with
+    Escape before the edit ends, the annotation stays selected and the pages keep the focus, so
+    Delete on the page moves it. When the user leaves the comment and no field has the focus, the
+    annotation stays selected, no other one takes the focus and Delete moves nothing. When the user
+    goes to the field of the page number instead, the focus stays there and nothing is selected.
+  - The user selects another annotation while Delete on the page waits, and it stays selected.
+  - After Delete in the list the next annotation is selected on another page, and Space shows it.
+  - The user selects annotations 3 to 39 of 40 with Shift, and annotation 2 comes back above them
+    from the trash. Shift and ArrowDown extend the range from annotation 3, and Delete leaves
+    annotation 2 in the list.
+  - The user selects annotation 40 of 40 alone and moves it to the trash with Delete on the page.
+    Tab takes the focus to annotation 1, and annotation 40 comes back from the trash. Shift and
+    ArrowDown select annotation 1 alone, and Delete moves only it.
+  - The user selects annotations 1 and 2 of 40 with Shift and moves the focus to annotation 40 with
+    Control+End. Another device moves annotation 1 to the trash, and Control+Home moves the focus to
+    annotation 2. Shift and ArrowDown select annotations 2 and 3, and Delete moves only them.
+  - While the rows of the list and an edit wait, another device moves the annotation after the
+    selected one to the open trash. When the edit ends, the list selects the next annotation that
+    is still in the list, and a second Delete moves it.
+  - The comment of a note that the user makes with the tool takes the focus once, and not again
+    when the list changes after the user left the field. After a removal the next key goes into the
+    field of the page number. When the row of a new note comes late and the user went to that field
+    meanwhile, the focus stays there. When the user pressed Escape meanwhile, the note is not
+    selected, and a later click on its mark leaves the focus on the page.
+  - A question about one annotation of the trash closes when somebody changes that annotation. While
+    the restore of that annotation is stored and the list does not show it yet, no other annotation
+    is selected. The question closes when the list shows the restore, and nothing is deleted.
+  - With the list hidden, a second key Delete on the page moves nothing, also when the user hid the
+    list while the edit waited.
+  - In a list of 40 annotations the user selects the first one, moves the focus to the last one with
+    Control+End, leaves the list through the search and scrolls the list back to its top. The key
+    Delete on the page moves the first annotation and selects nothing, so a second one moves
+    nothing. The control above the list selects the last annotation in the same state, which then
+    has the focus and is in view. So does the key Delete in the list, where the focus is on the
+    last annotation already and does not move, and three presses move three annotations that were
+    in view. The same holds in the trash after a question, which gives the focus back to an
+    annotation out of view. The trial reads "in view" with `document.elementFromPoint` at the
+    middle of the row.
+  - In a window lower than half an annotation, where scrolling the reader shows no annotation at
+    its middle, the key Delete in the list moves the selected annotation and selects nothing, so a
+    second one moves nothing.
+  - A restore whose trash closes while the edit waits selects nothing in the closed trash.
+  - The page shows a new annotation as selected before the list has its row. The key Delete moves
+    nothing then, and moves the annotation to the trash once the row is there. Escape ends that
+    selection, before the row is there and also while the edit of the annotation waits, and the key
+    Delete on the last page moves nothing afterwards. A new annotation that the list first has in
+    the trash is not selected when it comes back. A note whose row comes after the user selected
+    another annotation takes neither the selection nor the focus. A note that the full disk does
+    not take is not selected, so Escape ends the tool at once.
+  - A permanent deletion of 205 annotations whose second edit fails says that 200 are deleted and 5
+    are not.
+- **A group.** The reader offers no change of a mark of somebody else. The control above the list is
+  disabled for it, and the key Delete does nothing. With that mark and one of the member selected,
+  Delete on the page moves only the mark of the member and ends the selection. A second device of
+  the member, which has written nothing, shows the mark of the member as their own and changes it.
+  Who may only read the library gets no tools and no control for the selection, and neither a key
+  nor a selection makes or deletes a mark.
 - **A kill.** The browser gets `SIGKILL` after marks without a connection. The marks are there after
   the start and reach the server.
 - **A large file.** The reader takes less than 1.2 MB of a file of 40 MB for the first page. The bucket is
@@ -2027,7 +2115,7 @@ the methods of a file and a page.
   shown from the device. A second device shows them after the
   sync, and the first one after a kill, without a connection. A file that is no picture and an
   address of another site add nothing. The item lists the note and none of its images. The note
-  is then deleted for good, and the server has no file of it any more.
+  is then deleted permanently, and the server has no file of it any more.
 - **A newer version.** The second device changes the open note. Without a cursor the first device
   follows. With one it keeps its text and offers the newer one. A text above 2 MiB, which cannot
   be saved, stays in the editor when the user asks for the newer version. The reason goes when the user
@@ -2074,7 +2162,7 @@ the methods of a file and a page.
   HTML is left out.
 - **The changes of an annotation.** Two devices read one PDF with two marks. The first writes a
   comment to each without a connection. The second changes one comment and deletes the other mark
-  for good. The reader of the first device then lists two changes, and the sidebar counts two. The
+  permanently. The reader of the first device then lists two changes, and the sidebar counts two. The
   place names the first by the words under its mark and by the file, and says of the second that
   its annotation is no longer on the device. The trial goes from the reader to the place twice,
   with the button "Decide these changes". The first time it clicks, and the focus is on the change

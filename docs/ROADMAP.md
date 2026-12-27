@@ -530,3 +530,14 @@ Decisions below that are not listed as replaced stay in force.
   the first PDF of an item, the editor of a note, otherwise the focus in the entry beside the
   list. With several selected rows it opens nothing. The key Tab leads from the list into the
   entry.
+- The list of the annotations in the reader works by selection, with the clicks and the keys of
+  the list of entries. One control above the list moves the selection to the trash, and so does
+  the key Delete.
+- The annotations in the trash work by selection too. "Restore" and "Delete permanently" act on
+  the selection, and no annotation has a button of its own.
+- A deleted annotation goes to the trash first. Zotero erases it at once.
+- What cannot be undone is called "Delete permanently" on every screen and in the documents, as
+  Zotero calls it.
+- "Move to the trash" and "Restore" are icons, in the reader and in the bar above the list of
+  entries. Each has its words as its name and as its `title`. "Delete permanently" is a word, and
+  a menu keeps its words.
