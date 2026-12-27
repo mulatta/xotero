@@ -160,8 +160,13 @@ class Reader extends Device {
     return () => this.tab.evaluate(() => (window as { copied?: string }).copied ?? null);
   }
 
-  async leave(): Promise<void> {
+  async tryToLeave(): Promise<void> {
     await this.tab.getByRole("button", { name: "Close the file" }).click();
+  }
+
+  async leave(): Promise<void> {
+    await this.tryToLeave();
+    await this.tab.locator("dialog.reader").waitFor({ state: "detached" });
   }
 
   async annotations(attachment: RecordId): Promise<readonly AnnotationRow[]> {
@@ -1101,7 +1106,7 @@ async function aComment(at: Trial): Promise<void> {
     "a text that was not saved is still there",
   );
   device.agrees = false;
-  await device.leave();
+  await device.tryToLeave();
   await until("a question before the text is lost", () => device.dialogs.length === 1);
   await sleep(300);
   at.holds((await field(long).inputValue()) === text, "the reader stays open with the text");
@@ -1181,8 +1186,7 @@ async function aComment(at: Trial): Promise<void> {
   await field(typed).fill(text);
   device.agrees = true;
   await device.leave();
-  await until("a question before the text is given up", () => device.dialogs.length === 2);
-  await until("a reader that closes", async () => (await field(typed).count()) === 0);
+  at.holds(device.dialogs.length === 2, "a question comes before the text is given up");
   at.holds(!(await warns()), "a text that was given up does not hold the tab");
   await device.open(attachment);
   await rowOf(device, typed).getByRole("button").first().click();
