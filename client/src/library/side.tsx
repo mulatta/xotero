@@ -380,19 +380,25 @@ function Collections({
   );
 }
 
-function shownTags(rows: readonly TagRow[], chosen: readonly string[], words: string): TagRow[] {
+export function shownTags(
+  rows: readonly TagRow[],
+  chosen: readonly string[],
+  words: string,
+): TagRow[] {
   const none = { text: "here", value: null, base: unset, from: "server", kept: [] } as const;
   const lost = chosen
     .filter((tag) => !rows.some((row) => row.tag === tag))
     .map((tag): TagRow => ({ tag, items: 0, color: none }));
   const wanted = words.trim().toLocaleLowerCase();
-  const rank = ({ tag, color }: TagRow) =>
-    chosen.includes(tag) ? 0 : color.text === "here" && color.value !== null ? 1 : 2;
+  const rank = ({ color }: TagRow) => (color.text === "here" && color.value !== null ? 0 : 1);
   const { compare } = new Intl.Collator(undefined, { numeric: true });
   return [...lost, ...rows]
     .filter(({ tag }) => chosen.includes(tag) || tag.toLocaleLowerCase().includes(wanted))
     .sort((a, b) => rank(a) - rank(b) || compare(a.tag, b.tag));
 }
+
+export const listed = (all: readonly TagRow[], chosen: readonly string[]): TagRow[] =>
+  all.filter(({ tag }, n) => n < TAGS || chosen.includes(tag));
 
 const colourOf = ({ color }: TagRow): string | null =>
   color.text === "here" && /^#[0-9a-f]{6}$/.test(color.value ?? "") ? color.value : null;
@@ -427,7 +433,7 @@ function Tags({
   const answer = useAnswer(client, { ask: "tags", library: library.library, scope });
   const rows = useLast(answer) ?? [];
   const all = shownTags(rows, chosen, words);
-  const shown = all.slice(0, TAGS);
+  const shown = listed(all, chosen);
   const tabbed = shown.some(({ tag }) => tag === stop) ? stop : shown[0]?.tag;
 
   const paint = async ({ tag, color }: TagRow, value: Commands["tag.color"]["color"]) => {
