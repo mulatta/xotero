@@ -219,6 +219,11 @@ causes it, and renders the page to text. `place.test.ts` starts the page on devi
 account, one and two, after a login, and with an account that does not open. `entry.test.tsx`
 renders the screens before the libraries. `update.test.ts` plays the look for an update, by the
 hour too, and the tries after a first install that failed, against service workers made by hand.
+It also plays the wait for the first list: no registration without a list for 3 minutes, one at
+once with a list, none after a sign-out or an order to delete the copy, and one when a new sign-in
+replaced the database of the tab. A look that the user asked for
+registers at once, and a tab that takes the worker of another tab knows that the files are on the
+device. `library.test.tsx` holds each case in which the page expects no list.
 `late.test.ts` in `client/src/host` loads a part that does not come, from a server with the same build,
 with another one and without an answer.
 `sw.test.ts` in `client/src/sw` installs the worker with a cache and a server made by hand, also with
@@ -1382,7 +1387,10 @@ library.
 - **An update that is killed.** Two tabs fill the outbox. The next build has the schema of
   `client/test/migrations/next.ts`. The browser gets `SIGKILL` during the migration, up to three
   times. Then it starts offline, and later every edit arrives once.
-- **An update waits for its tabs.** It waits for a save without an answer, for the user while a
+- **An update waits for its tabs.** The first build of this scenario waits 3 seconds for a list
+  and not 3 minutes. Its page stores the client while the first page of the changes is held, and
+  still says that the device cannot start offline yet. The
+  update waits for a save without an answer, for the user while a
   tab is visible, and for a tab that objects. That tab cannot write once the newer one has the
   database, and it still loads its own files. The files of older builds are gone.
 - **An update of the worker alone, an update on a full disk.** The first brings the build that the
@@ -1411,8 +1419,21 @@ library.
   it. The dialogs of the tab that stores it and of another tab name the file. It is stored while
   the question is open, and the sign-out does not ask again.
 - **A device that is not ready.** The line about the start offline is there while the first page of the
-  changes is held, and goes away with it. The scenario of the first install that is cut looks for the
+  changes is held, and goes away with it. The library is empty, and the list says so at the moment
+  when the page calls `register()`. The scenario of the first install that is cut looks for the
   line too.
+- **The first list comes first.** The library has three entries, and the first page of the changes
+  is held for 3 seconds. The browser has no registration then, and nobody asked the site for
+  `sw.js`. The trial notes what the list shows at the moment when the page calls `register()`: at
+  least one row. The line about the start offline goes away.
+- **A first visit that is too old, whose session ends, that gets no library.** In each, the first
+  page of the changes is held on a device without a worker. The first then gets `426` from a
+  server whose site has the next build, the second meets a session that the account page ended,
+  and the third gets `404`. No list comes, and the page registers the worker within 25 seconds.
+  The first page offers the update and loads the next build.
+- **The worker of another tab.** The library of the user is held, and a second tab opens a group
+  that is loaded, so the second tab stores the client. The first tab registers the worker when its
+  own list comes, finds it active, and takes the line about the start offline away.
 - **What the screens say.** A site without `/config.json`, a window that cannot store a copy, a
   change that the server refused, and a database that does not open. The last page still takes an
   update.

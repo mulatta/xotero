@@ -1546,9 +1546,10 @@ The line decides the first two rows. The page needs 137,840 bytes less, which ta
 The openings were measured without the slow line, after a second start from the service worker. The
 script of the editor then comes from the disk and runs for the first time.
 
-In Firefox the list waits for the service worker. It asks for all 202 files before the page has the
-list, and about 5 MB pass the line first. A line that is shared more evenly shows the list sooner. In
-Chromium 0.8 MB pass before the list, most of them SQLite.
+In Firefox the list of both builds waited for the service worker. The worker asked for all 202
+files before the page had the list, and about 5 MB passed the line first. In Chromium 0.8 MB passed
+before the list, most of them SQLite. The page now registers the worker
+[after the first list](#the-first-list-before-the-service-worker).
 
 In an earlier series one start of the new build in Chromium did not show its list within 120
 seconds. The series ended there, and nothing recorded why. 36 more starts of each build in
@@ -1577,3 +1578,47 @@ and build.
 
 Other work ran on the machine, with a load average between 18 and 69 on 48 cores. Not measured: a
 real slow connection, a phone and the laptop.
+
+## The first list before the service worker
+
+The page registers the service worker
+[once the first list is there](DESIGN.md#starting-offline-and-updating). The build before
+registered it when the stored copy was open, so the worker fetched its files while the first
+load ran.
+
+Both builds ran in turn against nginx, with the settings of the NixOS module, over the line of
+[1321](#1321-the-reader-and-the-editor-load-when-they-are-opened): 1.6 Mbit a second, a round
+trip of 150 ms, and all connections share it in the order in which the bytes come. The line kept
+the order of each connection. Each start had a new profile and no cache, and the library had 201
+entries. The sign-in counts from the first request of the visit. The list and the worker count
+from the return of the login page. The numbers are medians and ranges of 10 starts of each build.
+
+| | Firefox 157, before | after | Chromium 156, before | after |
+| --- | --- | --- | --- | --- |
+| The first list, seconds | 28.14, 28.12 to 28.32 | 7.39, 7.35 to 7.84 | 7.66, 7.36 to 7.96 | 7.58, 7.37 to 7.89 |
+| The worker is active, seconds | 27.81, 27.79 to 27.90 | 28.76, 28.71 to 29.27 | 35.26, 34.79 to 35.74 | 35.92, 35.60 to 36.56 |
+| Bytes on the line before the list | 5,418,110 | 1,215,229 | 1,238,255 | 1,213,982 |
+| The sign-in, seconds | 1.92, 1.92 to 1.93 | 1.92, 1.92 to 2.10 | 2.13, 2.03 to 2.32 | 2.07, 2.02 to 2.29 |
+
+The line decides the first three rows: 5.4 MB take 27 seconds on it, and 1.2 MB take 6. Firefox
+asks for all files of the worker at once, so its list waited behind 4.2 MB. Chromium asks for a
+few at a time. Its list did not wait before, and the two builds differ by less than their ranges.
+
+A device can start offline once the worker is active. This comes 0.9 seconds later in Firefox and
+0.7 seconds later in Chromium. In Firefox the worker was active 0.3 seconds before the list. Now
+a first visit on this line has to stay open for 21.4 seconds after the list. In Chromium it had to
+stay open for 27.6 seconds before, and has to for 28.4 now. Firefox was also closed after the list
+and started again while the site was stopped. Closed 5 seconds after the list, the build before
+showed its list in 2 of 2 starts and the build after in 0 of 2. Closed 25 seconds after, both did
+in 2 of 2. Firefox asks the site twice for four icons of the list, about 850 bytes together,
+because the list comes before the worker has them.
+
+Without the slow line, in 5 starts of each build, the list came after 0.62 seconds in Firefox
+before and after 0.52 seconds now, with ranges of 0.60 to 0.84 and 0.48 to 0.65. In Chromium it
+came after 0.48 and 0.49 seconds. The worker was active after 0.70 seconds in Firefox before and
+after 0.75 seconds now, with ranges of 0.64 to 0.86 and 0.72 to 0.91. In Chromium it took 1.75
+and 1.80 seconds, less apart than the range of either.
+
+Other work ran on the machine, with a load average between 5 and 103 on 48 cores. Not measured: a
+line that the connections share evenly, a library that loads for more than 3 minutes, a real
+slow connection, a phone and the laptop.

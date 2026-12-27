@@ -2509,8 +2509,32 @@ and from `blob:` addresses, which only the client itself can make.
 ### Starting offline and updating
 
 `sw/sw.ts` is the service worker. The build writes the name of the build and the SHA-256 of each
-file into `sw.js`. The client registers it once a stored copy is open. Without "Remember this
-device" it stores nothing.
+file into `sw.js`. Without "Remember this device" the client stores nothing.
+
+The page registers the worker once the list on the screen shows its first rows, or says that it
+is empty. `LibraryView` tells the page when that is so. The worker fetches every file of the build,
+and on a slow line the first load would wait behind them.
+[GATE.md](GATE.md#the-first-list-before-the-service-worker) has the times.
+
+The page does not wait for a list that will not come. It registers the worker at once in each of
+these cases, which `expectsList` in `frame/notices.ts` holds:
+
+- The server answered `426`, or a newer build took the database in another tab.
+- The session has ended.
+- The library on the screen has stopped.
+- The device knows libraries and may open none of them, because the server refused each one.
+
+A page whose database was replaced by the one of a new sign-in leaves the account. If it still waited
+for its list, it registers the worker as it leaves. After a sign-out it does not.
+
+A press on "Look for the update" registers the worker at once too. In every other case the sync
+asks again, so the page still expects its list: without a connection, on a full disk, and after a
+`403`, a `429` or a `5xx`. A page that has no list after 3 minutes registers the worker then. The
+gate allows 3 minutes for a first load. `storeAfterList` in `frame/update.ts` holds the wait.
+
+A first visit that ends before the worker is active leaves a device that cannot start offline yet.
+Its next start loads the page from the server. A tab that registers the worker and finds it active,
+because another tab stored it, knows from then on that the files are on the device.
 
 The worker answers for `/`, for `/config.json` and for the files under `/assets/`. It answers for no
 other address, so the browser sends the requests to the API and the bucket itself. The worker stores

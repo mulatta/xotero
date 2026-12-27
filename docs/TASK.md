@@ -133,7 +133,8 @@ that is released. No task here changes what the server answers.
 
 1311 is done. [DESIGN.md](DESIGN.md#starting-offline-and-updating) says when the client installs
 the service worker again, and [UPSTREAM.md](UPSTREAM.md#upstream-bugs) has the fault of Firefox that
-the VM check met.
+the VM check met. The page registers the service worker after the first list.
+[GATE.md](GATE.md#the-first-list-before-the-service-worker) has the times.
 
 1312 is done. [DESIGN.md](DESIGN.md#the-log) says what the log holds of a `500`, and
 [`causes.rs`](TESTING.md#sandbox-integration-tests) cuts the database under each kind of route.
