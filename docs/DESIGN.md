@@ -1245,7 +1245,7 @@ these functions in a browser.
 | `host/sync.ts`, `host/send.ts` | When a lane sends, the deletion of the records of a copy that no library shows any more, and one request of a lane |
 | `host/room.ts` | Whether the disk is full, and which bytes go from it |
 | `host/leave.ts` | The end of an owner: it gives the database up, the user signs out, or an order deletes the copy |
-| `host/file.ts` | A file that is attached, opened, unpinned or linked |
+| `host/file.ts` | A file that is attached, opened, unpinned or linked, and whether the device keeps what it adds |
 | `host/remote.ts` | What only the server answers: a search in the files, a translation, the members of a group and a change of a group |
 | `host/disk.ts`, `host/sqlite.ts` | The files of an account, and SQLite |
 | `host/translation.ts` | The reasons why a [lookup, a conversion or an export](#identifiers-files-of-references-and-export) brought nothing |
@@ -1255,7 +1255,7 @@ these functions in a browser.
 | `host/builds.ts` | The order in which the device met the builds of the client |
 | `host/late.ts` | A [part of the client](#parts-that-load-later) that loads later, and why it did not come |
 | `host/trusted.ts` | The addresses from which a worker may start |
-| `frame/` | The page: where it is, its notices, its updates, the groups and the changes to decide |
+| `frame/` | The page: where it is, its notices, its updates, the groups, the changes to decide and the setting of the device |
 | `library/` | The screens of a library: its sidebar, its list, the entry beside the list, and the edits that they make |
 | `note/` | The text of a note: its parser, its editor, its images and the comparison of two texts |
 | `reader/` | The [PDF reader](#the-pdf-reader) and its annotations |
@@ -1403,7 +1403,7 @@ uses no other question.
 
 | Question | Answer |
 | --- | --- |
-| `state` | The session, the connection, what waits and what needs a decision |
+| `state` | The session, the connection, what waits, what needs a decision, and whether the device keeps the files that are added on it |
 | `libraries` | The libraries with their state and the rights of the user |
 | `list` | The number of the entries in one order, and the rows of a window |
 | `ids` | The ids of a part of that order |
@@ -1573,7 +1573,8 @@ that the two are edits of one cell like any others. An edit of the file goes thr
 outbox as the rest, but `kept` and `state` count it as a file and not as an edit.
 
 A page of changes or a later edit can prove that a file is attached, as for every edit. The
-bytes stay until one of these proofs is there.
+bytes stay until one of these proofs is there. After it a file that the device keeps counts as
+opened.
 
 `file` in `host/tab.ts` opens a file. It takes either an attachment or an upload from `kept`,
 and gives a `File` with its SHA-256, or the reason why there is none: `no file`, `denied`,
@@ -1587,13 +1588,39 @@ user, and a screen has to choose from a list of its own what it shows.
 [reader](#large-files) can ask for parts of a file. The address ends in the SHA-256. If the
 attachment has another file by then, `link` answers `replaced`.
 
-The table `file` names the bytes on the disk. They stay while an upload or a row of `file_use`
-needs them. `file_use` has one row for each attachment that was opened, and the second
-argument of `file` pins it. Without room on the disk, the client deletes files that were
-opened and not pinned, the one opened longest ago first, and tries once more. It never deletes
-the bytes of an upload for this. The owner deletes bytes that no row names at its start and
-after a write that failed, and not while a file is being written. It makes no room either while
-another file is written or downloaded, because that file may need the same bytes.
+**Which bytes stay on the device.** The table `file` names the bytes on the disk. They stay while
+an upload or a row of `file_use` needs them. `file_use` has one row for each attachment that was
+opened, and the second argument of `file` pins it. "Keep offline" in a screen is this argument, and
+"Do not keep" takes the pin away and deletes nothing. Without room on the disk, the client deletes
+files that were opened and not pinned, the one opened longest ago first, and tries once more. It
+never deletes the bytes of an upload for this.
+
+A file that the user adds on a device counts as opened at the time at which it was added. The row is
+written when the server has attached the file, unless the user or the page opened a file of the
+attachment after that time. Then the row stays as it is, also when it names a newer file. So an added
+file opens offline there, and makes room when the disk is full. It is not pinned. If it replaces a
+pinned file of the attachment, the pin holds for the new one. The user turns this off with "Keep the
+files that I add on this device", in the dialog "This device" of the sidebar. The bytes of an added
+file then stay after the upload only while something else needs them.
+
+`choose` in `core/upload.ts` writes the time into the column `kept` of the upload when the setting is
+on, and the row never changes that value. `settle` reads it when the edit is applied. A change of the
+setting therefore touches only the files that are added after it, and a file that was added offline
+follows the setting of that time. A copy in memory never keeps a file that it adds, and
+its sidebar has no such dialog.
+
+The setting is the row `keeping` of `meta`, so each stored copy has its own. The row holds the choice,
+`added`, and the number of its `changes`, and `state` gives both. `keepAdded` in `host/tab.ts` sends
+a new choice with the number that the tab saw. The owner writes it only if the number is still the
+same, and answers with the saved row. A request that a tab [repeats](#one-owner-among-the-tabs) after
+a newer change of another tab therefore changes nothing.
+
+The owner deletes bytes that no row names at its start and after a write that failed, and not while
+a file is being written. It makes no room either while another file is written or downloaded, because
+that file may need the same bytes. While the owner deletes bytes, for either reason, each new write
+and each file that a screen opens waits until the bytes and their rows are gone. If the owner has to
+give the database up during a deletion, the row of that file can stay. The entry then says that the file
+is on the device, and opening it downloads it again.
 
 When nothing needs a file any more, the owner deletes the bytes and then the row. A client that
 dies between the two keeps a row without bytes, and the next owner deletes that row.
@@ -1641,9 +1668,9 @@ If the server attached the file after the backup and the device knows it, the fi
 the backup like [any other edit](#the-lanes-of-the-sync). The device does not send it again.
 
 The backup can also hold the file and lack its text, because the text comes after the edit. The
-device does not send this text again: it deleted the bytes, and its row in `upload` no longer
-names the file. The PDF opens, but the search does not find its words until a user attaches the
-same file again. The user is not told.
+device does not send this text again, because its row in `upload` no longer names the file. The
+PDF opens, but the search does not find its words until a user attaches the same file again. The
+user is not told.
 
 ### One owner among the tabs
 
@@ -1677,6 +1704,11 @@ saves that were called before are stored, for at most 5 seconds. An owner that g
 database up stops its requests. It waits only for the answer to a refresh, for at most 5
 seconds, and stores it, because the old refresh token is used up. The next owner sends the
 outbox again.
+
+A deletion of bytes that has begun cannot be called back, and the next owner may store the same bytes
+again. An owner that gives the database up therefore begins no more deletions, and keeps the lock
+until the browser has finished those that it began, however long that takes. When the browser stops
+the worker, nobody waits for a deletion that it had asked for.
 
 When tabs of two builds are open, the tab with the newer schema wins. If both have the same
 schema, the build that the device met later wins. `localStorage` holds the time at which the
@@ -1975,6 +2007,7 @@ something went wrong.
 | Where it happens | What follows |
 | --- | --- |
 | `file`, `link`, `search`, `translate`, `unpin` and `dismiss` of `host/tab.ts` | They answer `failed` and never reject |
+| `keepAdded` | It answers `null` and never rejects, also when the disk is full. The dialog says that the setting is not saved |
 | `edit`, `attach`, `losses` and `signOut` | They reject. The code that calls them tells the user |
 | A question of a screen | The screen keeps its last answer, and the tab asks again within 5 seconds |
 | The database cannot be read | The lanes of the sync go on after a minute, and the refresh of the session after 5 seconds |
@@ -2411,7 +2444,9 @@ note, and no screen shows it, until the note is deleted for good. An image whose
 beside its note, as the client made it before, is still shown in the note, stays a file of the item
 or an entry of its own when the note goes, and is never moved below the note, because no command
 does that. Adding an image counts as opening its file, so the bytes stay on the device after the
-upload, until the disk has no room.
+upload, until the disk has no room. That holds with the
+[setting for the files that the user adds](#files) turned off too, because the page opens each image
+that it adds.
 
 **Writing.** The editor is [ProseMirror](https://prosemirror.net). `note/doc.ts` has its schema:
 paragraphs, headings, quotes, lists, code, line breaks, images, links and seven marks. The editor

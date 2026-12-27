@@ -214,7 +214,10 @@ those of Node. `whole.test.ts` runs the host with the real core against the mode
 The tests cover the handover, a lost answer, a request that arrives twice, a missed announcement, the
 refresh of a session, a login, a full disk, two builds at once and two builds with different
 schemas. `file.test.ts` attaches
-and opens files there, with a bucket in memory from `client/test/bucket.ts`. Its channel
+and opens files there, with a bucket in memory from `client/test/bucket.ts`. It holds what becomes
+of a file that the device added, with the setting on and off, and after the setting changed. While
+the owner deletes bytes to make room, an attach and a download of the same bytes wait, and so does
+the next owner. A choice of the setting that a tab repeats after a newer one changes nothing. Its channel
 passes the name of a `File` instead of the file, because Node cannot send one to several
 tabs. `disk.test.ts` writes files to a folder in memory. No test in Node covers the origin
 private file system.
@@ -229,7 +232,8 @@ login through the page of the server and the list of the accounts, with a page a
 **The page.** `library.test.tsx` in `client/src/frame` makes each notice from the `state` that
 causes it, and renders the page to text. `place.test.ts` starts the page on devices with no
 account, one and two, after a login, and with an account that does not open. `entry.test.tsx`
-renders the screens before the libraries. `update.test.ts` plays the look for an update, by the
+renders the screens before the libraries. `device.test.tsx` renders the dialog "This device" with
+the setting on and off. `update.test.ts` plays the look for an update, by the
 hour too, and the tries after a first install that failed, against service workers made by hand.
 It also plays the wait for the first list: no registration without a list for 3 minutes, one at
 once with a list, none after a sign-out or an order to delete the copy, and one when a new sign-in
@@ -1535,9 +1539,17 @@ writes through the API makes what a scenario starts with.
   neither device has an entry in the library or in the trash, and none has a change to decide.
 - **Parts that were never opened.** A device that opened neither a note nor a PDF starts without a
   connection and opens both. After an update it does the same with the files of the next build. The
-  user keeps the PDF offline first. The bytes of an upload stay on the device only
-  [while something needs them](DESIGN.md#files), so without that the PDF opened only as long as
-  its text had not reached the server.
+  device added the PDF itself, so it [keeps the file](DESIGN.md#files) without a press.
+- **Files that a device does not keep.** The user unticks "Keep the files that I add on this
+  device" and adds a second PDF. The trial counts the files in the origin private file system: the
+  first PDF stays, and the second one leaves once the server has it and its text. After a start
+  without a connection the first PDF opens, the reader says that the second one is not on the
+  device, and the box is still unticked.
+- **Added files on a full disk.** The device has a PDF that the user keeps offline and a file of 2 MB
+  that was only added. The space of the site ends 400 KB above what it holds. A third file of 1 MB is
+  stored, and the file of 2 MB is then only at the server. The user keeps the third file offline
+  too. A fourth file of 2 MB is refused with "The disk is full", and both files that are kept offline
+  stay. This runs in Chromium only.
 - **Keys while a part loads.** The static server holds the scripts of the editor and the reader back.
   A new note has the focus and takes keys, and its text reaches the server although the user leaves it
   before the editor comes. In a second note the user clicks and types, in Chromium also with an input
@@ -2235,7 +2247,7 @@ The rows are the [conditions that are due before alpha](ROADMAP.md#conditions-of
 | Opening the list after that | The same two sections | `load.ts`, by hand |
 | Memory that the client adds, and stored bytes | 1401, on the workstation | `load.ts`, by hand |
 | A start without "Remember this device" | [1205](GATE.md#1205-the-start-without-a-stored-copy) and 1401, on the workstation | `load.ts --without-box`, by hand |
-| A full disk | None | `lookup.ts`, "a full disk", and `frame.ts`, "an update on a full disk", in Chromium only. `tab.test.ts`, "a full disk". No check fills the disk of Firefox |
+| A full disk | None | `lookup.ts`, "a full disk", and `frame.ts`, "an update on a full disk", in Chromium only. `tab.test.ts`, "a full disk". `library.ts`, "added files on a full disk", in Chromium only, for the files that make room. No check fills the disk of Firefox |
 | A browser that refuses persistent storage | None | The browsers of the trials do not grant it, so every trial that kills a browser runs without it. No trial asserts that |
 | Annotations on PDF.js | [1305](GATE.md#1305-the-reader-of-the-client) | `client-reader`, "each kind on each page" |
 | The worst request, page and search | [1118](GATE.md#the-worst-request-of-each-kind) | `memory.rs` in `integration` |
@@ -2324,7 +2336,7 @@ No check does a restore across two versions of the schema, because there is one 
 | Personal libraries and private groups with roles and editing rules | `groups.ts`, "the table" and "a rule and a role that change" | `client-groups` |
 | Items, collections, tags with colours, notes with images, linked URLs, links between items, who added an item | `library.ts`, "the scope, online" and "the scope, offline". `notes.ts`, "images". `library.ts`, "a library to read", for who added an item | `client-library`, `client-notes` |
 | Trash and permanent deletion | `library.ts`, the two scopes, "a late deletion" and "a deletion in parts" | `client-library` |
-| Files, opened and pinned for offline use | `library.ts`, the two scopes: a second device downloads a file, keeps it and opens it without a connection | `client-library` |
+| Files, opened and pinned for offline use | `library.ts`, the two scopes: a second device downloads a file, keeps it and opens it without a connection. "Parts that were never opened" and "files that a device does not keep" for a file that the device added, with the setting on and off | `client-library` |
 | Reading a PDF and annotating it | `reader.ts`. `library.ts`, "a file in the reader" | `client-reader`, `client-library` |
 | Adding an item by DOI, ISBN, PMID or arXiv id | `lookup.ts`, "by identifier", with a fake process for lookups. No check asks a service on the internet | `client-lookup` |
 | RIS and BibTeX in both directions | `lookup.ts`, "from a file" and "an export", with the real translation server | `client-lookup`, `nixos-translation` |
