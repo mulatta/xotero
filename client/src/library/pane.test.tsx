@@ -80,10 +80,11 @@ const partOf = (html: string, title: string) =>
 test("an entry in the trash keeps the notice of a relation and of a tag that were not taken", () => {
   const notTaken = { ...here(null), kept: ["01900000-0000-7000-8000-00000000000c"] };
   const trashed = { ...item, trashed: here(true) };
-  const html = paneWith(
-    { total: 0, rows: [] },
-    { ...trashed, links: new Map([[alpha, notTaken]]), tags: new Map([["one more", notTaken]]) },
-  );
+  const html = paneWith(related, {
+    ...trashed,
+    links: new Map([[alpha, notTaken]]),
+    tags: new Map([["one more", notTaken]]),
+  });
   for (const title of ["Related items", "Tags"]) {
     const part = partOf(html, title);
     expect(part, title).toContain("A change of yours was not taken");
