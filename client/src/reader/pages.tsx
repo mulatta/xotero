@@ -90,6 +90,7 @@ interface PagesProps {
   readonly canMark: boolean;
   readonly marks: readonly Mark[];
   readonly chosen: RecordId | null;
+  readonly selected: ReadonlySet<RecordId>;
   readonly search: { readonly needle: string; readonly hit: Hit | null };
   readonly isOther: (mark: Mark) => boolean;
   readonly canChange: (mark: Mark) => boolean;
@@ -631,7 +632,7 @@ export function Pages(props: PagesProps) {
       onChoose(held.record);
     } else if (event.key === "Enter" && tool !== null) {
       placeInMiddle();
-    } else if (event.key === "Escape" && (span !== null || chosen !== null)) {
+    } else if (event.key === "Escape" && (span !== null || props.selected.size > 0)) {
       select(null);
       onChoose(null);
     } else if (!isCommand && isSelected && canMark && (event.key === "h" || event.key === "u")) {
@@ -770,7 +771,7 @@ export function Pages(props: PagesProps) {
                         place={place}
                         page={page}
                         matrix={matrix}
-                        isChosen={mark.record === chosen}
+                        isChosen={props.selected.has(mark.record)}
                         isOther={props.isOther(mark)}
                       />
                     );
@@ -778,7 +779,10 @@ export function Pages(props: PagesProps) {
                   {made.map(
                     ({ record, place }) =>
                       pagesOf(place).includes(page) && (
-                        <g key={record} className="mark mark-chosen">
+                        <g
+                          key={record}
+                          className={props.selected.has(record) ? "mark mark-chosen" : "mark"}
+                        >
                           <PlaceShape
                             place={place}
                             page={page}

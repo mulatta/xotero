@@ -169,8 +169,8 @@ describe("the line of a kept change", () => {
       line({ type: "record.move", record: item, parent: other }, { server: here(null) }),
     ).toEqual(["Place of “A paper”", "below “Other paper”", "below nothing"]);
     expect(line({ type: "record.purge", record: item })).toEqual([
-      "Deletion for good of “A paper”",
-      "deleted for good",
+      "Permanent deletion of “A paper”",
+      "deleted permanently",
       null,
     ]);
     expect(

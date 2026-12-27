@@ -10,7 +10,8 @@ import {
 import type { Draft, Many } from "../core/command.ts";
 import { unset } from "../host/tab.ts";
 import { clean, htmlOf } from "../note/tree.ts";
-import { type At, type Changed, inSlices, SLICE } from "./edits.ts";
+import { SLICE } from "../ui/slices.ts";
+import { type At, type Changed, inSlices } from "./edits.ts";
 
 function decoded(text: string): string {
   try {

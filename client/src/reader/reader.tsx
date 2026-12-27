@@ -21,21 +21,28 @@ import { shared } from "../ui/texts.ts";
 import { textsOf } from "../ui/typing.ts";
 import { heard, stored } from "../ui/unsaved.ts";
 import { BeforePages, Close, Tool } from "./bar.tsx";
+import {
+  aloneIn,
+  type Chosen,
+  none as nothingChosen,
+  oneOf,
+  settledOf,
+  type Targets,
+  targetsOf,
+} from "./chosen.ts";
 import type { ReaderProps } from "./dialog.tsx";
 import { LEAST, MOST, type Zoom } from "./layout.ts";
 import { useLetters } from "./letters.ts";
-import { type Changes, List } from "./list.tsx";
+import { type Changes, type Fresh, List } from "./list.tsx";
 import {
   changeOf,
   colours,
   creationOf,
-  deletionOf,
   isOnPages,
   type Mark,
   marksOf,
   markTypes,
   moveOf,
-  purgeOf,
 } from "./marks.ts";
 import { useOpening } from "./opening.ts";
 import { type Made, Pages, type PagesHandle } from "./pages.tsx";
@@ -140,6 +147,7 @@ function Locked({ isWrong, onOpen }: { isWrong: boolean; onOpen: (password: stri
 
 const none: readonly AnnotationRow[] = [];
 const nothingKept: readonly KeptEdit[] = [];
+const noRecords: ReadonlySet<RecordId> = new Set();
 
 function Open({
   client,
@@ -175,8 +183,14 @@ function Open({
   const [colour, setColour] = useState<string>(colours[0]);
   const [isCursor, setIsCursor] = useState(false);
   const [panels, setPanels] = useState({ side: false, list: true, search: false });
-  const [chosen, setChosen] = useState<RecordId | null>(null);
-  const [fresh, setFresh] = useState<RecordId | null>(null);
+  const [picked, setPicked] = useState<Chosen>(nothingChosen);
+  const [fresh, setFresh] = useState<Fresh | null>(null);
+  const choices = useRef(0);
+  const select = (next: Chosen, note: RecordId | null = null) => {
+    choices.current += 1;
+    setPicked(next);
+    setFresh(note === null ? null : { record: note, from: document.activeElement });
+  };
   const [trouble, setTrouble] = useState<string | null>(null);
   const comments = textsOf(client, attachment);
   const unsaved = useSyncExternalStore(comments.subscribe, comments.refused);
@@ -194,6 +208,12 @@ function Open({
     before.current = marksOf(reading ?? none, before.current);
     return before.current;
   }, [reading]);
+  const chosen = useMemo(() => settledOf(picked, marks), [picked, marks]);
+  if (chosen !== picked) {
+    setPicked(chosen);
+  }
+  const onPage = chosen.part === "alive" ? chosen.selection.records : noRecords;
+  const alone = chosen.part === "alive" ? aloneIn(chosen) : null;
 
   useEffect(() => {
     pages.current?.focus();
@@ -256,11 +276,19 @@ function Open({
       comment: (annotation) => (value, base) =>
         stored(queue.send([{ type: "annotation.set", annotation, field: "comment", value, base }])),
       colour: (mark, colour) => change(changeOf(mark, "color", colour)),
-      delete: (mark, isDeleted) => change(deletionOf(mark, isDeleted)),
-      purge: (mark) => change(purgeOf(mark)),
       leave: () => pages.current?.focus(),
     };
   }, [comments, queue, save]);
+  const remove = async ({ how, drafts }: Targets): Promise<boolean> => {
+    const sent = await queue.sendAll(drafts);
+    if (sent === null) {
+      return false;
+    }
+    const { saved, left, why } = sent;
+    const { done, partly } = texts.list;
+    setTrouble(why !== null && saved > 0 ? partly(done[how], saved, left, why) : why);
+    return why === null;
+  };
 
   const make = async ({ place, text, order }: Made): Promise<RecordId | null> => {
     const annotation = client.newRecord(library);
@@ -279,14 +307,15 @@ function Open({
       setTrouble(texts.notSaved.tooLong);
       return null;
     }
+    const isTyped = place.type === "note" || place.type === "text";
+    select(oneOf(annotation, marks), isTyped ? annotation : null);
     if (!(await save(drafts))) {
+      setPicked((now) => (aloneIn(now) === annotation ? nothingChosen : now));
       return null;
     }
     performance.mark("xotero:marked");
-    setChosen(annotation);
-    if (place.type === "note" || place.type === "text") {
+    if (isTyped) {
       setTool(null);
-      setFresh(annotation);
       setPanels((now) => ({ ...now, list: true }));
     }
     return annotation;
@@ -296,16 +325,12 @@ function Open({
   const ink = (strokes: readonly (readonly Point[])[], page: number, width: number) =>
     drawn(strokes, page, width, file.sha256);
 
-  const showMark = useCallback(
-    (mark: Mark) => {
-      setChosen(mark.record);
-      const [page] = mark.place === null ? [] : pagesOf(mark.place);
-      if (mark.place !== null && page !== undefined && isOnPages(mark.place, count)) {
-        pages.current?.show(page, boundsOn(mark.place, page));
-      }
-    },
-    [count],
-  );
+  const showMark = (mark: Mark) => {
+    const [page] = mark.place === null ? [] : pagesOf(mark.place);
+    if (mark.place !== null && page !== undefined && isOnPages(mark.place, count)) {
+      pages.current?.show(page, boundsOn(mark.place, page));
+    }
+  };
   const goTo = (goal: Goal) => {
     if ("page" in goal) {
       const [x, , X] = book.contents.first.view;
@@ -332,10 +357,12 @@ function Open({
     "Ctrl+f": () => setPanels({ ...panels, search: true }),
     Escape: () => (tool === null ? setIsCursor(false) : setTool(null)),
     Delete: () => {
-      const mark = marks.find(({ record }) => record === chosen);
-      if (mark !== undefined && canChange(mark) && !mark.isDeleted) {
-        changes.delete(mark, true);
-      }
+      const at = choices.current;
+      void remove(targetsOf("trash", chosen, marks, canChange)).then((isDone) => {
+        if (isDone && choices.current === at) {
+          setPicked(nothingChosen);
+        }
+      });
     },
     Home: () => pages.current?.show(0),
     End: () => pages.current?.show(count - 1),
@@ -458,7 +485,10 @@ function Open({
             icon="list"
             label={bar.list}
             isOn={panels.list}
-            onClick={() => setPanels({ ...panels, list: !panels.list })}
+            onClick={() => {
+              setPanels({ ...panels, list: !panels.list });
+              setPicked(chosen.part === "deleted" ? nothingChosen : chosen);
+            }}
           />
         </div>
       </header>
@@ -488,7 +518,8 @@ function Open({
           isCursor={isCursor}
           canMark={canMark}
           marks={marks}
-          chosen={chosen}
+          chosen={alone}
+          selected={onPage}
           search={search}
           isOther={isOther}
           canChange={canChange}
@@ -496,7 +527,7 @@ function Open({
           onView={setView}
           onMake={make}
           onMove={move}
-          onChoose={setChosen}
+          onChoose={(record) => select(record === null ? nothingChosen : oneOf(record, marks))}
           onKey={onKey}
           drawInk={ink}
           onTrouble={setTrouble}
@@ -515,7 +546,11 @@ function Open({
             isOther={isOther}
             canChange={canChange}
             changes={changes}
-            onChoose={showMark}
+            onSelect={select}
+            onFocused={() => setFresh(null)}
+            onShow={showMark}
+            onRemove={remove}
+            onRest={() => pages.current?.focus()}
             onDecide={onDecide && (() => void leave(onDecide))}
           />
         )}

@@ -16,6 +16,8 @@ const paths = {
   close: "M6 6l12 12M18 6L6 18",
   contents: "M5 6h14M5 12h14M5 18h9",
   list: "M5 5h14v14H5zM14 5v14",
+  trash: "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5",
+  restore: "M5 9h9.5a5 5 0 0 1 0 10H9M5 9l4-4M5 9l4 4",
 } as const;
 export type IconName = keyof typeof paths;
 

@@ -17,7 +17,7 @@ import {
   review,
   target,
 } from "../test/papers.ts";
-import { askPage, type Tab } from "./browser.ts";
+import { askPage, type Locator, type Tab } from "./browser.ts";
 import { bounds, limits, until, within } from "./limits.ts";
 import { childrenOf } from "./place.ts";
 import type { ReaderTrial } from "./reader-screen.tsx";
@@ -52,6 +52,8 @@ const names = [
   "where the keys go",
   "a comment",
   "two devices",
+  "a selection of annotations",
+  "a selection that changes by itself",
   "a group",
   "a kill",
   "a large file",
@@ -690,6 +692,29 @@ async function highlight(device: Reader, attachment: RecordId, kind: PaperKind =
 }
 
 const rowOf = (device: Reader, record: RecordId) => device.tab.locator(`[data-row="${record}"]`);
+const openOf = (device: Reader, record: RecordId) => rowOf(device, record).locator(".mark-open");
+const act = (device: Reader, name: string) =>
+  device.tab.locator(".reader-list").getByRole("button", { name, exact: true });
+const isOff = (button: Locator) => button.evaluate((one) => (one as HTMLButtonElement).disabled);
+const pressedOf = (device: Reader) =>
+  device.tab.evaluate(() =>
+    [...document.querySelectorAll('.reader-list .mark-open[aria-pressed="true"]')].map(
+      (button) => button.closest("li")?.getAttribute("data-row") ?? "",
+    ),
+  );
+const focusOf = (device: Reader) =>
+  device.tab.evaluate(() => {
+    const at = document.activeElement;
+    const row = at?.matches(".mark-open") ? at.closest("li")?.getAttribute("data-row") : null;
+    return row ?? at?.getAttribute("aria-label") ?? at?.className ?? "";
+  });
+
+async function purge(device: Reader, question: string): Promise<void> {
+  await act(device, "Delete permanently").click();
+  const dialog = device.tab.getByRole("dialog", { name: question, exact: true });
+  await dialog.getByText("Nobody can bring it back, on any device.").waitFor();
+  await dialog.getByRole("button", { name: "Delete permanently", exact: true }).click();
+}
 
 async function comment(device: Reader, record: RecordId, text: string): Promise<void> {
   const area = rowOf(device, record).getByRole("textbox");
@@ -944,13 +969,13 @@ async function theKeyboard(at: Trial): Promise<void> {
   await press("Delete");
   await until("a deleted note", async () => isDeleted(await note()));
   await tab.getByText("In the trash, 1").click();
-  await rowOf(device, (await note()).record)
-    .getByRole("button", { name: "Restore" })
-    .click();
+  await openOf(device, (await note()).record).click();
+  await act(device, "Restore").click();
   await until("a note that is back", async () => !isDeleted(await note()));
   at.holds(own(await note(), "comment") === "Written by hand", "a deletion keeps the text");
 
   const swatches = rowOf(device, (await note()).record);
+  await openOf(device, (await note()).record).click();
   await swatches.getByRole("button", { name: "Red" }).click();
   await swatches.getByRole("button", { name: "Green" }).click();
   await until("the last colour", async () => own(await note(), "color") === "#30a46c");
@@ -1597,8 +1622,8 @@ async function twoDevices(at: Trial): Promise<void> {
   await Promise.all([highlight(one, attachment, "rotated"), highlight(two, attachment, "cropped")]);
   await comment(one, first, "One, offline");
   await comment(two, first, "Two, offline");
-  await rowOf(one, second).getByRole("button").first().click();
-  await rowOf(one, second).getByRole("button", { name: "Move to the trash" }).click();
+  await openOf(one, second).click();
+  await act(one, "Move to the trash").click();
   await comment(two, second, "Two wrote this under a mark that One deletes");
   await one.setOffline(false);
   await until(
@@ -1630,8 +1655,9 @@ async function twoDevices(at: Trial): Promise<void> {
   await one.tab.getByText("In the trash, 1").click();
   await one.tab.getByText("Two wrote this under a mark that One deletes").waitFor();
   await one.picture("a-deleted-mark");
-  await rowOf(one, second).getByRole("button", { name: "Delete for good" }).click();
-  await same(3, "a mark that is gone for good");
+  await openOf(one, second).click();
+  await purge(one, "Delete this annotation permanently?");
+  await same(3, "a mark that is deleted permanently");
 
   await two.setOffline(true);
   await comment(two, first, "Two wrote this under a mark that is gone");
@@ -1640,19 +1666,22 @@ async function twoDevices(at: Trial): Promise<void> {
       (row) => own(row, "comment") === "Two wrote this under a mark that is gone",
     ),
   );
-  await rowOf(one, first).getByRole("button").first().click();
-  await rowOf(one, first).getByRole("button", { name: "Move to the trash" }).click();
+  await openOf(one, first).click();
+  await act(one, "Move to the trash").click();
   await one.tab.getByText("In the trash, 1").click();
-  await rowOf(one, first).getByRole("button", { name: "Delete for good" }).click();
+  await openOf(one, first).click();
+  await purge(one, "Delete this annotation permanently?");
   await until("the deletion at the server", async () => {
     const { waiting } = await one.use("state");
     return waiting === 0 && (await one.annotations(attachment)).length === 2;
   });
   await two.setOffline(false);
-  await same(2, "another mark that is gone for good");
+  await same(2, "another mark that is deleted permanently");
   const isNamed = async () => {
     await two.tab
-      .getByText(/^An annotation of this library was deleted for good before the server had your/)
+      .getByText(
+        /^An annotation of this library was deleted permanently before the server had your/,
+      )
       .first()
       .waitFor({ timeout: limits.sync });
     await two.tab
@@ -1664,6 +1693,1124 @@ async function twoDevices(at: Trial): Promise<void> {
   await two.leave();
   await two.open(attachment);
   await isNamed();
+}
+
+async function notesOn(
+  device: Reader,
+  attachment: RecordId,
+  pages: readonly number[],
+): Promise<RecordId[]> {
+  const file = await device.use("digest", attachment);
+  const made: RecordId[] = [];
+  const drafts = [];
+  for (const [n, page] of pages.entries()) {
+    const annotation = await device.use("newRecord");
+    const point = [80 + 60 * (n % 8), 700 - 20 * Math.floor(n / 8)];
+    const position = JSON.stringify({ v: 1, file, page, point });
+    const values = {
+      ...{ type: "note", color: "#f5c400", page: labels[kinds[page] ?? "columns"] },
+      ...{ comment: `Thought ${n + 1}`, position },
+      order: `${String(page).padStart(6, "0")}|${String(n).padStart(6, "0")}|000000`,
+    };
+    drafts.push({ type: "annotation.create" as const, annotation, parent: attachment, values });
+    made.push(annotation);
+  }
+  for (let from = 0; from < drafts.length; from += 100) {
+    const [first, ...more] = drafts.slice(from, from + 100);
+    if (first !== undefined) {
+      await device.use("edit", [first, ...more]);
+    }
+  }
+  return made;
+}
+
+function listOf(device: Reader, attachment: RecordId, made: readonly RecordId[]) {
+  const { tab } = device;
+  const mark = (n: number) => made[n - 1] as RecordId;
+  const numbers = (records: readonly string[]) =>
+    records.map((record) => made.indexOf(record as RecordId) + 1);
+  return {
+    mark,
+    numbers,
+    selected: async () => numbers(await pressedOf(device)),
+    focused: async () => numbers([await focusOf(device)])[0],
+    inTrash: async () =>
+      numbers(
+        (await device.annotations(attachment)).filter(isDeleted).map(({ record }) => record),
+      ).toSorted((one, other) => one - other),
+    saved: async (work: () => Promise<void>) => {
+      const before = (await device.use("saves")).length;
+      await work();
+      return (await device.use("saves")).slice(before);
+    },
+    click: (n: number, ...modifiers: ("Shift" | "Control")[]) =>
+      openOf(device, mark(n)).click({ modifiers }),
+    key: (name: string) => tab.keyboard.press(name),
+  };
+}
+
+async function aSelection(at: Trial): Promise<void> {
+  const device = await new Reader(at).start(at.user);
+  const { tab } = device;
+  const attachment = await device.add("kinds");
+  const made = await notesOn(device, attachment, [0, 0, 0, 0, 0, 0]);
+  const { mark, numbers, selected, focused, inTrash, saved, click, key } = listOf(
+    device,
+    attachment,
+    made,
+  );
+  const onPage = () => tab.locator(".pages .mark-chosen").count();
+  const fields = () => tab.locator(".reader-list").getByRole("textbox").count();
+  const above = act(device, "Move to the trash");
+  const restore = act(device, "Restore");
+  const forGood = act(device, "Delete permanently");
+  const namedAs = (button: Locator) =>
+    button.evaluate((one) => [
+      one.getAttribute("aria-label"),
+      one.getAttribute("title"),
+      one.textContent,
+      (one.querySelector("svg")?.getBoundingClientRect().width ?? 0) > 12,
+    ]);
+  const outlined = () =>
+    tab.evaluate(() => {
+      const at = document.activeElement as HTMLElement;
+      const { outlineStyle, outlineWidth } = getComputedStyle(at);
+      return [at.getAttribute("aria-label"), outlineStyle, outlineWidth];
+    });
+
+  await device.open(attachment);
+  await device.view("i", 0, "1", 0);
+  await openOf(device, mark(6)).waitFor();
+  at.equal(
+    await namedAs(above),
+    ["Move to the trash", "Move to the trash", "", true],
+    "the control above the list is an icon with a name and a title",
+  );
+  at.holds(await isOff(above), "the control is off while nothing is selected");
+
+  await click(2);
+  await at.becomesEqual(selected, [2], "a click selects one annotation");
+  await at.becomesEqual(onPage, 1, "the page shows the selected annotation");
+  at.equal(await fields(), 1, "one selected annotation has its comment to edit");
+  at.holds(!(await isOff(above)), "the control is on with a selection");
+  await click(4, "Shift");
+  await at.becomesEqual(selected, [2, 3, 4], "Shift reaches from the last click to this one");
+  await at.becomesEqual(onPage, 3, "the page shows each selected annotation");
+  at.equal(await fields(), 0, "several selected annotations have no comment to edit");
+  await click(6, "Control");
+  await click(3, "Control");
+  await at.becomesEqual(selected, [2, 4, 6], "Ctrl adds an annotation and takes one out");
+  await device.picture("a-selection-of-annotations");
+
+  await key("ArrowDown");
+  await at.becomesEqual(selected, [4], "an arrow selects the next annotation");
+  await at.becomesEqual(focused, 4, "the focus goes with the arrow");
+  await key("Shift+ArrowDown");
+  await at.becomesEqual(selected, [4, 5], "Shift and an arrow reach further");
+  await key("Control+ArrowDown");
+  await at.becomesEqual(focused, 6, "Ctrl and an arrow move the focus alone");
+  at.equal(await selected(), [4, 5], "Ctrl and an arrow leave the selection");
+  await key("Control+Space");
+  await at.becomesEqual(selected, [4, 5, 6], "Ctrl and Space add the annotation of the focus");
+  await sleep(200);
+  at.equal(await selected(), [4, 5, 6], "Space counts once");
+  await key("Space");
+  await at.becomesEqual(selected, [6], "Space selects the annotation of the focus alone");
+  await sleep(200);
+  at.equal(await selected(), [6], "Space alone counts once");
+  await key("Home");
+  await at.becomesEqual(selected, [1], "Home selects the first annotation");
+  await key("Control+a");
+  await at.becomesEqual(selected, [1, 2, 3, 4, 5, 6], "Ctrl and A select every annotation");
+  await key("Shift+Tab");
+  await at.becomesEqual(focused, 0, "Shift and Tab leave the rows");
+  at.equal(
+    await outlined(),
+    ["Move to the trash", "solid", "2px"],
+    "the keyboard reaches the control, and its focus shows",
+  );
+
+  await click(2);
+  await click(3, "Shift");
+  at.equal(
+    await saved(async () => {
+      await key("Delete");
+      await at.becomesEqual(inTrash, [2, 3], "Delete moves the selection to the trash");
+    }),
+    [2],
+    "two annotations go to the trash in one save",
+  );
+  await at.becomesEqual(selected, [4], "the next annotation is selected after a removal");
+  await at.becomesEqual(focused, 4, "the focus is on the next annotation after a removal");
+  await tab.getByText("In the trash, 2").waitFor();
+  await click(6);
+  await key("Delete");
+  await at.becomesEqual(inTrash, [2, 3, 6], "Delete moves the last annotation to the trash");
+  await at.becomesEqual(selected, [5], "the annotation before the last one is selected then");
+  await click(1);
+  await above.click();
+  await at.becomesEqual(inTrash, [1, 2, 3, 6], "the control moves the selection to the trash");
+  await at.becomesEqual(selected, [4], "the next annotation is selected after the control");
+  await at.becomesEqual(focused, 4, "the focus leaves the control for that annotation");
+
+  await tab.getByText("In the trash, 4").click();
+  await openOf(device, mark(6)).waitFor();
+  at.equal(
+    await tab.locator(".reader-list details li button:not(.mark-open)").count(),
+    0,
+    "no annotation of the trash has a button of its own",
+  );
+  at.equal(
+    await namedAs(restore),
+    ["Restore", "Restore", "", true],
+    "Restore is an icon with a name and a title",
+  );
+  at.equal(
+    (await namedAs(forGood)).slice(0, 3),
+    [null, null, "Delete permanently"],
+    "Delete permanently is a word",
+  );
+  at.equal(
+    [await isOff(restore), await isOff(forGood)],
+    [true, true],
+    "the controls of the trash are off while nothing of it is selected",
+  );
+  await click(2);
+  await at.becomesEqual(selected, [2], "a click in the trash selects there alone");
+  await at.becomesEqual(onPage, 0, "the page shows nothing of the trash as selected");
+  at.equal(
+    [await isOff(above), await isOff(restore), await isOff(forGood)],
+    [true, false, false],
+    "a selection of the trash turns its own controls on",
+  );
+  await key("Shift+Tab");
+  await key("Shift+Tab");
+  at.equal(
+    await outlined(),
+    ["Restore", "solid", "2px"],
+    "the keyboard reaches Restore, and its focus shows",
+  );
+  await click(6, "Shift");
+  await at.becomesEqual(selected, [2, 3, 6], "Shift reaches in the trash");
+  await device.picture("a-selection-in-the-trash");
+  at.equal(
+    await saved(async () => {
+      await restore.click();
+      await at.becomesEqual(inTrash, [1], "Restore brings the selection back");
+    }),
+    [3],
+    "three annotations come back in one save",
+  );
+  await at.becomesEqual(selected, [1], "what is left in the trash is selected after a restore");
+  await at.becomesEqual(focused, 1, "the focus is on it");
+
+  await click(4);
+  await click(5, "Shift");
+  await key("Delete");
+  await at.becomesEqual(inTrash, [1, 4, 5], "two more go to the trash");
+  await click(1);
+  await key("Control+a");
+  await click(5, "Control");
+  await at.becomesEqual(selected, [1, 4], "a selection of two in the trash");
+  await key("Delete");
+  const question = tab.getByRole("dialog", { name: "Delete 2 annotations permanently?" });
+  await question.getByText("Nobody can bring it back, on any device.").waitFor();
+  await device.picture("a-question-before-a-permanent-deletion");
+  await key("Escape");
+  await question.waitFor({ state: "detached" });
+  at.equal(await inTrash(), [1, 4, 5], "the question deletes nothing when the user leaves it");
+  at.equal(
+    await tab.locator("dialog.reader").count(),
+    1,
+    "the file stays open behind the question",
+  );
+  await at.becomesEqual(focused, 5, "the focus is back on the annotation after the question");
+  at.equal(
+    await saved(async () => {
+      await purge(device, "Delete 2 annotations permanently?");
+      await until(
+        "four annotations",
+        async () => (await device.annotations(attachment)).length === 4,
+      );
+    }),
+    [2],
+    "two annotations are deleted permanently in one save",
+  );
+  await at.becomesEqual(inTrash, [5], "the annotation that was not selected stays in the trash");
+  await at.becomesEqual(selected, [5], "it is selected after the deletion");
+  await at.becomesEqual(focused, 5, "the focus is on it after the deletion");
+
+  at.equal(
+    await saved(async () => {
+      await tab.locator(".pages").press("Delete");
+      await sleep(300);
+    }),
+    [],
+    "Delete on the page sends nothing for a selection of the trash",
+  );
+  at.equal(await tab.locator("dialog.dialog").count(), 0, "and it asks nothing");
+  at.equal([await inTrash(), await selected()], [[5], [5]], "and the selection of the trash stays");
+  await tab.getByText("In the trash, 1").click();
+  await at.becomesEqual(selected, [], "a selection of the trash ends when the trash closes");
+  await tab.locator(".pages").press("Delete");
+  await sleep(300);
+  at.equal(await inTrash(), [5], "the key deletes nothing after that");
+
+  await click(2);
+  await tab.locator(".pages").press("Delete");
+  await at.becomesEqual(inTrash, [2, 5], "Delete on the page moves the selection to the trash");
+  at.holds(
+    await tab.evaluate(() => document.activeElement?.matches(".pages") === true),
+    "the focus stays on the page then",
+  );
+  await sleep(300);
+  at.equal(await selected(), [], "and nothing is selected after a removal from the page");
+  await click(3);
+  await click(6, "Shift");
+  at.equal(
+    await saved(async () => {
+      await above.evaluate((button) => {
+        button.click();
+        button.click();
+      });
+      await at.becomesEqual(inTrash, [2, 3, 5, 6], "two quick presses move the selection once");
+      await until("nothing waits", async () => (await device.use("state")).waiting === 0, "sync");
+      await sleep(300);
+    }),
+    [2],
+    "two quick presses are one save",
+  );
+  at.equal(await device.use("kept"), [], "no press of this journey is refused");
+
+  const other = await new Reader(at).start(at.user);
+  await other.open(attachment);
+  await until(
+    "the trash on the second device",
+    async () => (await other.annotations(attachment)).filter(isDeleted).length === 4,
+    "sync",
+  );
+  await device.setOffline(true);
+  await tab.getByText("In the trash, 4").click();
+  await click(2);
+  await click(3, "Shift");
+  await restore.click();
+  await at.becomesEqual(inTrash, [5, 6], "two annotations come back without a connection");
+  await other.tab.getByText("In the trash, 4").click();
+  await openOf(other, mark(2)).click();
+  await act(other, "Restore").click();
+  await other.tab.locator(`.reader-list > ol > [data-row="${mark(2)}"]`).waitFor();
+  await openOf(other, mark(2)).click();
+  await act(other, "Move to the trash").click();
+  await until(
+    "the second device at the server",
+    async () => (await other.use("state")).waiting === 0,
+    "sync",
+  );
+  await device.setOffline(false);
+  await until(
+    "one change that the server did not take",
+    async () => (await device.use("kept")).length === 1,
+    "sync",
+  );
+  const [refused] = await device.use("kept");
+  at.equal(
+    [refused?.command.type, refused?.record],
+    ["record.trash", mark(2)],
+    "the refused part of one save is a change to decide",
+  );
+  await at.becomesEqual(
+    async () => {
+      const rows = await other.annotations(attachment);
+      return numbers(rows.filter(isDeleted).map(({ record }) => record)).toSorted();
+    },
+    [2, 5, 6],
+    "the other part of that save reaches the second device",
+    "sync",
+  );
+  await rowOf(device, mark(2))
+    .getByText("The server did not take your change of the trash state:")
+    .waitFor();
+  await device.picture("a-refused-part-of-a-selection");
+}
+
+async function byItself(at: Trial): Promise<void> {
+  const device = await new Reader(at).start(at.user);
+  const { tab } = device;
+  const above = act(device, "Move to the trash");
+  const restore = act(device, "Restore");
+  const forGood = act(device, "Delete permanently");
+  const list = tab.getByRole("button", { name: "Annotations", exact: true });
+  const number = tab.getByLabel("Page number");
+  const onPage = () => tab.locator(".pages .mark-chosen").count();
+  const drawn = async () => [await onPage(), await tab.locator(".pages [data-mark]").count()];
+  const isIn = (place: string) =>
+    tab.evaluate((place) => document.activeElement?.matches(place) === true, place);
+  const inView = (record: RecordId) =>
+    tab.evaluate((record) => {
+      const row = [...document.querySelectorAll<HTMLElement>(".reader-list [data-row]")]
+        .find((one) => one.dataset["row"] === record)
+        ?.querySelector(".mark-open");
+      const { left = 0, top = 0, width = 0, height = 0 } = row?.getBoundingClientRect() ?? {};
+      return row?.contains(document.elementFromPoint(left + width / 2, top + height / 2)) === true;
+    }, record);
+  const begin = async (pages: readonly number[]) => {
+    const attachment = await device.add("kinds");
+    const made = await notesOn(device, attachment, pages);
+    await device.open(attachment);
+    await device.view("i", 0, "1", 0);
+    await openOf(device, made.at(-1) as RecordId).waitFor();
+    const listed = async () => (await device.annotations(attachment)).length;
+    const trashed = async () =>
+      (await device.annotations(attachment)).filter(isDeleted).map(({ record }) => record);
+    const elsewhere = async (record: RecordId, trashed: boolean) => {
+      const rows = await device.annotations(attachment);
+      const row = rows.find((one) => one.record === record);
+      if (row?.trashed.text !== "here") {
+        throw new Error("the annotation has no trash state");
+      }
+      const { base } = row.trashed;
+      await device.use("edit", [{ type: "record.trash", record, trashed, base }]);
+    };
+    return { attachment, listed, trashed, elsewhere, ...listOf(device, attachment, made) };
+  };
+  const hideList = async () => {
+    await list.click();
+    await tab.locator(".reader-list").waitFor({ state: "detached" });
+  };
+  const far = [...Array.from({ length: 39 }, () => 0), 5];
+  const farAway = async ({ mark, selected, focused, click, key }: ReturnType<typeof listOf>) => {
+    await click(1);
+    await key("Control+End");
+    await at.becomesEqual(focused, 40, "Ctrl and End move the focus to the last annotation");
+    at.equal(await selected(), [1], "and the first annotation alone stays selected");
+    await tab.locator(".reader-list").hover();
+    await at.becomes(
+      async () => {
+        await tab.mouse.wheel(0, -3_000);
+        return [await inView(mark(1)), await inView(mark(40))];
+      },
+      ([first, last]) => first === true && last === false,
+      "the wheel brings the list back to its top, where the last annotation is out of view",
+    );
+  };
+
+  {
+    const { mark, selected, inTrash, click, elsewhere } = await begin([0, 0, 0]);
+    await click(1);
+    await click(2, "Shift");
+    await at.becomesEqual(selected, [1, 2], "two annotations are selected");
+    await elsewhere(mark(2), true);
+    await at.becomesEqual(selected, [1], "an annotation that goes to the trash elsewhere leaves");
+    await elsewhere(mark(2), false);
+    await tab.locator(`.reader-list > ol > [data-row="${mark(2)}"]`).waitFor();
+    await sleep(300);
+    at.equal(await selected(), [1], "an annotation that comes back is not selected again");
+    await above.click();
+    await at.becomes(inTrash, (found) => found.includes(1), "the control moves what is selected");
+    await sleep(300);
+    at.equal(await inTrash(), [1], "and not what came back");
+  }
+
+  {
+    const { mark, selected, focused, inTrash, click, key } = await begin([0, 0, 0, 0]);
+    await click(1);
+    await at.becomesEqual(focused, 1, "a click gives an annotation the focus");
+    await device.use("hold", "a save");
+    await key("Delete");
+    await click(3);
+    await rowOf(device, mark(3)).getByRole("textbox").click();
+    await tab.keyboard.type("ab");
+    await device.use("release", "a save");
+    await at.becomes(inTrash, (found) => found.includes(1), "a save that waited is stored");
+    await sleep(300);
+    at.holds(
+      await tab.evaluate(() => document.activeElement?.matches(".mark-editor textarea") === true),
+      "the focus stays in the comment that the user went to meanwhile",
+    );
+    await key("Delete");
+    await sleep(300);
+    at.equal(await inTrash(), [1], "so the key Delete in a comment deletes no annotation");
+    at.equal(await selected(), [3], "and what the user selected meanwhile stays selected");
+    await key("Control+Enter");
+  }
+
+  {
+    const { selected, focused, inTrash, click, key } = await begin([0, 0, 0]);
+    await click(1);
+    await at.becomesEqual(focused, 1, "a click gives an annotation the focus");
+    await device.use("hold", "a save");
+    await key("Delete");
+    await number.click();
+    await device.use("release", "a save");
+    await at.becomesEqual(inTrash, [1], "a save that waited is stored");
+    await sleep(300);
+    at.equal(
+      await focusOf(device),
+      "Page number",
+      "the focus stays in the field that the user went to meanwhile",
+    );
+    at.equal(await selected(), [], "and nothing is selected, for the focus left the list");
+  }
+
+  {
+    const { attachment, mark, inTrash, click, key, elsewhere } = await begin([0, 0]);
+    const made = await make(device, attachment, "columns", "note", { scale: 1, turn: 0 });
+    await at.becomes(
+      () => isIn(".mark-editor textarea"),
+      Boolean,
+      "the comment of a new note takes the focus",
+    );
+    await tab.keyboard.press("Escape");
+    await elsewhere(mark(1), true);
+    await tab.getByText("In the trash, 1").waitFor();
+    await sleep(300);
+    at.equal(
+      [await isIn(".mark-editor textarea"), await pressedOf(device)],
+      [false, [made]],
+      "it takes the focus once, and not again when the list changes after the user left it",
+    );
+    await click(2);
+    await device.use("hold", "a save");
+    await key("Delete");
+    await number.click();
+    await device.use("release", "a save");
+    await at.becomesEqual(inTrash, [1, 2], "a save that waited is stored");
+    await sleep(300);
+    await tab.keyboard.type("2");
+    at.equal(
+      [await focusOf(device), await number.inputValue(), await pressedOf(device)],
+      ["Page number", "2", []],
+      "a key after a removal goes to the field that the user went to, and not to a note made before",
+    );
+  }
+
+  {
+    const { attachment, mark, listed, selected, inTrash, click, key } = await begin([0, 0, 0]);
+    const question = tab.getByRole("dialog", { name: "Delete this annotation permanently?" });
+    await click(1);
+    await click(2, "Shift");
+    await key("Delete");
+    await at.becomesEqual(inTrash, [1, 2], "two annotations are in the trash");
+    await tab.getByText("In the trash, 2").click();
+    await click(2);
+    await forGood.click();
+    await question.waitFor();
+    const rows = await device.annotations(attachment);
+    const comment = rows.find(({ record }) => record === mark(2))?.cells.comment;
+    if (comment?.text !== "here") {
+      throw new Error("the annotation has no comment");
+    }
+    await device.use("edit", [
+      {
+        ...{ type: "annotation.set", annotation: mark(2), field: "comment" },
+        ...{ value: "Changed elsewhere", base: comment.base },
+      },
+    ]);
+    await at.becomesEqual(
+      () => question.count(),
+      0,
+      "a question ends when somebody changes its annotation",
+    );
+    if ((await question.count()) > 0) {
+      await key("Escape");
+    }
+    at.equal(await listed(), 3, "and nothing is deleted");
+
+    await click(1);
+    await at.becomesEqual(selected, [1], "one annotation of the trash is selected");
+    await device.use("hold", "a save");
+    await device.use("hold", "the list");
+    await restore.click();
+    await forGood.click();
+    await question.waitFor();
+    await device.use("release", "a save");
+    await at.becomesEqual(inTrash, [2], "the restore is stored before the list shows it");
+    await sleep(300);
+    at.equal(
+      [await question.count(), await selected()],
+      [1, [1]],
+      "no other annotation is selected while the question about this one is open",
+    );
+    await device.use("release", "the list");
+    await tab.locator(`.reader-list > ol > [data-row="${mark(1)}"]`).waitFor();
+    await sleep(300);
+    at.equal(await question.count(), 0, "the question ends when its annotation left the trash");
+    if ((await question.count()) > 0) {
+      await key("Escape");
+    }
+    at.equal(await listed(), 3, "and no annotation is deleted");
+    at.equal(await selected(), [], "nothing is selected after a restore that the user left");
+  }
+
+  {
+    const { mark, selected, inTrash } = await begin([0, 0, 0, 5]);
+    const pick = (n: number) =>
+      tab
+        .locator(`.pages [data-mark="${mark(n)}"]`)
+        .first()
+        .click();
+    const isInTrash = async (n: number) => (await inTrash()).includes(n);
+    await hideList();
+    await pick(3);
+    await at.becomesEqual(onPage, 1, "a click selects an annotation while the list is hidden");
+    await tab.locator(".pages").press("Delete");
+    await at.becomes(() => isInTrash(3), Boolean, "Delete on the page moves it to the trash");
+    await sleep(300);
+    await tab.locator(".pages").press("Delete");
+    await sleep(300);
+    at.holds(
+      !(await isInTrash(4)),
+      "a second Delete moves nothing: the next annotation is on a page that is not shown",
+    );
+    await list.click();
+    await tab.locator(".reader-list").waitFor();
+    at.equal(await selected(), [], "nothing is selected after a removal that the list hid");
+
+    await pick(1);
+    await at.becomesEqual(onPage, 1, "a click on the page selects an annotation");
+    await device.use("hold", "a save");
+    await tab.locator(".pages").press("Delete");
+    await hideList();
+    await device.use("release", "a save");
+    await at.becomes(() => isInTrash(1), Boolean, "a save that waited is stored");
+    await sleep(300);
+    at.equal(await onPage(), 0, "nothing is selected after it when the list was hidden meanwhile");
+    await tab.locator(".pages").press("Delete");
+    await sleep(300);
+    at.holds(!(await isInTrash(2)), "so a second Delete moves nothing");
+  }
+
+  {
+    const all = await begin(far);
+    const { mark, selected, inTrash } = all;
+    await farAway(all);
+    await tab.getByRole("button", { name: "Search in this file", exact: true }).click();
+    await tab.getByRole("searchbox", { name: "Search in this file" }).press("Escape");
+    await at.becomes(() => isIn(".pages"), Boolean, "Escape in the search goes back to the page");
+    at.equal(await inView(mark(40)), false, "the last annotation is still out of view");
+    await tab.keyboard.press("Delete");
+    await at.becomesEqual(inTrash, [1], "Delete on the page moves the selected annotation");
+    await sleep(300);
+    at.equal(await selected(), [], "nothing is selected after a removal from the page");
+    await tab.keyboard.press("Delete");
+    await sleep(300);
+    at.equal(await inTrash(), [1], "so a second Delete on the page moves nothing");
+  }
+
+  {
+    const { selected, inTrash, click } = await begin([0, 0, 0]);
+    await click(1);
+    await device.use("hold", "a save");
+    await tab.locator(".pages").press("Delete");
+    await click(3);
+    await device.use("release", "a save");
+    await at.becomesEqual(inTrash, [1], "a save that waited is stored");
+    await sleep(300);
+    at.equal(await selected(), [3], "what the user selected while Delete on the page waited stays");
+  }
+
+  {
+    const all = await begin(far);
+    const { mark, selected, focused, inTrash, key } = all;
+    await farAway(all);
+    await above.click();
+    await at.becomesEqual(inTrash, [1], "the control moves the selected annotation");
+    await at.becomesEqual(selected, [40], "the annotation that is selected then");
+    at.equal(
+      [await focused(), await inView(mark(40))],
+      [40, true],
+      "has the focus and is in view, though it was out of view at the press",
+    );
+    await key("Delete");
+    await at.becomesEqual(inTrash, [1, 40], "so Delete moves an annotation that the user sees");
+  }
+
+  {
+    const all = await begin(far);
+    const { mark, selected, focused, inTrash, key } = all;
+    await farAway(all);
+    await key("Delete");
+    await at.becomesEqual(inTrash, [1], "Delete in the list moves the selected annotation");
+    await at.becomesEqual(selected, [40], "the annotation that had the focus is selected then");
+    at.equal(
+      [await focused(), await inView(mark(40))],
+      [40, true],
+      "and the list scrolled to it, though the focus was on it already and did not move",
+    );
+    await key("Delete");
+    await at.becomesEqual(inTrash, [1, 40], "a second Delete moves the annotation that is in view");
+    await at.becomesEqual(selected, [39], "the annotation before it is selected then");
+    at.equal(await inView(mark(39)), true, "and is in view");
+    await key("Delete");
+    await at.becomesEqual(inTrash, [1, 39, 40], "so three presses move what the user saw selected");
+  }
+
+  {
+    const all = await begin(far);
+    const { mark, listed, selected, focused, inTrash, click, key } = all;
+    await click(1);
+    await key("Control+a");
+    await above.click();
+    await until("every annotation in the trash", async () => (await inTrash()).length === 40);
+    await tab.getByText("In the trash, 40").click();
+    await farAway(all);
+    await key("Delete");
+    await tab
+      .getByRole("dialog", { name: "Delete this annotation permanently?" })
+      .getByRole("button", { name: "Delete permanently", exact: true })
+      .click();
+    await at.becomesEqual(listed, 39, "a question that Delete asked in the trash deletes one");
+    await at.becomesEqual(
+      selected,
+      [40],
+      "the annotation that the question gave the focus back to",
+    );
+    at.equal(
+      [await focused(), await inView(mark(40))],
+      [40, true],
+      "is selected in view, though it was out of view when the user confirmed",
+    );
+  }
+
+  {
+    const all = await begin(far);
+    const { mark, selected, focused, inTrash, click, key } = all;
+    await click(1);
+    await key("Control+End");
+    await at.becomesEqual(focused, 40, "Ctrl and End move the focus to the last annotation");
+    const lowest = await tab.evaluate(() =>
+      Math.min(
+        ...[...document.querySelectorAll(".reader-list .mark-open")].map(
+          (one) => one.getBoundingClientRect().height,
+        ),
+      ),
+    );
+    await tab.setViewportSize({ width: 1440, height: Math.floor(lowest / 2) - 1 });
+    await at.becomesEqual(
+      () => inView(mark(40)),
+      false,
+      "a window lower than half an annotation shows no annotation, though the reader scrolls",
+    );
+    await key("Delete");
+    await at.becomesEqual(inTrash, [1], "Delete in the list moves the selected annotation there");
+    await sleep(300);
+    at.equal(
+      await selected(),
+      [],
+      "and selects nothing, for no annotation can be scrolled into view",
+    );
+    await key("Delete");
+    await sleep(300);
+    at.equal(await inTrash(), [1], "so a second Delete moves nothing");
+    await tab.setViewportSize({ width: 1440, height: 900 });
+  }
+
+  {
+    const { mark, selected, inTrash, click, key } = await begin([0, 0, 0, 0]);
+    await click(1);
+    await device.use("hold", "a save");
+    await key("Delete");
+    await click(3);
+    await rowOf(device, mark(3)).getByRole("textbox").click();
+    await tab.keyboard.type("ab");
+    await key("Escape");
+    await at.becomes(() => isIn(".pages"), Boolean, "Escape in a comment goes to the pages");
+    await device.use("release", "a save");
+    await at.becomes(inTrash, (found) => found.includes(1), "a save that waited is stored");
+    await sleep(300);
+    at.equal(
+      [await selected(), await isIn(".pages")],
+      [[3], true],
+      "the annotation whose comment the user left with Escape stays selected, and the pages keep the focus",
+    );
+    await key("Delete");
+    await at.becomesEqual(inTrash, [1, 3], "so Delete on the pages moves what the user selected");
+  }
+
+  {
+    const { mark, selected, inTrash, click, key } = await begin([0, 0, 0, 0]);
+    await click(1);
+    await device.use("hold", "a save");
+    await key("Delete");
+    await click(3);
+    await rowOf(device, mark(3)).getByRole("textbox").click();
+    await tab.keyboard.type("ab");
+    await tab.evaluate(() => (document.activeElement as HTMLElement).blur());
+    await at.becomes(
+      () => isIn("body"),
+      Boolean,
+      "a comment that loses the focus leaves it to none",
+    );
+    await device.use("release", "a save");
+    await at.becomes(inTrash, (found) => found.includes(1), "a save that waited is stored");
+    await sleep(300);
+    at.equal(
+      [await selected(), await isIn("body")],
+      [[3], true],
+      "a field that the user went to and left meanwhile keeps the list from choosing for the user",
+    );
+    await key("Delete");
+    await sleep(300);
+    at.equal(await inTrash(), [1], "so Delete moves no annotation while no field has the focus");
+  }
+
+  {
+    const { selected, focused, inTrash, click, key } = await begin([0, 5]);
+    await click(1);
+    await key("Delete");
+    await at.becomesEqual(inTrash, [1], "Delete in the list moves the selected annotation");
+    await at.becomesEqual(
+      async () => [await selected(), await focused()],
+      [[2], 2],
+      "and selects the next one",
+    );
+    await sleep(300);
+    at.equal(await device.page(), labels.columns, "but leaves the page where it was");
+    await key("Space");
+    await at.becomesEqual(
+      () => device.page(),
+      labels.scan,
+      "Space shows the annotation that it leaves selected alone",
+    );
+  }
+
+  {
+    const { mark, selected, inTrash, click, key, elsewhere } = await begin([
+      0,
+      0,
+      ...Array.from({ length: 38 }, () => 5),
+    ]);
+    const from = (first: number, last: number) =>
+      Array.from({ length: last - first + 1 }, (_, n) => first + n);
+    await elsewhere(mark(2), true);
+    await tab.getByText("In the trash, 1").waitFor();
+    await click(3);
+    await click(39, "Shift");
+    await at.becomesEqual(selected, from(3, 39), "Shift and a click select a range");
+    await elsewhere(mark(2), false);
+    await tab.locator(`.reader-list > ol > [data-row="${mark(2)}"]`).waitFor();
+    await sleep(300);
+    at.equal(await selected(), from(3, 39), "an annotation that comes back above the range");
+    await key("Shift+ArrowDown");
+    await at.becomesEqual(
+      selected,
+      from(3, 40),
+      "is left out when Shift and ArrowDown extend the range from where it began",
+    );
+    await key("Delete");
+    await at.becomes(inTrash, (found) => found.includes(40), "Delete moves the range");
+    await sleep(300);
+    at.equal(await inTrash(), from(3, 40), "and not the annotation that came back above it");
+  }
+
+  {
+    const { mark, selected, focused, inTrash, click, key, elsewhere } = await begin([
+      0,
+      ...Array.from({ length: 39 }, () => 5),
+    ]);
+    await click(40);
+    await at.becomesEqual(selected, [40], "a click selects the last annotation alone");
+    await tab.locator(".pages").press("Delete");
+    await at.becomesEqual(inTrash, [40], "Delete on the page moves it to the trash");
+    await at.becomesEqual(selected, [], "and nothing is selected then");
+    await tab.locator(".pages").press("Home");
+    for (let times = 0; times < 20 && (await focused()) !== 1; times += 1) {
+      await key("Tab");
+    }
+    at.equal(await focused(), 1, "Tab reaches the first annotation");
+    await elsewhere(mark(40), false);
+    await tab.locator(`.reader-list > ol > [data-row="${mark(40)}"]`).waitFor();
+    await sleep(300);
+    at.equal(await selected(), [], "an annotation that comes back is not selected again");
+    await key("Shift+ArrowDown");
+    await at.becomesEqual(
+      selected,
+      [1],
+      "and Shift and ArrowDown do not reach from it, for its selection ended",
+    );
+    await key("Delete");
+    await at.becomes(inTrash, (found) => found.includes(1), "Delete moves the selection");
+    await sleep(300);
+    at.equal(await inTrash(), [1], "and only the annotation that the user selected");
+  }
+
+  {
+    const { mark, selected, focused, inTrash, click, key, elsewhere } = await begin([
+      0,
+      0,
+      0,
+      ...Array.from({ length: 37 }, () => 5),
+    ]);
+    await click(1);
+    await click(2, "Shift");
+    await key("Control+End");
+    await at.becomesEqual(
+      async () => [await selected(), await focused()],
+      [[1, 2], 40],
+      "Control and End move the focus to the last annotation and leave the range",
+    );
+    await elsewhere(mark(1), true);
+    await at.becomesEqual(selected, [2], "the first annotation of the range leaves it");
+    at.equal(await focused(), 40, "and the focus stays");
+    await key("Control+Home");
+    await at.becomesEqual(focused, 2, "Control and Home move the focus to the first annotation");
+    at.equal(await selected(), [2], "and leave the selection");
+    await key("Shift+ArrowDown");
+    await at.becomesEqual(
+      selected,
+      [2, 3],
+      "Shift and ArrowDown reach from the active annotation, not from where the focus was before",
+    );
+    await key("Delete");
+    await at.becomes(inTrash, (found) => found.includes(3), "Delete moves the range");
+    await sleep(300);
+    at.equal(await inTrash(), [1, 2, 3], "and only the annotations that the user selected");
+  }
+
+  {
+    const { mark, selected, focused, inTrash, click, key, elsewhere, trashed } = await begin([
+      0, 0, 0, 0,
+    ]);
+    await elsewhere(mark(4), true);
+    await tab.getByText("In the trash, 1").click();
+    await click(1);
+    await at.becomesEqual(focused, 1, "a click gives an annotation the focus");
+    await device.use("hold", "the list");
+    await elsewhere(mark(2), true);
+    await until("the next annotation in the trash elsewhere", async () =>
+      (await trashed()).includes(mark(2)),
+    );
+    await device.use("hold", "a save");
+    await key("Delete");
+    await device.use("release", "the list");
+    await tab.locator(`.reader-list details [data-row="${mark(2)}"]`).waitFor();
+    await device.use("release", "a save");
+    await at.becomes(inTrash, (found) => found.includes(1), "a save that waited is stored");
+    await sleep(300);
+    at.equal(
+      [await selected(), await focused()],
+      [[3], 3],
+      "the next annotation that stays in the list is selected, and not one that went to the trash",
+    );
+    await key("Delete");
+    await at.becomesEqual(inTrash, [1, 2, 3, 4], "so a second Delete moves it");
+  }
+
+  {
+    const { attachment, trashed } = await begin([5]);
+    await hideList();
+    await device.use("hold", "the list");
+    const made = await highlight(device, attachment);
+    await at.becomesEqual(
+      drawn,
+      [1, 0],
+      "the page shows a new annotation as selected before the list has its row",
+    );
+    await tab.locator(".pages").press("Delete");
+    await sleep(300);
+    at.equal(await trashed(), [], "Delete moves nothing while the annotation has no row");
+    await device.use("release", "the list");
+    await at.becomesEqual(drawn, [1, 1], "and it is still selected when the list has its row");
+    await tab.locator(".pages").press("Delete");
+    await at.becomesEqual(trashed, [made], "so Delete moves it to the trash then");
+  }
+
+  {
+    const { attachment, trashed } = await begin([5]);
+    await hideList();
+    await device.use("hold", "the list");
+    await highlight(device, attachment);
+    await at.becomesEqual(drawn, [1, 0], "a new annotation is selected before it has a row");
+    await tab.locator(".pages").press("Escape");
+    await sleep(300);
+    at.equal(await drawn(), [0, 0], "Escape ends the selection of an annotation without a row");
+    await tab.locator(".pages").press("End");
+    await at.becomesEqual(() => device.page(), labels.scan, "End goes to the last page");
+    await device.use("release", "the list");
+    await sleep(500);
+    await tab.locator(".pages").press("Delete");
+    await sleep(300);
+    at.equal(await trashed(), [], "so Delete on another page moves nothing when the row comes");
+    await device.view("i", 0, "1", 0);
+    at.equal(await drawn(), [0, 1], "and the page shows the annotation as not selected");
+  }
+
+  {
+    const { attachment, trashed } = await begin([5]);
+    await hideList();
+    const before = (await device.use("saves")).length;
+    await device.use("hold", "a save");
+    const making = highlight(device, attachment);
+    await until("the edit of the highlight", async () => {
+      return (await device.use("saves")).length > before;
+    });
+    await tab.locator(".pages").press("Escape");
+    await tab.locator(".pages").press("End");
+    await at.becomesEqual(() => device.page(), labels.scan, "End goes to the last page");
+    await device.use("release", "a save");
+    await making;
+    await sleep(300);
+    await tab.locator(".pages").press("Delete");
+    await sleep(300);
+    at.equal(
+      await trashed(),
+      [],
+      "Escape while a new annotation is saved ends its selection too, so Delete moves nothing",
+    );
+    await device.view("i", 0, "1", 0);
+    at.equal(await drawn(), [0, 1], "and the page shows that annotation as not selected");
+  }
+
+  {
+    const { attachment, trashed, elsewhere } = await begin([5]);
+    await device.use("hold", "the list");
+    const made = await highlight(device, attachment);
+    await at.becomesEqual(drawn, [1, 0], "a new annotation is selected before it has a row");
+    await elsewhere(made, true);
+    await device.use("release", "the list");
+    await tab.getByText("In the trash, 1").waitFor();
+    await elsewhere(made, false);
+    await tab.locator(`.reader-list > ol > [data-row="${made}"]`).waitFor();
+    await sleep(300);
+    at.equal(
+      [await pressedOf(device), await onPage()],
+      [[], 0],
+      "a new annotation that the list first has in the trash is not selected when it comes back",
+    );
+    await tab.locator(".pages").press("Delete");
+    await sleep(300);
+    at.equal(await trashed(), [], "and Delete on the page leaves it alone");
+  }
+
+  {
+    const all = await begin([0, 0]);
+    const { attachment, selected, focused, inTrash, click, key } = all;
+    await device.use("hold", "the list");
+    const made = await make(device, attachment, "columns", "note", { scale: 1, turn: 0 });
+    await click(1);
+    await device.use("release", "the list");
+    await openOf(device, made).waitFor();
+    await sleep(300);
+    at.equal(
+      [await selected(), await focused()],
+      [[1], 1],
+      "a note whose row comes after the user selected another annotation takes nothing over",
+    );
+    await key("Delete");
+    await at.becomesEqual(inTrash, [1], "so Delete moves the annotation that the user selected");
+  }
+
+  {
+    const { attachment } = await begin([5]);
+    await device.use("hold", "the list");
+    const made = await make(device, attachment, "columns", "note", { scale: 1, turn: 0 });
+    await tab.locator(".pages").press("Escape");
+    await device.use("release", "the list");
+    await openOf(device, made).waitFor();
+    await sleep(300);
+    at.equal(await pressedOf(device), [], "Escape ends the selection of a new note without a row");
+    await tab.locator(`.pages [data-mark="${made}"]`).first().click();
+    await at.becomesEqual(() => pressedOf(device), [made], "a later click on its mark selects it");
+    await sleep(300);
+    at.equal(await isIn(".pages"), true, "and its comment does not take the focus then");
+  }
+
+  {
+    const { attachment } = await begin([0]);
+    await device.use("hold", "the list");
+    const made = await make(device, attachment, "columns", "note", { scale: 1, turn: 0 });
+    await number.click();
+    await device.use("release", "the list");
+    await openOf(device, made).waitFor();
+    await sleep(300);
+    await tab.keyboard.type("3");
+    at.equal(
+      [await focusOf(device), await number.inputValue(), await pressedOf(device)],
+      ["Page number", "3", [made]],
+      "the comment of a note whose row comes late leaves the focus where the user went",
+    );
+  }
+
+  {
+    const { listed } = await begin([5]);
+    const tool = tab
+      .getByRole("toolbar", { name: "Tools" })
+      .getByRole("button", { name: "Note", exact: true });
+    const spot = await device.reveal(0, () => device.ink(0, "magenta"));
+    await device.use("fill", 0);
+    await tool.click();
+    await tab.mouse.click(...middle(spot));
+    await tab.locator(".reader-said [role=alert]").waitFor();
+    await device.use("fill", null);
+    await tab.locator(".pages").press("Escape");
+    await sleep(300);
+    at.equal(
+      [await tool.getAttribute("aria-pressed"), await listed(), await drawn()],
+      ["false", 1, [0, 0]],
+      "a note that is not saved is not selected, so Escape ends the tool at once",
+    );
+  }
+
+  {
+    const { selected, inTrash, click, key } = await begin([0, 0, 0]);
+    await click(1);
+    await click(3, "Shift");
+    await key("Delete");
+    await at.becomesEqual(inTrash, [1, 2, 3], "three annotations are in the trash");
+    await tab.getByText("In the trash, 3").click();
+    await click(1);
+    await at.becomesEqual(selected, [1], "one of them is selected");
+    await device.use("hold", "a save");
+    await restore.click();
+    await tab.evaluate(() => {
+      const trash = document.querySelector<HTMLDetailsElement>(".reader-list details");
+      if (trash !== null) {
+        trash.open = false;
+      }
+    });
+    await at.becomesEqual(selected, [], "a selection of the trash ends when the trash closes");
+    await device.use("release", "a save");
+    await at.becomesEqual(inTrash, [2, 3], "a restore that waited is stored");
+    await sleep(300);
+    at.equal(await selected(), [], "no annotation of a closed trash is selected after it");
+  }
+
+  {
+    const { listed, inTrash, saved, click, key } = await begin(
+      Array.from({ length: 205 }, () => 0),
+    );
+    await click(1);
+    await key("Control+a");
+    at.equal(
+      await saved(async () => {
+        await above.click();
+        await until("every annotation in the trash", async () => (await inTrash()).length === 205);
+      }),
+      [200, 5],
+      "205 annotations go to the trash in two saves",
+    );
+    await tab.getByText("In the trash, 205").click();
+    await click(1);
+    await key("Control+a");
+    await device.use("fill", 1);
+    await purge(device, "Delete 205 annotations permanently?");
+    await at.becomesEqual(
+      () => tab.locator(".reader-said [role=alert]").allInnerTexts(),
+      [
+        "200 annotations deleted permanently, and 5 not. The disk is full, so this is not saved. Free some space on this device.",
+      ],
+      "a deletion that stops half way says how many are deleted and how many are not",
+    );
+    await device.use("fill", null);
+    at.equal(await listed(), 5, "the deletion that stopped half way deleted 200 of 205");
+    await at.becomesEqual(
+      async () => (await pressedOf(device)).length,
+      5,
+      "the annotations that are left stay selected",
+    );
+  }
+  await until("nothing waits", async () => (await device.use("state")).waiting === 0, "sync");
+  at.equal(await device.use("kept"), [], "no press of this journey is refused");
 }
 
 async function aGroup(at: Trial): Promise<void> {
@@ -1702,10 +2849,9 @@ async function aGroup(at: Trial): Promise<void> {
     (await rowOf(other, theirs).getByRole("textbox").count()) === 0,
     "nobody edits the mark of somebody else",
   );
-  at.holds(
-    (await rowOf(other, theirs).getByRole("button", { name: "Move to the trash" }).count()) === 0,
-    "nobody deletes it either",
-  );
+  at.equal(await pressedOf(other), [theirs], "a mark of somebody else can be selected");
+  at.holds(await isOff(act(other, "Move to the trash")), "nobody deletes it either");
+  await openOf(other, theirs).press("Delete");
   await other.tab.locator(".pages").press("Delete");
   const mine = await highlight(other, attachment, "vertical");
   await comment(other, mine, "From the member");
@@ -1734,6 +2880,34 @@ async function aGroup(at: Trial): Promise<void> {
   await comment(fresh, mine, "From a new device");
   await rowOf(owner, mine).getByText("From a new device").waitFor({ timeout: limits.sync });
 
+  const spare = await highlight(other, attachment, "right to left");
+  await openOf(other, theirs).click();
+  await openOf(other, spare).click({ modifiers: ["Control"] });
+  await at.becomesEqual(
+    async () => (await pressedOf(other)).toSorted(),
+    [theirs, spare].toSorted(),
+    "a selection holds a mark of somebody else and one of the user",
+  );
+  await other.tab.getByRole("button", { name: "Search in this file", exact: true }).click();
+  await other.tab.getByRole("searchbox", { name: "Search in this file" }).press("Escape");
+  await at.becomes(
+    () => other.tab.evaluate(() => document.activeElement?.matches(".pages") === true),
+    Boolean,
+    "Escape in the search goes back to the page",
+  );
+  await other.tab.keyboard.press("Delete");
+  await other.tab.getByText("In the trash, 1", { exact: true }).waitFor();
+  await sleep(300);
+  at.equal(
+    [await pressedOf(other), await other.tab.locator(".pages .mark-chosen").count()],
+    [[], 0],
+    "Delete on the page ends the selection, the mark of somebody else that stays included",
+  );
+  const trashed = async (device: Reader) =>
+    (await device.annotations(attachment)).filter(isDeleted).map(({ record }) => record);
+  at.equal(await trashed(other), [spare], "and moves only the mark of the user to the trash");
+  await at.becomesEqual(() => trashed(owner), [spare], "which the other device learns", "sync");
+
   await groups("PATCH", `/${groupID}`, { libraryEditing: "admins" });
   await other.tab
     .getByText("You may read this library and not change it")
@@ -1745,6 +2919,13 @@ async function aGroup(at: Trial): Promise<void> {
   );
   await rowOf(other, mine).getByRole("button").first().click();
   at.holds((await rowOf(other, mine).getByRole("textbox").count()) === 0, "a reader edits nothing");
+  at.equal(await pressedOf(other), [mine], "a reader selects a mark");
+  at.equal(
+    await other.tab.locator(".reader-list").getByRole("toolbar").count(),
+    0,
+    "a reader gets no control for the selection",
+  );
+  await openOf(other, mine).press("Delete");
   await rowOf(other, theirs).getByText("From the owner").waitFor({ timeout: limits.sync });
   await other.picture("read-only");
   const many = (await other.annotations(attachment)).length;
@@ -1764,6 +2945,7 @@ async function aGroup(at: Trial): Promise<void> {
     (await other.annotations(attachment)).length === many && (await other.use("kept")).length === 0,
     "no key marks the selection",
   );
+  at.equal(await trashed(other), [spare], "no key of a reader deletes a mark");
 }
 
 async function aKill(at: Trial): Promise<void> {
@@ -2584,6 +3766,8 @@ const scenarios: Partial<Record<Name, (at: Trial) => Promise<void>>> = {
   "where the keys go": whereTheKeysGo,
   "a comment": aComment,
   "two devices": twoDevices,
+  "a selection of annotations": aSelection,
+  "a selection that changes by itself": byItself,
   "a group": aGroup,
   "a kill": aKill,
   "a large file": aLargeFile,

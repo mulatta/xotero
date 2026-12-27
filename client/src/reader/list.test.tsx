@@ -4,8 +4,9 @@ import type { Command, CommandId, Fields, LibraryId, RecordId, Sha256 } from "..
 import type { AnnotationRow } from "../core/read/annotations.ts";
 import type { KeptEdit } from "../core/read/kept.ts";
 import { type Refused, Texts } from "../ui/typing.ts";
+import { type Chosen, clicked, none, oneOf } from "./chosen.ts";
 import { type Changes, List } from "./list.tsx";
-import { marksOf, moveOf } from "./marks.ts";
+import { type Mark, marksOf, moveOf } from "./marks.ts";
 
 const [home, elsewhere] = ["home", "elsewhere"] as [LibraryId, LibraryId];
 const [paper, other] = ["paper", "other"] as [RecordId, RecordId];
@@ -37,36 +38,44 @@ const changes = {
   comments: new Texts(),
   comment: () => async () => ({ why: "" }),
 } as unknown as Changes;
-const shown = ({
-  rows = [],
-  edits = [],
-  ...more
-}: {
+interface Shown {
   rows?: readonly AnnotationRow[];
   edits?: readonly KeptEdit[];
-  chosen?: RecordId;
+  chosen?: RecordId | Chosen;
   unsaved?: ReadonlyMap<string, Refused<string>>;
-  canChange?: () => boolean;
+  canMark?: boolean;
+  canChange?: (mark: Mark) => boolean;
   onDecide?: () => void;
-}) => {
-  const html = renderToStaticMarkup(
+}
+
+const markup = ({ rows = [], edits = [], chosen = none, ...more }: Shown) => {
+  const marks = marksOf(rows);
+  return renderToStaticMarkup(
     <List
-      marks={marksOf(rows)}
+      marks={marks}
       kept={edits}
       library={home}
       attachment={paper}
       pages={1}
-      chosen={null}
+      chosen={typeof chosen === "string" ? oneOf(chosen, marks) : chosen}
       fresh={null}
       canMark
       unsaved={new Map()}
       isOther={() => false}
       canChange={() => true}
       changes={changes}
-      onChoose={() => {}}
+      onSelect={() => {}}
+      onFocused={() => {}}
+      onShow={() => {}}
+      onRemove={async () => false}
+      onRest={() => {}}
       {...more}
     />,
   );
+};
+
+const shown = (given: Shown) => {
+  const html = markup(given);
   return html
     .replace(/<[^>]+>/g, "|")
     .split("|")
@@ -111,7 +120,7 @@ describe("the list names what the server did not take", () => {
     expect(text).toContain("Theirs");
     expect(text).toContain("The server did not take your change of the comment:");
     expect(text).toContain("Mine");
-    expect(text.join()).not.toContain("deleted for good");
+    expect(text.join()).not.toContain("deleted permanently");
   });
 
   test("a new annotation, with what the user wrote to it later", () => {
@@ -153,7 +162,7 @@ describe("the list names what the server did not take", () => {
     expect(told).toHaveLength(edits.length);
   });
 
-  test("a change of an annotation that is gone for good", () => {
+  test("a change of an annotation that is deleted permanently", () => {
     const text = shown({
       edits: [
         kept(set("a", "A long thought")),
@@ -162,7 +171,7 @@ describe("the list names what the server did not take", () => {
       ],
     });
     expect(text).toContain(
-      "An annotation of this library was deleted for good before the server had your change of the comment:",
+      "An annotation of this library was deleted permanently before the server had your change of the comment:",
     );
     expect(text).toContain("A long thought");
     expect(text.join()).not.toMatch(/another library|No annotation/);
@@ -225,5 +234,122 @@ describe("a text that was not saved", () => {
     expect(text.filter((line) => line === "It is too long.")).toHaveLength(1);
     expect(text).toContain("A long text");
     expect(text.join()).not.toContain("still in the field");
+  });
+});
+
+describe("the list works by selection", () => {
+  const rows = [
+    row("a", { type: "note", order: "1" }),
+    row("b", { type: "note", order: "2" }),
+    row("c", { type: "note", order: "3" }),
+    row("x", { type: "note", order: "4" }, true),
+    row("y", { type: "note", order: "5" }, true),
+  ];
+  const marks = marksOf(rows);
+  const [a, b, , x] = marks as [Mark, Mark, Mark, Mark];
+  const plain = { isWide: false, isAway: false };
+  const two = clicked(clicked(none, marks, a, plain), marks, b, { isWide: true, isAway: false });
+  const inTrash = clicked(none, marks, x, plain);
+  const above = "Actions for the selection";
+  const ofTrash = "Actions for the selection in the trash";
+
+  const buttons = (html: string) =>
+    [...html.matchAll(/<button\b([^>]*)>(.*?)<\/button>/gs)].map(([, given = "", inside = ""]) => {
+      const said = (name: string) => new RegExp(` ${name}="([^"]*)"`).exec(given)?.[1];
+      const words = inside
+        .replace(/<[^>]+>/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+      return {
+        name: said("aria-label") ?? words,
+        title: said("title"),
+        isDisabled: / disabled=""/.test(given),
+        isPressed: said("aria-pressed") === "true",
+        takesTab: said("tabindex") === "0",
+        isRow: said("class") === "mark-open",
+      };
+    });
+  const bar = (html: string, name: string) => {
+    const [, inside] =
+      new RegExp(`role="toolbar" aria-label="${name}">(.*?)</div>`, "s").exec(html) ?? [];
+    return inside === undefined
+      ? null
+      : buttons(inside).map(({ name, title, isDisabled }) => ({ name, title, isDisabled }));
+  };
+  const named = (html: string, name: string) =>
+    buttons(html).filter((button) => button.name === name).length;
+  const rowsOf = (html: string) => buttons(html).filter(({ isRow }) => isRow);
+
+  test("one control above the list moves the selection to the trash", () => {
+    const html = markup({ rows, chosen: two });
+    expect(bar(html, above)).toEqual([
+      { name: "Move to the trash", title: "Move to the trash", isDisabled: false },
+    ]);
+    expect(named(html, "Move to the trash")).toBe(1);
+  });
+
+  test("the trash has its controls above it, and none on an annotation", () => {
+    const html = markup({ rows, chosen: inTrash });
+    expect(bar(html, ofTrash)).toEqual([
+      { name: "Restore", title: "Restore", isDisabled: false },
+      { name: "Delete permanently", title: undefined, isDisabled: false },
+    ]);
+    expect([named(html, "Restore"), named(html, "Delete permanently")]).toEqual([1, 1]);
+    expect(bar(html, above)).toEqual([
+      { name: "Move to the trash", title: "Move to the trash", isDisabled: true },
+    ]);
+  });
+
+  test("a control is disabled while nothing is selected that the user may change", () => {
+    const isOff = (html: string, name: string) =>
+      bar(html, name)?.map(({ isDisabled }) => isDisabled);
+    expect(isOff(markup({ rows }), above)).toEqual([true]);
+    expect(isOff(markup({ rows }), ofTrash)).toEqual([true, true]);
+    expect(isOff(markup({ rows, chosen: two }), ofTrash)).toEqual([true, true]);
+    const others = { canChange: ({ record }: Mark) => record === "c" };
+    expect(isOff(markup({ rows, chosen: two, ...others }), above)).toEqual([true]);
+    expect(isOff(markup({ rows, chosen: inTrash, ...others }), ofTrash)).toEqual([true, true]);
+    const mixed = clicked(two, marks, marks[2] as Mark, { isWide: true, isAway: false });
+    expect(isOff(markup({ rows, chosen: mixed, ...others }), above)).toEqual([false]);
+  });
+
+  test("a library that the user only reads has no such control", () => {
+    const html = markup({ rows, chosen: two, canMark: false, canChange: () => false });
+    expect([bar(html, above), bar(html, ofTrash)]).toEqual([null, null]);
+    expect(rowsOf(html).map(({ isPressed }) => isPressed)).toEqual([
+      true,
+      true,
+      false,
+      false,
+      false,
+    ]);
+  });
+
+  test("each selected annotation is pressed, and no other", () => {
+    const pressed = (chosen: Chosen) =>
+      rowsOf(markup({ rows, chosen })).map(({ isPressed }) => isPressed);
+    expect(pressed(none)).toEqual([false, false, false, false, false]);
+    expect(pressed(two)).toEqual([true, true, false, false, false]);
+    expect(pressed(inTrash)).toEqual([false, false, false, true, false]);
+  });
+
+  test("the Tab key reaches one annotation of each part: the active one, or the first", () => {
+    const tabs = (chosen: Chosen) =>
+      rowsOf(markup({ rows, chosen })).map(({ takesTab }) => takesTab);
+    expect(tabs(none)).toEqual([true, false, false, true, false]);
+    expect(tabs(two)).toEqual([false, true, false, true, false]);
+    expect(tabs(clicked(none, marks, marks[4] as Mark, plain))).toEqual([
+      true,
+      false,
+      false,
+      false,
+      true,
+    ]);
+  });
+
+  test("a comment is edited when one annotation is selected, and not when two are", () => {
+    const fields = (chosen: Chosen) => markup({ rows, chosen }).split("<textarea").length - 1;
+    expect([fields(none), fields(clicked(none, marks, a, plain)), fields(two)]).toEqual([0, 1, 0]);
+    expect(fields(inTrash)).toBe(0);
   });
 });

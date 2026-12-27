@@ -11,14 +11,13 @@ import type { Base, Draft, Many } from "../core/command.ts";
 import type { FamilyRow } from "../core/read/family.ts";
 import type { CollectionRow } from "../core/scope.ts";
 import { type Client, type NotDone, unset } from "../host/tab.ts";
+import { slicesOf } from "../ui/slices.ts";
 import { shared } from "../ui/texts.ts";
 import type { Stored } from "../ui/typing.ts";
 import { stored, whyNot } from "../ui/unsaved.ts";
 import { ask } from "./ask.ts";
 import { addressOf } from "./plain.ts";
 import { texts } from "./texts.ts";
-
-export const SLICE = 200;
 
 export interface At {
   readonly client: Client;
@@ -39,20 +38,6 @@ export const notDone = (why: NotDone | null): string | null =>
 export const whyOf = (stored: Stored): string | null => ("why" in stored ? stored.why : null);
 
 const lastOf = new WeakMap<Client, Promise<unknown>>();
-
-function slicesOf<T>(all: readonly T[], weigh: (one: T) => number): T[][] {
-  const slices: T[][] = [];
-  let room = 0;
-  for (const one of all) {
-    if (weigh(one) > room) {
-      slices.push([]);
-      room = SLICE;
-    }
-    slices.at(-1)?.push(one);
-    room -= weigh(one);
-  }
-  return slices;
-}
 
 export function inSlices<T, D extends Draft = Draft>(
   at: At,

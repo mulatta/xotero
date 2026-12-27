@@ -20,7 +20,7 @@ import { useDesk } from "./desk.ts";
 import { type Changed, countOf, familyOf, goesInParts, inTrash, purge } from "./edits.ts";
 import { orderOf } from "./list.tsx";
 import { addressOf, plain } from "./plain.ts";
-import { stepOf } from "./selection.ts";
+import { stepOf } from "../ui/selection.ts";
 import { texts } from "./texts.ts";
 import type { TextField } from "./types.ts";
 import { useIsOpen } from "./waiting.ts";

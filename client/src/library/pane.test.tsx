@@ -15,7 +15,7 @@ import { people } from "./creators.tsx";
 import { type Desk, DeskProvider } from "./desk.ts";
 import { lateEditor } from "./note-part.tsx";
 import { grant, Pane } from "./pane.tsx";
-import { only, opening } from "./selection.ts";
+import { only, opening } from "../ui/selection.ts";
 import { fieldsOf } from "./types.ts";
 
 const library = "01900000-0000-7000-8000-000000000001" as LibraryId;

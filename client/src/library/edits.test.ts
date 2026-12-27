@@ -173,7 +173,7 @@ describe("a change of many records", () => {
     expect([count, why, edit.mock.calls.length]).toEqual([200, expect.stringContaining("disk"), 2]);
   });
 
-  test("deletes for good only what is in the trash", async () => {
+  test("deletes permanently only what is in the trash", async () => {
     const cells = [cell(true), cell(false), cell(null)].map((cell, n) => ({
       ...{ record: recordId(n + 1), kind: "item" as const },
       cell,
@@ -197,7 +197,7 @@ describe("a change of many records", () => {
     below: below.map((n) => [recordId(n), seen]),
   });
 
-  test("deletes a record for good with all below it in one command", async () => {
+  test("deletes a record permanently with all below it in one command", async () => {
     const rows = [row(3, 2), row(2, 1), row(4, 1), row(1), row(6, 5), row(5)];
     const { at, batches } = opened();
     expect(await purge(at, [1, 5].map(recordId), rows)).toEqual({ count: 2, why: null });

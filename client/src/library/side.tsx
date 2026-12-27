@@ -7,6 +7,7 @@ import { unset } from "../host/tab.ts";
 import { untilInput } from "../ui/inputs.ts";
 import { useAnswer } from "../ui/live.ts";
 import { type Choice, isMenuKey, belowOf as underOf } from "../ui/menu.tsx";
+import { stepOf } from "../ui/selection.ts";
 import { shared } from "../ui/texts.ts";
 import { ask, useLast } from "./ask.ts";
 import { useDesk } from "./desk.ts";
@@ -15,7 +16,6 @@ import { belowOf, createCollection, store, trash, whyOf } from "./edits.ts";
 import { useKeptFocus } from "./focus.ts";
 import { DRAGGED } from "./list.tsx";
 import { plain, whole } from "./plain.ts";
-import { stepOf } from "./selection.ts";
 import { texts } from "./texts.ts";
 
 const SHELF = "application/x-xotero-collection";

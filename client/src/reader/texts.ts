@@ -108,10 +108,27 @@ export const texts = {
     hint: "Select text, or choose a tool.",
     comment: "Comment",
     onPage: "Text on the page",
+    actions: "Actions for the selection",
     delete: "Move to the trash",
-    restore: "Restore",
-    purge: "Delete for good",
     deleted: (n: number) => `In the trash, ${n.toLocaleString("en")}`,
+    deletedActions: "Actions for the selection in the trash",
+    restore: "Restore",
+    purge: "Delete permanently",
+    ask: {
+      title: (n: number) =>
+        n === 1
+          ? "Delete this annotation permanently?"
+          : `Delete ${count(n, "annotation")} permanently?`,
+      final: "Nobody can bring it back, on any device.",
+      cancel: "Cancel",
+    },
+    done: {
+      trash: "moved to the trash",
+      restore: "restored",
+      purge: "deleted permanently",
+    },
+    partly: (done: string, saved: number, left: number, why: string) =>
+      `${count(saved, "annotation")} ${done}, and ${left.toLocaleString("en")} not. ${why}`,
     waits: "Waits for the server",
     noPlace: "Its place cannot be read, so it is in this list only.",
     noPage: "This file has no such page.",
@@ -119,7 +136,7 @@ export const texts = {
     refused: (what: string) => `The server did not take your change of ${what}:`,
     refusedNew: "The server did not take this annotation. Its text is kept on this device.",
     gone: (what: string) =>
-      `An annotation of this library was deleted for good before the server had your change of ${what}:`,
+      `An annotation of this library was deleted permanently before the server had your change of ${what}:`,
     unsaved: "The text is still in the field of this annotation.",
     waiting: (n: number) => `${count(n, "change")} ${n === 1 ? "needs" : "need"} your decision.`,
     decide: "Decide these changes",

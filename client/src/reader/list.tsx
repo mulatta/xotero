@@ -1,7 +1,17 @@
-import { Fragment, memo, useEffect, useId, useRef } from "react";
+import {
+  Fragment,
+  type KeyboardEvent,
+  memo,
+  type MouseEvent,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import type { LibraryId, RecordId } from "../api/generated.ts";
 import type { KeptEdit } from "../core/read/kept.ts";
 import { Button } from "../ui/button.tsx";
+import { Dialog } from "../ui/dialog.tsx";
 import { shared } from "../ui/texts.ts";
 import {
   field,
@@ -13,6 +23,23 @@ import {
   useText,
   useTyping,
 } from "../ui/typing.ts";
+import { Tool } from "./bar.tsx";
+import {
+  afterRemoval,
+  aloneIn,
+  type Chosen,
+  clicked,
+  type Held,
+  keyed,
+  none,
+  type Part,
+  partOf,
+  type Removal,
+  rowsOf,
+  sameTargets,
+  type Targets,
+  targetsOf,
+} from "./chosen.ts";
 import { Icon } from "./icons.tsx";
 import { colours, isOnPages, type Mark, refusedOf } from "./marks.ts";
 import { texts } from "./texts.ts";
@@ -21,9 +48,12 @@ export interface Changes {
   readonly comments: Texts;
   comment(record: RecordId): Store<string>;
   colour(mark: Mark, colour: string): void;
-  delete(mark: Mark, isDeleted: boolean): void;
-  purge(mark: Mark): void;
   leave(): void;
+}
+
+export interface Fresh {
+  readonly record: RecordId;
+  readonly from: Element | null;
 }
 
 interface ListProps {
@@ -33,17 +63,31 @@ interface ListProps {
   readonly library: LibraryId;
   readonly attachment: RecordId;
   readonly pages: number;
-  readonly chosen: RecordId | null;
-  readonly fresh: RecordId | null;
+  readonly chosen: Chosen;
+  readonly fresh: Fresh | null;
   readonly canMark: boolean;
   readonly isOther: (mark: Mark) => boolean;
   readonly canChange: (mark: Mark) => boolean;
   readonly changes: Changes;
-  readonly onChoose: (mark: Mark) => void;
+  readonly onSelect: (chosen: Chosen) => void;
+  readonly onFocused: () => void;
+  readonly onShow: (mark: Mark) => void;
+  readonly onRemove: (targets: Targets) => Promise<boolean>;
+  readonly onRest: () => void;
   readonly onDecide?: (() => void) | undefined;
 }
 
+const heldAt = (event: KeyboardEvent | MouseEvent): Held => ({
+  isWide: event.shiftKey,
+  isAway: event.ctrlKey || event.metaKey,
+});
+
 export const comment: Kind<string> = { ...field, isTimed: true };
+
+function isSeen(row: Element): boolean {
+  const { left, top, width, height } = row.getBoundingClientRect();
+  return row.contains(document.elementFromPoint(left + width / 2, top + height / 2));
+}
 
 const fieldOf = ({ command }: KeptEdit) =>
   command.type === "annotation.set"
@@ -67,10 +111,16 @@ export function List({
   isOther,
   canChange,
   changes,
-  onChoose,
+  onSelect,
+  onFocused,
+  onShow,
+  onRemove,
+  onRest,
   onDecide,
 }: ListProps) {
   const { list } = texts;
+  const box = useRef<HTMLElement>(null);
+  const [asked, setAsked] = useState<{ targets: Targets; from: Element | null } | null>(null);
   const { changes: refused, creations, gone } = refusedOf(kept, library, attachment);
   const waiting =
     gone.length +
@@ -80,26 +130,151 @@ export function List({
   const deleted = marks.filter(({ isDeleted }) => isDeleted);
   const listed = new Set<string>(alive.filter(canChange).map(({ record }) => record));
   const homeless = [...unsaved].filter(([record]) => !listed.has(record));
-  const row = (mark: Mark) => (
-    <Row
-      key={mark.record}
-      mark={mark}
-      isChosen={mark.record === chosen}
-      isFresh={mark.record === fresh}
-      isOther={isOther(mark)}
-      canChange={canChange(mark)}
-      hasPage={mark.place === null || isOnPages(mark.place, pages)}
-      refused={refused.get(mark.record)}
-      unsaved={listed.has(mark.record) ? unsaved.get(mark.record)?.why : undefined}
-      changes={changes}
-      onChoose={onChoose}
-    />
-  );
+
+  const { part, selection } = chosen;
+  const { records, active } = selection;
+  const able = (how: Removal) => targetsOf(how, chosen, marks, canChange);
+  const [trash, restore, purge] = [able("trash"), able("restore"), able("purge")];
+  const stopIn = (rows: readonly Mark[]) =>
+    (rows.find(({ record }) => record === active?.record) ?? rows[0])?.record;
+  const stops = { alive: stopIn(alive), deleted: stopIn(deleted) };
+  if (asked !== null && !sameTargets(asked.targets, purge)) {
+    setAsked(null);
+  }
+
+  const inRow = (record: RecordId, what: string, of: Part) =>
+    [...(box.current?.querySelectorAll<HTMLElement>(`[data-part="${of}"] > [data-row]`) ?? [])]
+      .find((row) => row.dataset["row"] === record)
+      ?.querySelector<HTMLElement>(what);
+  const buttonsIn = (of: Part) =>
+    new Map(
+      [
+        ...(box.current?.querySelectorAll<HTMLElement>(
+          `[data-part="${of}"] > [data-row] > .mark-open`,
+        ) ?? []),
+      ].map((button) => [button.parentElement?.dataset["row"], button]),
+    );
+  useEffect(() => {
+    const area = fresh && inRow(fresh.record, "textarea", "alive");
+    const at = document.activeElement;
+    if (area && (at === fresh.from || at === document.body)) {
+      area.focus();
+    }
+    if (area) {
+      onFocused();
+    }
+  });
+  const remove = async (targets: Targets, from = document.activeElement) => {
+    let isAway = false;
+    const away = ({ target }: FocusEvent) => {
+      isAway ||= target !== from;
+    };
+    document.addEventListener("focusin", away);
+    const isDone = await onRemove(targets).finally(() =>
+      document.removeEventListener("focusin", away),
+    );
+    if (!isDone || isAway) {
+      return;
+    }
+    const gone = new Set(targets.drafts.map(({ record }) => record));
+    const buttons = buttonsIn(part);
+    const stays = (record: RecordId) => !gone.has(record) && buttons.has(record);
+    const next = afterRemoval(rowsOf(marks, part), chosen, stays);
+    const to = next.selection.active;
+    const row = to && buttons.get(to.record);
+    row?.focus();
+    row?.scrollIntoView({ block: "nearest" });
+    if (row && isSeen(row)) {
+      onSelect(next);
+    } else {
+      onRest();
+    }
+  };
+  const ask = () => {
+    if (purge.drafts.length > 0) {
+      setAsked({ targets: purge, from: document.activeElement });
+    }
+  };
+  const pick = (mark: Mark, held: Held) => {
+    onSelect(clicked(chosen, marks, mark, held));
+    if (!held.isWide && !held.isAway) {
+      onShow(mark);
+    }
+  };
+  const press = (mark: Mark, event: KeyboardEvent<HTMLElement>) => {
+    const of = partOf(mark);
+    if (event.key === "Delete") {
+      event.preventDefault();
+      if (of === "alive") {
+        void remove(trash);
+      } else {
+        ask();
+      }
+      return;
+    }
+    const high = event.currentTarget.closest("li")?.offsetHeight ?? 0;
+    const page = Math.max(1, Math.floor((box.current?.clientHeight ?? 0) / Math.max(1, high)));
+    const next = keyed(chosen, marks, of, event.key, heldAt(event), page);
+    if (next === null) {
+      return;
+    }
+    event.preventDefault();
+    onSelect(next);
+    const to = next.selection.active;
+    if (to !== null) {
+      buttonsIn(of).get(to.record)?.focus();
+    }
+    const alone = aloneIn(next);
+    const isShown = alone !== aloneIn(chosen) || event.key === " ";
+    const shown = isShown ? marks.find((one) => one.record === alone) : undefined;
+    if (shown !== undefined) {
+      onShow(shown);
+    }
+  };
+  const latest = useRef({ pick, press });
+  latest.current = { pick, press };
+  const { onPick, onPress } = useRef({
+    onPick: (mark: Mark, held: Held) => latest.current.pick(mark, held),
+    onPress: (mark: Mark, event: KeyboardEvent<HTMLElement>) => latest.current.press(mark, event),
+  }).current;
+
+  const row = (mark: Mark) => {
+    const isSelected = records.has(mark.record);
+    return (
+      <Row
+        key={mark.record}
+        mark={mark}
+        isSelected={isSelected}
+        isActive={active?.record === mark.record}
+        isStop={stops[partOf(mark)] === mark.record}
+        isEdited={isSelected && records.size === 1 && canChange(mark) && !mark.isDeleted}
+        isOther={isOther(mark)}
+        hasPage={mark.place === null || isOnPages(mark.place, pages)}
+        refused={refused.get(mark.record)}
+        unsaved={listed.has(mark.record) ? unsaved.get(mark.record)?.why : undefined}
+        changes={changes}
+        onPick={onPick}
+        onPress={onPress}
+      />
+    );
+  };
   return (
-    <aside className="reader-list" aria-label={list.title}>
-      <h2>
-        {list.title} <span className="about">{alive.length}</span>
-      </h2>
+    <aside ref={box} className="reader-list" aria-label={list.title}>
+      <div className="mark-bar">
+        <h2>
+          {list.title} <span className="about">{alive.length}</span>
+        </h2>
+        {canMark && (
+          <div role="toolbar" aria-label={list.actions}>
+            <Tool
+              icon="trash"
+              label={list.delete}
+              disabled={trash.drafts.length === 0}
+              onClick={() => void remove(trash)}
+            />
+          </div>
+        )}
+      </div>
       {onDecide !== undefined && waiting > 0 && (
         <p className="mark-waiting">
           {list.waiting(waiting)}{" "}
@@ -135,12 +310,55 @@ export function List({
           {list.empty} {canMark && list.hint}
         </p>
       )}
-      <ol>{alive.map(row)}</ol>
+      <ol data-part="alive">{alive.map(row)}</ol>
       {deleted.length > 0 && (
-        <details>
+        <details
+          onToggle={({ currentTarget }) => {
+            if (!currentTarget.open && part === "deleted") {
+              onSelect(none);
+            }
+          }}
+        >
           <summary>{list.deleted(deleted.length)}</summary>
-          <ol>{deleted.map(row)}</ol>
+          {canMark && (
+            <div className="mark-bar" role="toolbar" aria-label={list.deletedActions}>
+              <Tool
+                icon="restore"
+                label={list.restore}
+                disabled={restore.drafts.length === 0}
+                onClick={() => void remove(restore)}
+              />
+              <Button variant="destructive" disabled={purge.drafts.length === 0} onClick={ask}>
+                {list.purge}
+              </Button>
+            </div>
+          )}
+          <ol data-part="deleted">{deleted.map(row)}</ol>
         </details>
+      )}
+      {asked !== null && (
+        <Dialog
+          title={list.ask.title(asked.targets.drafts.length)}
+          onClose={() => setAsked(null)}
+          actions={
+            <>
+              <Button variant="outline" onClick={() => setAsked(null)}>
+                {list.ask.cancel}
+              </Button>
+              <Button
+                variant="destructive"
+                onClick={() => {
+                  setAsked(null);
+                  void remove(asked.targets, asked.from);
+                }}
+              >
+                {list.purge}
+              </Button>
+            </>
+          }
+        >
+          <p>{list.ask.final}</p>
+        </Dialog>
       )}
     </aside>
   );
@@ -159,15 +377,17 @@ function Refused({ edit, say }: { edit: KeptEdit; say: (what: string) => string 
 
 interface RowProps {
   readonly mark: Mark;
-  readonly isChosen: boolean;
-  readonly isFresh: boolean;
+  readonly isSelected: boolean;
+  readonly isActive: boolean;
+  readonly isStop: boolean;
+  readonly isEdited: boolean;
   readonly isOther: boolean;
-  readonly canChange: boolean;
   readonly hasPage: boolean;
   readonly refused: readonly KeptEdit[] | undefined;
   readonly unsaved: string | undefined;
   readonly changes: Changes;
-  readonly onChoose: (mark: Mark) => void;
+  readonly onPick: (mark: Mark, held: Held) => void;
+  readonly onPress: (mark: Mark, event: KeyboardEvent<HTMLElement>) => void;
 }
 
 const idsOf = (edits: readonly KeptEdit[] | undefined) => edits?.map(({ id }) => id).join() ?? "";
@@ -175,37 +395,43 @@ const idsOf = (edits: readonly KeptEdit[] | undefined) => edits?.map(({ id }) =>
 const Row = memo(
   function Row({
     mark,
-    isChosen,
-    isFresh,
+    isSelected,
+    isActive,
+    isStop,
+    isEdited,
     isOther,
-    canChange,
     hasPage,
     refused,
     unsaved,
     changes,
-    onChoose,
+    onPick,
+    onPress,
   }: RowProps) {
     const { list } = texts;
     const { type, row } = mark;
     const item = useRef<HTMLLIElement>(null);
     useEffect(() => {
-      if (isChosen) {
+      if (isActive) {
         item.current?.scrollIntoView({ block: "nearest" });
       }
-    }, [isChosen]);
+    }, [isActive]);
     const name = type === null ? texts.unknownType : texts.tool[type];
-    const isEdited = isChosen && canChange && !mark.isDeleted;
     return (
       <li
         ref={item}
-        className={isChosen ? "mark-row mark-row-chosen" : "mark-row"}
+        className={isSelected ? "mark-row mark-row-chosen" : "mark-row"}
         data-row={mark.record}
       >
         <button
           type="button"
           className="mark-open"
-          aria-current={isChosen ? "true" : undefined}
-          onClick={() => onChoose(mark)}
+          aria-pressed={isSelected}
+          tabIndex={isStop ? 0 : -1}
+          onClick={(event) => {
+            event.currentTarget.focus();
+            onPick(mark, heldAt(event));
+          }}
+          onKeyDown={(event) => onPress(mark, event)}
         >
           <span className="mark-head">
             <span className="mark-type" style={{ color: mark.colour }}>
@@ -230,55 +456,32 @@ const Row = memo(
             {unsaved} {!isEdited && list.unsaved}
           </p>
         )}
-        {isEdited && <Editor key={mark.record} mark={mark} isFresh={isFresh} changes={changes} />}
-        {canChange && mark.isDeleted && (
-          <div className="mark-actions">
-            <Button variant="outline" onClick={() => changes.delete(mark, false)}>
-              {list.restore}
-            </Button>
-            <Button variant="ghost" onClick={() => changes.purge(mark)}>
-              {list.purge}
-            </Button>
-          </div>
-        )}
+        {isEdited && <Editor key={mark.record} mark={mark} changes={changes} />}
       </li>
     );
   },
   (one, other) =>
     one.mark === other.mark &&
-    one.isChosen === other.isChosen &&
-    one.isFresh === other.isFresh &&
+    one.isSelected === other.isSelected &&
+    one.isActive === other.isActive &&
+    one.isStop === other.isStop &&
+    one.isEdited === other.isEdited &&
     one.isOther === other.isOther &&
-    one.canChange === other.canChange &&
     one.hasPage === other.hasPage &&
     one.changes === other.changes &&
-    one.onChoose === other.onChoose &&
+    one.onPick === other.onPick &&
+    one.onPress === other.onPress &&
     one.unsaved === other.unsaved &&
     idsOf(one.refused) === idsOf(other.refused),
 );
 
-function Comment({
-  mark,
-  cell,
-  isFresh,
-  changes,
-}: {
-  mark: Mark;
-  cell: Here<string>;
-  isFresh: boolean;
-  changes: Changes;
-}) {
+function Comment({ mark, cell, changes }: { mark: Mark; cell: Here<string>; changes: Changes }) {
   const { list } = texts;
   const id = useId();
   const area = useRef<HTMLTextAreaElement>(null);
   const { record, type } = mark;
   const typing = useTyping(changes.comments, record, comment, cell, changes.comment(record));
   const value = useText(typing);
-  useEffect(() => {
-    if (isFresh) {
-      area.current?.focus();
-    }
-  }, [isFresh]);
   return (
     <>
       <label htmlFor={id}>{type === "text" ? list.onPage : list.comment}</label>
@@ -304,14 +507,11 @@ function Comment({
   );
 }
 
-function Editor({ mark, isFresh, changes }: { mark: Mark; isFresh: boolean; changes: Changes }) {
-  const { list } = texts;
+function Editor({ mark, changes }: { mark: Mark; changes: Changes }) {
   const cell = mark.row.cells.comment;
   return (
     <div className="mark-editor">
-      {cell.text === "here" && (
-        <Comment mark={mark} cell={cell} isFresh={isFresh} changes={changes} />
-      )}
+      {cell.text === "here" && <Comment mark={mark} cell={cell} changes={changes} />}
       <div className="mark-actions">
         <fieldset className="swatches">
           <legend className="only-read">{texts.bar.colour}</legend>
@@ -327,9 +527,6 @@ function Editor({ mark, isFresh, changes }: { mark: Mark; isFresh: boolean; chan
             />
           ))}
         </fieldset>
-        <Button variant="ghost" onClick={() => changes.delete(mark, true)}>
-          {list.delete}
-        </Button>
       </div>
     </div>
   );

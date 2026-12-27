@@ -32,8 +32,11 @@ function first<T>({ get, subscribe }: Live<T>, enough: (answer: T) => boolean): 
     look();
   });
 }
-const ask = <Q extends Question>(question: Q): Promise<Answer<Q>> =>
-  first(held().client.watch(question), () => true);
+const reals = new WeakMap<Client, Pick<Client, "watch" | "file" | "edit">>();
+const ask = <Q extends Question>(question: Q): Promise<Answer<Q>> => {
+  const { client } = held();
+  return first((reals.get(client) ?? client).watch(question), () => true);
+};
 
 const recordOf = (attachment: RecordId) => {
   const { client, row } = held();
@@ -43,25 +46,49 @@ const recordOf = (attachment: RecordId) => {
   );
 };
 
-type Late = "the file" | "the rights";
+type Late = "the file" | "the rights" | "a save" | "the list";
 const late = new Map<Late, PromiseWithResolvers<void>>();
 const told = new Set<() => void>();
 
-const slowed = new WeakSet<Client>();
+const saves: number[] = [];
+let room = Number.POSITIVE_INFINITY;
 
 function slow(client: Client): void {
-  if (slowed.has(client)) {
+  if (reals.has(client)) {
     return;
   }
-  slowed.add(client);
-  const real = { watch: client.watch.bind(client), file: client.file.bind(client) };
+  const real = {
+    watch: client.watch.bind(client),
+    file: client.file.bind(client),
+    edit: client.edit.bind(client),
+  };
+  reals.set(client, real);
+  client.edit = async (library, drafts, settles) => {
+    saves.push(drafts.length);
+    await late.get("a save")?.promise;
+    if (room <= 0) {
+      return { saved: false, why: "disk full" };
+    }
+    room -= 1;
+    return real.edit(library, drafts, settles);
+  };
   client.watch = (question) => {
     const live = real.watch(question);
-    if (question.ask !== "libraries" || !late.has("the rights")) {
+    const hold: Late | null =
+      question.ask === "annotations"
+        ? "the list"
+        : question.ask === "libraries" && late.has("the rights")
+          ? "the rights"
+          : null;
+    if (hold === null) {
       return live;
     }
+    let before = hold === "the list" ? live.get() : undefined;
     return {
-      get: () => (late.has("the rights") ? undefined : live.get()),
+      get: () => {
+        before = late.has(hold) ? before : live.get();
+        return before;
+      },
       subscribe: (each) => {
         told.add(each);
         const stop = live.subscribe(each);
@@ -133,6 +160,10 @@ const trial = {
   edit: (drafts: Many<Draft>, library: LibraryId = held().row.library) =>
     held().client.edit(library, drafts),
   newRecord: () => held().client.newRecord(held().row.library),
+  saves: () => saves,
+  fill(savesLeft: number | null): void {
+    room = savesLeft ?? Number.POSITIVE_INFINITY;
+  },
 };
 
 export type ReaderTrial = typeof trial;

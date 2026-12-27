@@ -54,6 +54,7 @@ const names = [
   "the scope, online",
   "the scope, offline",
   "by keyboard alone",
+  "the bar of the list",
   "hostile values",
   "the text of files",
   "a library to read",
@@ -263,9 +264,9 @@ async function pictures(at: Trial): Promise<void> {
   await press(tab, "Trash");
   await lineOf(tab, first).click();
   await at.picture(tab, "6-trash");
-  await press(tab, "Delete for good");
+  await press(tab, "Delete permanently");
   await tab.getByRole("dialog").getByText("2 files or links").waitFor();
-  await at.picture(tab, "7-deletion-for-good");
+  await at.picture(tab, "7-permanent-deletion");
   await press(tab, "Cancel");
   await press(tab, "All entries");
   await press(tab, "New item or file");
@@ -1434,7 +1435,7 @@ async function works(at: Trial, tab: Tab): Promise<void> {
   await tab.evaluate(() => {
     const one = (selector: string, text: string) =>
       [...document.querySelectorAll<HTMLElement>(selector)].find((element) =>
-        element.textContent?.includes(text),
+        (element.getAttribute("aria-label") ?? element.textContent)?.includes(text),
       );
     one(".toolbar button", "Move to the trash")?.click();
     one("tr[data-record]", "Alone.txt")?.click();
@@ -1482,14 +1483,14 @@ async function works(at: Trial, tab: Tab): Promise<void> {
   await shows(tab, "Air", "Gamma to delete");
   await lineOf(tab, "Gamma to delete").click();
   await tab.keyboard.press("Delete");
-  await tab.getByRole("dialog", { name: "Delete “Gamma to delete” for good?" }).waitFor();
+  await tab.getByRole("dialog", { name: "Delete “Gamma to delete” permanently?" }).waitFor();
   await dialog.getByText("1 file or link").waitFor();
-  await at.named(tab, "a deletion for good");
+  await at.named(tab, "a permanent deletion");
   await press(tab, "Cancel");
   await closed("after a deletion that did not happen");
   await shows(tab, "Air", "Gamma to delete");
-  await press(tab, "Delete for good");
-  await dialog.getByRole("button", { name: "Delete for good" }).click();
+  await press(tab, "Delete permanently");
+  await dialog.getByRole("button", { name: "Delete permanently" }).click();
   await shows(tab, "Air");
   await focusIs("grid");
   await press(tab, "All entries");
@@ -1755,12 +1756,12 @@ async function byKeyboard(at: Trial): Promise<void> {
   await tabTo("Entries in Trash");
   await keyboard.press("Control+a");
   await keyboard.press("Delete");
-  await tab.getByRole("dialog", { name: "Delete 2 entries for good?" }).waitFor();
+  await tab.getByRole("dialog", { name: "Delete 2 entries permanently?" }).waitFor();
   await keyboard.press("Escape");
   await until("the list again", () => isAt("Entries in Trash"));
   await keyboard.press("Delete");
-  await tab.getByRole("dialog", { name: "Delete 2 entries for good?" }).waitFor();
-  await tabTo("Delete for good");
+  await tab.getByRole("dialog", { name: "Delete 2 entries permanently?" }).waitFor();
+  await tabTo("Delete permanently");
   await keyboard.press("Enter");
   await tab.getByText("Nothing matches the words and tags.").waitFor();
   await until("the list after the deletion", () => isAt("Entries in Trash"));
@@ -1922,6 +1923,81 @@ async function byKeyboard(at: Trial): Promise<void> {
   await synced(tab);
 }
 
+async function theBar(at: Trial): Promise<void> {
+  const { send } = await program(at.user);
+  await send(...books("Alpha", "Beta", "Gamma"));
+  const tab = await at.device(0).open(at.user);
+  await synced(tab);
+  await shows(tab, "Alpha", "Beta", "Gamma");
+  const bar = tab.getByRole("toolbar", { name: "Actions for the selection", exact: true });
+  const said = (name: string) =>
+    bar.getByRole("button", { name, exact: true }).evaluate((one) => {
+      const icon = one.querySelector<HTMLElement>(".act-icon");
+      const mask = icon === null ? "" : getComputedStyle(icon).maskImage;
+      const [, drawn = ""] = /\/([a-z]+)[^/]*\.svg/.exec(mask) ?? [];
+      return {
+        name: one.getAttribute("aria-label"),
+        title: one.getAttribute("title"),
+        words: one.textContent,
+        icon: (icon?.getBoundingClientRect().width ?? 0) > 12 ? drawn : "",
+        isOff: (one as HTMLButtonElement).disabled,
+      };
+    });
+  const icon = (name: string, drawn: string, isOff: boolean) => ({
+    ...{ name, title: name, words: "" },
+    ...{ icon: drawn, isOff },
+  });
+  const toTrash = "Move to the trash";
+  const outline = () =>
+    tab.evaluate(() => {
+      const { outlineStyle, outlineWidth } = getComputedStyle(document.activeElement as Element);
+      return [outlineStyle, outlineWidth];
+    });
+
+  at.equal(await said(toTrash), icon(toTrash, "trash", true), "an icon moves to the trash");
+  await lineOf(tab, "Beta").click();
+  await at.becomesEqual(
+    () => said(toTrash),
+    icon(toTrash, "trash", false),
+    "the icon is on with a selection",
+  );
+  await tab.getByRole("grid").focus();
+  await tabUntil(tab, toTrash, "Shift+Tab");
+  at.equal(await outline(), ["solid", "2px"], "the focus on the icon shows");
+  await at.picture(tab, "10-bar");
+  await tab.keyboard.press("Enter");
+  await tab.getByText("1 entry moved to the trash").waitFor();
+  await shows(tab, "Alpha", "Gamma");
+
+  await press(tab, "Trash");
+  await shows(tab, "Beta");
+  at.equal(await said("Restore"), icon("Restore", "restore", true), "an icon restores");
+  await lineOf(tab, "Beta").click({ button: "right" });
+  at.equal(
+    await tab.getByRole("menuitem").allInnerTexts(),
+    ["Restore", "Delete permanently"],
+    "the menu keeps its words",
+  );
+  await tab.keyboard.press("Escape");
+  await at.becomesEqual(
+    () => said("Restore"),
+    icon("Restore", "restore", false),
+    "the icon of the trash is on with a selection",
+  );
+  at.equal(
+    await said("Delete permanently"),
+    { name: null, title: null, words: "Delete permanently", icon: "", isOff: false },
+    "Delete permanently is a word",
+  );
+  await at.picture(tab, "11-bar-of-the-trash");
+  await tab.getByRole("grid").focus();
+  await tabUntil(tab, "Restore", "Shift+Tab");
+  at.equal(await outline(), ["solid", "2px"], "the focus on the icon of the trash shows");
+  await tab.keyboard.press("Enter");
+  await tab.getByText("1 entry restored").waitFor();
+  await shows(tab);
+}
+
 const hostile = {
   title: `<img src=x onerror="(window.ran ??= []).push('title')"><script>window.ran=['script']</script>`,
   long: "W".repeat(5_000),
@@ -2033,7 +2109,7 @@ async function hostileValues(at: Trial): Promise<void> {
   await press(tab, "Trash");
   await until("the trash", async () => (await linesOf(tab).count()) === 1);
   await linesOf(tab).first().click();
-  await press(tab, "Delete for good");
+  await press(tab, "Delete permanently");
   await tab.getByRole("dialog", { name: /W{20}/ }).waitFor();
   await check("a question");
 }
@@ -2546,17 +2622,17 @@ async function lateDeletion(at: Trial): Promise<void> {
   await lineOf(tab, "Lakes").click();
   await restore("Lakes");
   await shows(tab, "Rivers");
-  await press(tab, "Delete for good");
+  await press(tab, "Delete permanently");
   await tab.getByRole("dialog").getByText("This is no longer in the trash.").waitFor();
   await press(tab, "Cancel");
 
   await one.connect(tab, false);
   await tab.getByText("You are offline").waitFor();
   await lineOf(tab, "Rivers").click();
-  await press(tab, "Delete for good");
+  await press(tab, "Delete permanently");
   const dialog = tab.getByRole("dialog");
   await dialog.getByText("1 file or link").waitFor();
-  await dialog.getByRole("button", { name: "Delete for good" }).click();
+  await dialog.getByRole("button", { name: "Delete permanently" }).click();
   await shows(tab);
   await restore("Rivers");
   await one.connect(tab, true);
@@ -2582,9 +2658,9 @@ async function lateDeletion(at: Trial): Promise<void> {
   const unknown = "This device does not have the present version.";
   const buttons = ["Give up my change", "Copy my text"];
   const refused = (title: string) => ({
-    what: `Deletion for good of “${title}”`,
+    what: `Permanent deletion of “${title}”`,
     why: "Another device changed it first.",
-    values: ["deleted for good", unknown],
+    values: ["deleted permanently", unknown],
     buttons,
   });
   await asked(at, tab, [refused("Rivers")], "a deletion after a restore is asked about");
@@ -2627,10 +2703,10 @@ async function lateDeletion(at: Trial): Promise<void> {
     await gridOf(tab).focus();
     await tab.keyboard.press("Control+a");
     await tab.getByText("2 selected").waitFor();
-    await press(tab, "Delete for good");
+    await press(tab, "Delete permanently");
     await dialog.getByText("2 files or links").waitFor();
-    await dialog.getByRole("button", { name: "Delete for good" }).click();
-    await tab.getByText("2 entries deleted for good").waitFor();
+    await dialog.getByRole("button", { name: "Delete permanently" }).click();
+    await tab.getByText("2 entries deleted permanently").waitFor();
     await shows(tab);
   };
   const ends = async (about: string, trash: string[], ...library: string[]) => {
@@ -2752,16 +2828,16 @@ async function inParts(at: Trial): Promise<void> {
   const dialog = tab.getByRole("dialog");
   const line = dialog.getByText("a part can remain if another device changes something meanwhile");
   await lineOf(tab, "One file").click();
-  await press(tab, "Delete for good");
+  await press(tab, "Delete permanently");
   await dialog.getByText("1 file or link").waitFor();
   at.equal(await line.count(), 0, "a deletion in one command says nothing about parts");
   await press(tab, "Cancel");
   await lineOf(tab, "Many marks").click();
-  await press(tab, "Delete for good");
+  await press(tab, "Delete permanently");
   await dialog.getByText(`${marks.toLocaleString("en")} annotations`).waitFor();
   await at.becomesEqual(() => line.count(), 1, "a deletion in parts says that a part can remain");
   await at.picture(tab, "deletion-in-parts");
-  await dialog.getByRole("button", { name: "Delete for good" }).click();
+  await dialog.getByRole("button", { name: "Delete permanently" }).click();
   await lineOf(tab, "Many marks").waitFor({ state: "hidden", timeout: limits.sync });
   await shows(tab, "One file");
   await synced(tab);
@@ -2888,8 +2964,8 @@ async function fullItem(at: Trial): Promise<void> {
     String(counts.purgedCells),
     "a full item in the trash has as many cells as one command may delete",
   );
-  await press(tab, "Delete for good");
-  await tab.getByRole("dialog").getByRole("button", { name: "Delete for good" }).click();
+  await press(tab, "Delete permanently");
+  await tab.getByRole("dialog").getByRole("button", { name: "Delete permanently" }).click();
   await lineOf(tab, "Full").waitFor({ state: "hidden", timeout: limits.sync });
   await synced(tab);
   await at.becomesEqual(
@@ -3096,11 +3172,11 @@ async function inReader(at: Trial): Promise<void> {
   await press(tab, "Trash");
   await shows(tab, "Rivers", "Rivers.pdf", "The");
   await lineOf(tab, "Rivers").click();
-  await press(tab, "Delete for good");
+  await press(tab, "Delete permanently");
   const dialog = tab.getByRole("dialog");
   await dialog.getByText("2 files or links").waitFor();
   await dialog.getByText("2 annotations").waitFor();
-  await dialog.getByRole("button", { name: "Delete for good" }).click();
+  await dialog.getByRole("button", { name: "Delete permanently" }).click();
   await shows(tab);
   await synced(tab);
   await lineOf(second, "Rivers").waitFor(gone);
@@ -5058,6 +5134,7 @@ const scenarios: Partial<Record<Name, (at: Trial) => Promise<void>>> = {
   "the scope, online": scope(true),
   "the scope, offline": scope(false),
   "by keyboard alone": byKeyboard,
+  "the bar of the list": theBar,
   "hostile values": hostileValues,
   "the text of files": textOfFiles,
   "a library to read": toRead,

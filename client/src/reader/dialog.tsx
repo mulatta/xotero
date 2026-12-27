@@ -50,8 +50,16 @@ export function Reader({ onClose, ...given }: ReaderProps) {
       ref={dialog}
       className="reader"
       aria-label={title}
-      onCancel={(event) => event.preventDefault()}
-      onClose={onClose}
+      onCancel={(event) => {
+        if (event.target === event.currentTarget) {
+          event.preventDefault();
+        }
+      }}
+      onClose={(event) => {
+        if (event.target === event.currentTarget) {
+          onClose();
+        }
+      }}
       onKeyDownCapture={hold}
     >
       {reader.at === "here" ? (

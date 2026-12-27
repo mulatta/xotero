@@ -683,14 +683,14 @@ async function byKeyboard(at: Trial): Promise<void> {
   );
   at.equal(
     await dialogOf(other)
-      .getByRole("button", { name: "Delete for good" })
+      .getByRole("button", { name: "Delete permanently" })
       .evaluate((button) => (button as HTMLButtonElement).disabled),
     true,
     "nothing can be deleted before the box is ticked",
   );
   await tabTo(other, "I want to delete this group and its library", true);
   await other.keyboard.press("Space");
-  await tabTo(other, "Delete for good");
+  await tabTo(other, "Delete permanently");
   await other.keyboard.press("Enter");
   await until("the group is deleted", async () => {
     return (await server.sql(`select count(*) from groups where id = '${group}'`)) === "0";
@@ -1168,7 +1168,7 @@ async function closedWithText(at: Trial): Promise<void> {
   await discardOf(tab).waitFor();
   await button("Discard it").click();
   await dialogOf(tab).getByLabel("I want to delete this group and its library").check();
-  await button("Delete for good").click();
+  await button("Delete permanently").click();
   await gone();
   await sleep(500);
   at.equal(await mayClose(tab), true, "a group that the user deleted holds no tab");
@@ -1520,7 +1520,7 @@ async function tooLarge(at: Trial): Promise<void> {
   const dialog = await openGroup(tab, "Oceans");
   await dialog.getByRole("button", { name: "Delete the group", exact: true }).click();
   await dialog.getByLabel("I want to delete this group and its library").check();
-  await dialog.getByRole("button", { name: "Delete for good", exact: true }).click();
+  await dialog.getByRole("button", { name: "Delete permanently", exact: true }).click();
   await dialog.getByText(/^The group has more than 5,000 different files/).waitFor();
   await at.picture(tab, "group-too-large");
   at.equal(
@@ -1543,7 +1543,7 @@ async function formerOwner(at: Trial): Promise<void> {
   const button = (name: string) => dialog.getByRole("button", { name, exact: true });
   await button("Delete the group").click();
   await dialog.getByLabel("I want to delete this group and its library").check();
-  await dialog.getByRole("button", { name: "Delete for good", exact: true }).focus();
+  await dialog.getByRole("button", { name: "Delete permanently", exact: true }).focus();
   const params = { id: made.group };
   const body = { ownerUserID: await idOf(member) };
   await settled(
@@ -1553,7 +1553,10 @@ async function formerOwner(at: Trial): Promise<void> {
     .getByText(/^Only the owner adds, removes and promotes members/)
     .waitFor({ timeout: limits.sync });
   await at.becomesEqual(
-    async () => [await count(button("Delete for good")), await count(button("Delete the group"))],
+    async () => [
+      await count(button("Delete permanently")),
+      await count(button("Delete the group")),
+    ],
     [false, false],
     "an open question to delete the group goes with the ownership",
   );
@@ -1884,7 +1887,7 @@ async function offline(at: Trial): Promise<void> {
   await button("Delete the group").click();
   await button("Discard it").click();
   await dialog.getByLabel("I want to delete this group and its library").check();
-  await button("Delete for good").click();
+  await button("Delete permanently").click();
   await at.becomesEqual(() => toldOf(tab).innerText(), line, "the deletion says so");
   await button("Cancel").click();
   await dialog.getByLabel("Name", { exact: true }).fill("Bays");

@@ -266,7 +266,7 @@ describe("a refused text of a note that the user goes on writing", () => {
   }, 60_000);
 });
 
-test("the screens delete an item for good with what is below it, or leave all of it", async () => {
+test("the screens delete an item permanently with what is below it, or leave all of it", async () => {
   const one = await tab();
   const { item } = await titled(one, "A paper");
   const at = { client: one.client, library: groupId };
@@ -331,7 +331,7 @@ test("the screens delete an item for good with what is below it, or leave all of
   expect(kept()?.edits).toEqual([]);
 }, 60_000);
 
-test("a note takes its images along when it is deleted for good, and its item keeps its files", async () => {
+test("a note takes its images along when it is deleted permanently, and its item keeps its files", async () => {
   const one = await tab();
   const { item } = await titled(one, "A paper");
   const at = { client: one.client, library: groupId };

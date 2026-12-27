@@ -34,7 +34,7 @@ import {
   stepOf,
   toggled,
   type Wish,
-} from "./selection.ts";
+} from "../ui/selection.ts";
 import { texts } from "./texts.ts";
 
 export const DRAGGED = "application/x-xotero-records";

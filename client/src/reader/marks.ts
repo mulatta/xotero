@@ -122,17 +122,25 @@ export function moveOf(mark: Mark, place: Place, file: Sha256, order: string): M
   return position === null || first === undefined ? null : [first, ...more];
 }
 
-export function deletionOf({ record, row: { trashed } }: Mark, isDeleted: boolean): Draft | null {
+export type Removed = Extract<Draft, { type: "record.trash" | "record.purge" }>;
+
+export function deletionOf({ record, row: { trashed } }: Mark, isDeleted: boolean): Removed | null {
   return trashed.text === "here"
     ? { type: "record.trash", record, trashed: isDeleted, base: trashed.base }
     : null;
 }
 
-export const purgeOf = ({ record, row: { seen } }: Mark): Draft => ({
+export const purgeOf = ({ record, row: { seen } }: Mark): Removed => ({
   type: "record.purge",
   record,
   seen,
 });
+
+export const keyOf = (draft: Removed): string =>
+  (draft.type === "record.purge"
+    ? [draft.type, draft.record, ...draft.seen.map((known) => known.join(" ")).toSorted()]
+    : [draft.type, draft.record, draft.trashed, draft.base.version]
+  ).join("\n");
 
 export function refusedOf(edits: readonly KeptEdit[], library: LibraryId, attachment: RecordId) {
   const changes = Map.groupBy(

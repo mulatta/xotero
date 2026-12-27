@@ -1,6 +1,15 @@
 import type { RecordId } from "../api/generated.ts";
 import type { Base, Draft, Many } from "../core/command.ts";
 import type { Saved } from "../host/tab.ts";
+import { slicesOf } from "../ui/slices.ts";
+import { heard } from "../ui/unsaved.ts";
+import { keyOf, type Removed } from "./marks.ts";
+
+export interface Sent {
+  readonly saved: number;
+  readonly left: number;
+  readonly why: string | null;
+}
 
 const cellOf = (draft: Draft): string | null =>
   draft.type === "annotation.set"
@@ -18,6 +27,7 @@ interface Own {
 export class Queue {
   readonly #edit: (drafts: Many<Draft>) => Promise<Saved>;
   readonly #own = new Map<string, Own>();
+  readonly #leaving = new Set<string>();
   #before: Promise<unknown> = Promise.resolve();
 
   constructor(edit: (drafts: Many<Draft>) => Promise<Saved>) {
@@ -42,6 +52,30 @@ export class Queue {
     const saving = this.#before.then(() => this.#send(drafts, own));
     this.#before = saving.catch(() => {}).then(() => wait(-1));
     return saving;
+  }
+
+  async sendAll(drafts: readonly Removed[]): Promise<Sent | null> {
+    const mine = new Map(drafts.map((draft) => [keyOf(draft), draft]));
+    for (const key of this.#leaving) {
+      mine.delete(key);
+    }
+    for (const key of mine.keys()) {
+      this.#leaving.add(key);
+    }
+    let saved = 0;
+    let why: string | null = null;
+    for (const [first, ...more] of slicesOf([...mine.values()])) {
+      if (first === undefined || why !== null) {
+        break;
+      }
+      const answer = await heard(this.send([first, ...more]));
+      saved += answer.fates.filter(({ fate }) => fate === "saved").length;
+      why = answer.why;
+    }
+    for (const key of mine.keys()) {
+      this.#leaving.delete(key);
+    }
+    return mine.size === 0 ? null : { saved, left: mine.size - saved, why };
   }
 
   async #send(drafts: Many<Draft>, own: readonly (Own | null)[]): Promise<Saved> {

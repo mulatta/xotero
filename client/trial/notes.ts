@@ -888,7 +888,7 @@ async function images(at: Trial): Promise<void> {
   await until("the item without its note", async () => (await children.count()) === 0);
   await again.getByRole("button", { name: "Trash", exact: true }).click();
   await lineOf(again, "Offline picture").click();
-  await again.getByRole("button", { name: "Delete for good" }).click();
+  await again.getByRole("button", { name: "Delete permanently" }).click();
   const dialog = again.getByRole("dialog");
   await dialog.getByText(`${count} files or links`).waitFor();
   at.equal(
@@ -896,7 +896,7 @@ async function images(at: Trial): Promise<void> {
     0,
     "a small deletion says nothing about parts",
   );
-  await dialog.getByRole("button", { name: "Delete for good" }).click();
+  await dialog.getByRole("button", { name: "Delete permanently" }).click();
   await synced(again);
   await until(
     "the images gone with their note at the server",
@@ -1545,8 +1545,8 @@ async function conflicts(at: Trial): Promise<void> {
   );
   await lineOf(other, "Doomed paper").click();
   await other.locator('tr[aria-selected="true"]').filter({ hasText: "Doomed paper" }).waitFor();
-  await press(other, "Delete for good");
-  await other.getByRole("dialog").getByRole("button", { name: "Delete for good" }).click();
+  await press(other, "Delete permanently");
+  await other.getByRole("dialog").getByRole("button", { name: "Delete permanently" }).click();
   await lineOf(other, "Binned paper").click();
   await other.locator('tr[aria-selected="true"]').filter({ hasText: "Binned paper" }).waitFor();
   await press(other, "Restore");
@@ -1809,10 +1809,17 @@ async function annotations(at: Trial): Promise<void> {
     await markOf(tab, mark).getByText("Waits for the server", { exact: true }).waitFor();
   }
   await comment(other, stays, "Theirs");
+  const inList = (name: string) =>
+    other.locator(".reader-list").getByRole("button", { name, exact: true });
   await markOf(other, goes).getByRole("button").first().click();
-  await markOf(other, goes).getByRole("button", { name: "Move to the trash", exact: true }).click();
+  await inList("Move to the trash").click();
   await other.getByText("In the trash, 1").click();
-  await markOf(other, goes).getByRole("button", { name: "Delete for good" }).click();
+  await markOf(other, goes).getByRole("button").first().click();
+  await inList("Delete permanently").click();
+  await other
+    .getByRole("dialog", { name: "Delete this annotation permanently?" })
+    .getByRole("button", { name: "Delete permanently", exact: true })
+    .click();
   await until(
     "one mark on the second device",
     async () => (await marksOf(other).count()) === 1,
@@ -1828,7 +1835,7 @@ async function annotations(at: Trial): Promise<void> {
     "sync",
   );
   await tab
-    .getByText(/^An annotation of this library was deleted for good before the server had your/)
+    .getByText(/^An annotation of this library was deleted permanently before the server had your/)
     .waitFor({ timeout: limits.sync });
   await markOf(tab, stays)
     .getByText("The server did not take your change of the comment:")

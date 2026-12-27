@@ -38,7 +38,7 @@ import {
   type Selection,
   type Wish,
   writing,
-} from "./selection.ts";
+} from "../ui/selection.ts";
 import { Side } from "./side.tsx";
 import { texts } from "./texts.ts";
 
@@ -57,6 +57,8 @@ interface InFiles {
   readonly words: string;
   readonly found: Found | null;
 }
+
+type Act = Choice & { readonly icon?: "trash" | "restore" };
 
 const first: Look = { scope: "all", tags: [], match: "", sort: "title", down: false };
 const encoder = new TextEncoder();
@@ -264,12 +266,12 @@ export function LibraryView({
       />,
     );
   const isSome = selection.records.size > 0;
-  const choicesOf = (selection: Selection): Choice[] =>
+  const choicesOf = (selection: Selection): Act[] =>
     !canEdit
       ? []
       : inTrash
         ? [
-            { label: act.restore, run: () => setTrashed(selection, false) },
+            { label: act.restore, run: () => setTrashed(selection, false), icon: "restore" },
             { label: act.purge, run: () => askToPurge(selection), isDanger: true },
           ]
         : [
@@ -289,7 +291,7 @@ export function LibraryView({
                       ),
                   },
                 ]),
-            { label: act.trash, run: () => setTrashed(selection, true) },
+            { label: act.trash, run: () => setTrashed(selection, true), icon: "trash" },
           ];
 
   const choices = choicesOf(selection);
@@ -515,14 +517,16 @@ export function LibraryView({
             </search>
             {choices.length > 0 && (
               <div className="toolbar-actions" role="toolbar" aria-label={act.actions}>
-                {choices.map(({ label, run, isDanger }) => (
+                {choices.map(({ label, run, isDanger, icon }) => (
                   <Button
                     key={label}
                     variant={isDanger ? "destructive" : "outline"}
                     disabled={!isSome}
+                    aria-label={icon && label}
+                    title={icon && label}
                     onClick={run}
                   >
-                    {label}
+                    {icon === undefined ? label : <span className={`act-icon act-icon-${icon}`} />}
                   </Button>
                 ))}
               </div>

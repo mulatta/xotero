@@ -90,7 +90,7 @@ export const texts = {
     uncollect: "Remove from this collection",
     trash: "Move to the trash",
     restore: "Restore",
-    purge: "Delete for good",
+    purge: "Delete permanently",
     tooMany: (n: number) => `Delete at most ${n.toLocaleString("en")} entries at once.`,
     onlyItems: "A file or a note without an item cannot be in a collection.",
     actions: "Actions for the selection",
@@ -99,7 +99,7 @@ export const texts = {
       restore: (n: number) => `${count(n, "entry", "entries")} restored`,
       collect: (n: number, name: string) => `${count(n, "item")} added to ${name}`,
       uncollect: (n: number) => `${count(n, "item")} removed from the collection`,
-      purge: (n: number) => `${count(n, "entry", "entries")} deleted for good`,
+      purge: (n: number) => `${count(n, "entry", "entries")} deleted permanently`,
       colour: (tag: string) => `The colour of ${tag} is changed`,
       files: (n: number) => `${count(n, "file")} added`,
     },
@@ -263,8 +263,8 @@ export const texts = {
     purge: {
       title: (n: number, title: string) =>
         n === 1
-          ? `Delete “${title}” for good?`
-          : `Delete ${count(n, "entry", "entries")} for good?`,
+          ? `Delete “${title}” permanently?`
+          : `Delete ${count(n, "entry", "entries")} permanently?`,
       asking: "Looking for what belongs to it",
       gone: "This is no longer in the trash.",
       also: "This goes with it:",
@@ -279,7 +279,7 @@ export const texts = {
       inParts:
         "This is too large to delete at once, so a part can remain if another device changes something meanwhile.",
       final: "Nobody can bring it back, on any device.",
-      confirm: "Delete for good",
+      confirm: "Delete permanently",
     },
   },
 

@@ -22,7 +22,7 @@ import { useKeptFocus } from "./focus.ts";
 import { orderOf } from "./list.tsx";
 import { NotePart } from "./note-part.tsx";
 import { plain } from "./plain.ts";
-import { type Selection, type Wish, writing } from "./selection.ts";
+import { type Selection, type Wish, writing } from "../ui/selection.ts";
 import { AddFiles, isTrue, OpenAddress, type Shown, textOf } from "./shown.tsx";
 import { Tags } from "./tags.tsx";
 import { texts } from "./texts.ts";

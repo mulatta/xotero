@@ -12,7 +12,7 @@ const found = (pattern: RegExp, among: (path: string) => boolean) =>
   );
 
 test.each([
-  [/deleted? permanently|permanent deletion/i, "for good"],
+  [/for good/i, "permanently"],
   [/\b[Ll]og(ged)? ?(in|out)\b/, "sign in, sign out"],
   [/\bAll items\b|\bItems in\b/, "entries, because the list has notes and files too"],
   [/\bAdd a web address\b/, "a link, which has a web address"],
