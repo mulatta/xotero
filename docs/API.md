@@ -140,13 +140,14 @@ repeats the request.
 
 | Request | Response |
 | --- | --- |
-| `GET /v1/libraries` | `200` with the epoch, the account of the credential and the libraries that the credential reaches. |
+| `GET /v1/libraries` | `200` with the build of the server, the epoch, the account of the credential and the libraries that the credential reaches. |
 
 A client calls `GET /v1/libraries` to check that a credential works, and to
 learn the epoch, its account and how far each library has got.
 
 ```json
 {
+  "build": "9f3c2a7b1d4e6058",
   "epoch": "3c9e1f52-7a48-4d06-9b21-5e8f0a6c4d17",
   "account": "6f2a9c14-3b58-4e07-a1d6-9c4e2f7b5a83",
   "libraries": [
@@ -178,6 +179,11 @@ learn the epoch, its account and how far each library has got.
 number of the last change in the library, and 0 in a library that no
 command has changed. A client compares it with the `through` of its last
 [page of changes](#changes) to see whether the library has changed.
+
+`build` is a digest of the source that the server was built from, in 16
+hexadecimal digits. Two servers that were built from the same source name
+the same build. A client only compares the value with the one that it saw
+before, to learn that [the server was updated](#a-request-that-fails-as-a-whole).
 
 `account` is the ID of the account that the credential belongs to. A session
 and an API key of one account get the same ID, and a member of a group gets
@@ -309,7 +315,8 @@ xotero sets no limit on the requests or the bytes of an account.
 | Files with different bytes in a group that is deleted | 5,000 | `507` |
 
 The `507` has no body and means that the server refused the whole request.
-A list is never cut short. To delete a group with more files, purge some of
+The fields beside the `libraries` of `GET /v1/libraries` do not count. A
+list is never cut short. To delete a group with more files, purge some of
 its attachments first.
 
 ## Protocol number of a client
@@ -1520,6 +1527,28 @@ only have been ill. So the client sends it again, alone:
 - After `500`, at an interval.
 - After `400` or `413`, once a day.
 - After an update of the client, at once.
+- After an update of the server, at once. The client keeps the `build` of
+  the last [list of the libraries](#libraries-of-a-credential) that it
+  synced, which the list that checks the account at a sign-in is not. A
+  command that was put aside keeps the build that the client knew when the
+  request that failed left, or left again with a new token. The server was
+  updated for the command when the two differ. A list without `build`
+  counts as a build of its own. The first build is no update.
+
+Another server than that build says can refuse the request. A new one that no
+list has named yet gets the command once more. After a second one behind the
+same address, the command waits for its next retry or another build.
+
+A request because of an update of the server is an extra one. Its refusal,
+also a `500`, neither moves the next retry nor lengthens later intervals.
+A command whose interval or day is over goes before all extra ones.
+
+A command that has left stays due until an answer decides or refuses it,
+whatever a list or a correction of the time of the server says.
+
+Two servers behind one address name their builds in turn. So each command
+leaves because of the server at most once an hour, on the clock of the
+device. A request that leaves at its interval does not count.
 
 It sends such a command only after every command that it builds on has its
 outcome or has expired, whether that one was put aside or is in the outbox.

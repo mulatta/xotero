@@ -49,6 +49,7 @@ has signed in from the login lock.
 | `xotero/src/sync/`    | commands, their decision and the page of changes         |
 | `xotero/src/translation/` | the checked identifier, the mapping from Zotero's names and the client of the translation processes |
 | `xotero/src/contract.rs` | the generator of the client's types and the tests that tie them to the parser |
+| `xotero/build.rs`, `xotero/src/source.rs` | the digest of `Cargo.toml`, `Cargo.lock`, the migrations and `src` that the server names as its [`build`](API.md#libraries-of-a-credential) |
 | `xotero/migrations/`  | ordered SQL migrations                                   |
 | `client/`             | the TypeScript client, see [Client](#client)              |
 | `nix/`                | package, NixOS module, checks and VM test scripts        |
@@ -1231,6 +1232,7 @@ these functions in a browser.
 | `core/command.ts` | One row for each command, with its record, its cell, its values and the records that it names. The limits of a command and the digest of a purge |
 | `core/time.ts` | Ids in the time of the server |
 | `core/log.ts` | The edits |
+| `core/aside.ts` | When an edit put aside goes again: after its interval, and after an update of the server |
 | `core/copy.ts`, `core/view.ts` | The copies of the libraries, and the lists that derive from them |
 | `core/upload.ts` | The files that the user chose, from the choice to the text on the server |
 | `core/file.ts` | Which bytes the device keeps, and for whom |
@@ -1484,7 +1486,30 @@ other reason.
 
 An edit put aside after `500` is tried again after a minute, and the wait doubles up to an
 hour. After `400` or `413` it is tried once a day. A new build of the client tries all of
-them at once.
+them at once, and so does a new build of the server.
+
+`core/aside.ts` has the rules for one edit put aside as functions without a database.
+`core/log.ts` reads their state from the row of the edit and writes it back:
+
+- `due` is the ordinary retry, and `tries` counts the ordinary requests that failed.
+- `out` is the time at which the edit last left, and null after a refusal.
+- `aside_by` is the build that the device knew when the request that failed left, or null before
+  the first list. `send` in `host/send.ts` reads it for each HTTP attempt.
+- `resent` is the time at which the edit last left because of the server.
+
+| Event | What it changes |
+| --- | --- |
+| A list names a build | `meetServer` keeps it in the row `server` of the table `meta`, and the empty text for a list without `build` |
+| A request is to leave | `readyAside` asks `leaves` for the edits in their order, those whose `due` has come before all others, without those that have expired or build on one that is still to go. It sends the first that may leave. An edit may when `out` is set, when `due` has come, or when `aside_by` names another build than `server` and `resent` is null or an hour away. Only the last reason sets `resent`. `out` becomes the time of the server |
+| `400`, `413` or `500`, and `due` had come at `out` | `due` becomes now plus the wait, and `tries` grows by one |
+| `400`, `413` or `500`, and `due` was ahead at `out` | Nothing. An extra request failed, and the ordinary retry stays, with the reason that a screen shows for it |
+| Each of these refusals | `out` becomes null and `aside_by` the build of the request |
+| `502`, `503`, `504`, no answer, or time passes | Nothing |
+| A new build of the client | `retryAside` makes `due` 0: the ordinary retry has come |
+
+`resent` is on the clock of the device, because an answer of a library can move the time of the
+server, and the steady clock starts again with the client. The lane has no timer for the end of
+the hour, and sees it after the next answer in any lane.
 
 The device asks for the list of the libraries at the start, when it comes online and 30
 seconds after the last answer. The list decides which epoch is new. `learn` therefore takes

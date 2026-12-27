@@ -138,7 +138,8 @@ To change the schema after a release:
 6. Run `npm test`. If `next.ts` no longer fits the tables, change it with them.
 
 No schema has been released. Until the alpha, change the first step in place and write `1.sql` again
-with the same command.
+with the same command. A copy that an earlier build made before such a change is not carried over,
+and its user signs out and in again or deletes the data of the site.
 
 **The rules.** The modules of `client/src/core` have their tests beside them. The table of the
 [rules of the sync model](#the-sync-model-against-the-server) names a test there for each
@@ -146,6 +147,17 @@ rule of the client. `log.test.ts` kills the owner at each statement of a save an
 the state from before. `copy.test.ts` plays twelve random orders of pages, edits, answers
 and reloads, and compares the lists after each step with lists that it computes from
 nothing. It and `read.test.ts` read the query plans and fail on a scan that they do not expect.
+
+**Random orders for an edit put aside.** `client/test/aside.ts` plays one device with edits that
+were put aside, in a random order that a seed fixes. A list names a build, the lane asks for its
+next request, and the request gets `400`, `413`, `500`, `503`, no answer or an outcome, also from
+another server than the list. It leaves again with a new token, time passes, a clock moves, the
+device starts again, the client is updated, and more edits are put aside. Some edits are about to
+expire, are too early, or build on another one. The play compares each request of the lane with
+[the rule](API.md#a-request-that-fails-as-a-whole). An extra request that fails moves nothing in the
+interval or the day that the play keeps for an edit.
+`aside.test.ts` runs 200 seeds of 400 steps and fails when the orders do not reach a case of the
+rules. A failure prints its seed and its steps. `VITE_SEED` and `VITE_SEEDS` choose other seeds.
 
 **Schedules against a model server.** `client/test/server.ts` is a small server in memory
 that decides commands as [API.md](API.md#how-a-command-is-decided) says. A purge takes its
@@ -352,9 +364,10 @@ The test files under `integration/tests/` cover these API areas:
   administrator from `xotero init`, password files, key expiry and
   revocation, the last use of a key and a key that revokes itself
 - `libraries.rs`: `GET /v1/libraries` under a session and under a key, the
-  account that it names for each of them and for a member of a group, the
-  role that it names to a session and not to a key, the lower of a key's flags
-  and of what its owner may do, and a key whose owner left a group and came back
+  build that it names, which is the digest of the source beside the test, the
+  account that it names for each of them and for a member of a group, the role
+  that it names to a session and not to a key, the lower of a key's flags and
+  of what its owner may do, and a key whose owner left a group and came back
 - `groups.rs`: the list of the members for each of them and for nobody else, a
   member who leaves compared with one who was removed, an owner who hands over
   first, a creation that is repeated later, at the same time, by another account,
