@@ -545,3 +545,5 @@ Decisions below that are not listed as replaced stay in force.
   titles and names of its files, and a match below an item shows the item. It has one mode, where
   Zotero has three. [DESIGN.md](DESIGN.md#the-words-of-a-record) has what it reads, and
   [GATE.md](GATE.md#the-search-over-every-text-of-a-library) what it costs.
+- In the abstract and in Extra, Enter begins a line and Shift+Enter saves, as in Zotero. In every
+  other field Enter saves.

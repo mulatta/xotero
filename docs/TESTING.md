@@ -337,7 +337,11 @@ the translation service gave nothing, a session that was refreshed, and a device
 connection, which sends nothing. `adding.test.ts` has a test for each field, type and form of a
 creator that a [found item](API.md#items-of-an-answer) can have, the hostile parts of a note, the
 forms of an identifier, the lines that stay after an add, and the files that the device refuses.
-`incoming.test.tsx` renders what the preview says is left out. `exporting.test.ts` covers an export of several requests. Lists and dialogs
+`incoming.test.tsx` renders what the preview says is left out. `exporting.test.ts` covers an export of several requests.
+`keys.test.ts` has what Enter and Escape do in each kind of field.
+`menu.test.ts` in `client/src/ui`
+holds that Enter and the space bar do not press the button that opened a menu while a choice runs,
+that every other key goes on, and that the hold ends when the focus leaves and after 5 seconds. Lists and dialogs
 are left to the [trial of the library](#the-library-in-a-browser). `styles.test.ts` in
 `client/trial` fails when the style sheets of the library and of the reader use one class for two
 things.
@@ -1717,6 +1721,15 @@ writes through the API makes what a scenario starts with.
   server has nothing of the item but its tombstone.
 - **Quick hands.** Two clicks at once on each button that removes something, and two types at once,
   leave no change to decide. The key Delete leaves an entry alone that the search has hidden.
+- **The keys of a field.** Enter begins a line in the abstract and in Extra, and Shift+Enter
+  saves them. Shift+Enter begins a line in Rights, and Enter saves it and the title. A name that is
+  typed into the dialog that renames a collection replaces the old name.
+- **Keys while a new item is made.** A tab holds its saves back. The user chooses a type in "New"
+  and types letters, a space and Enter. When the save goes on, the library has one new entry,
+  "Untitled", and no menu and no dialog was opened. The keys came after the choice, so the new entry
+  is not selected ([the library](DESIGN.md#the-library) says why), and the trial selects it. Then
+  "Move to the trash" of the menu of the list waits for its save. Enter opens the entry from the
+  list and puts the focus on its type, and Tab leaves the list.
 - **A file in the reader.** A click and a key open a PDF from the entry of its item, and a file of
   another type offers only the download. The mouse makes a highlight, and keys make an underline
   and delete it. Each time the reader closes, the focus is on the button that opened it. A second

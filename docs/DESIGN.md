@@ -2121,6 +2121,17 @@ after the user closed the dialog opens it again, and that opening is a new one t
 comes, the page asks the dialog element whether it is still open. It does not wait for the event of the
 close, which React drops when the dialog leaves the page first.
 
+A choice of a menu can take a while, as a new item does until the device has it. The menu gives the
+focus back to what had it when the menu opened. When that control is a button and the choice returns
+a promise, `holdKeys` in `ui/menu.tsx` drops Enter and the space bar that are aimed at the button,
+because they would press it again. The hold ends when the promise ends, when the focus leaves the
+button, and after 5 seconds at the latest (`HOLD`). Every other key goes on: Tab and Escape work
+while a choice runs, and the list takes all its keys after a choice of its menu. While the hold
+lasts, a title that is typed while the device makes a new item therefore opens no menu. After the
+hold the button takes its keys again, also when the hold ended after 5 seconds and the device still
+makes the item. A key during the save also keeps the new item from being selected ([the latest
+input](#the-library)).
+
 A notice or a new line moves what is below it. A browser drops a click when the mouse goes up over
 another element than the one it went down on. While the main button of the mouse is down on a
 button, a link, a row or a collection, the page therefore keeps showing the answers that it has.
@@ -2164,12 +2175,30 @@ The kinds of text differ in a table of four values, the `Kind`:
 
 | Kind | At rest it shows | It is saved |
 | --- | --- | --- |
-| A field, the creators, a tag | The newest value of the device | When the user leaves it or presses Enter |
+| A field, the creators, a tag | The newest value of the device | When the user leaves it or presses [the key that saves](#the-keys-in-a-field) |
 | A comment | The newest value of the device | 1 second after the last key, 5 seconds after the first unsaved key at the latest, and when the user leaves it |
 | A note | What the editor has. The page [offers a newer version](#notes) | Like a comment |
 
 The reason why a text was not saved goes with the next key in a field. In a text that is saved while
 the user types it stays until the next answer, because it would come and go with each save.
+
+#### The keys in a field
+
+`actOf` in `library/keys.ts` says what Enter and Escape do in each kind of field, and `boxes` in
+`library/pane.tsx` gives each field of an item its kind. The fields of a file and of a link have one
+line.
+
+| Field | Enter | Shift+Enter |
+| --- | --- | --- |
+| A field of one line, the title of a file or a link | Saves | Saves |
+| The title of an item and Rights | Saves | Begins a line |
+| The abstract and Extra | Begins a line | Saves |
+
+- Escape takes back what is typed and leaves the focus in the field while the field stays on the
+  screen. A field that goes away with what was typed, as one the user may no longer edit, gives the
+  focus as any control that goes away does ([the page](#the-page)). In a field with nothing typed
+  Escape goes to the list.
+- A key that belongs to a composition of an input method does none of this.
 
 `Texts` holds the open texts of one library, of one open file or of one dialog. A text that could not be
 saved is still there when the user comes back to its place. A text counts from its first key until the
@@ -2198,7 +2227,8 @@ from the editor could not be saved, that text stands in the place of the stored 
 **A text with a button.** What is typed into the dialog of a group, the dialog for a new group, the dialogs
 for the name of a collection and the dialog for a link is a `Form` of `ui/form.ts`. It is in `Texts` like
 every other text, so it holds the tab, and a sign-out in any tab counts it. Only its button saves it.
-Closing the dialog, hiding the tab and a count send nothing. The address that is typed for a link of a note is a
+Closing the dialog, hiding the tab and a count send nothing. The dialog that renames opens with the old
+name selected, so the first key replaces it. The address that is typed for a link of a note is a
 `Form` without a dialog. It is in its field again when the user comes back to the note, and Escape in the field
 discards it. The editor does not know then where the address belongs, so "Set the link" asks for a cursor in the text
 first, and again when a newer text of the note came in. With a selection it links the selected text. With a cursor it
