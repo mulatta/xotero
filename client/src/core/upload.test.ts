@@ -173,7 +173,7 @@ function device() {
     },
     learn: (call: Call, reply: Reply) => {
       const at = (T + time) as DeviceMs;
-      const exchange = { to: call.route, call, reply, sent: at, received: at };
+      const exchange = { to: call.route, call, reply, sent: at, received: at, build: null };
       const { of } = call.lane;
       const { value } = learn(db, exchange as unknown as Exchange, memoryOf(of), now());
       memories.set(of, value.memory);

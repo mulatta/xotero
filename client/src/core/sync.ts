@@ -11,9 +11,19 @@ import {
   takePages,
   takeText,
 } from "./copy.ts";
+import type { Build } from "./aside.ts";
 import type { Committed, Db, Look, Tx } from "./db.ts";
 import { type LocalLibrary, localLibrary, type Seq, uuid } from "./ids.ts";
-import { type Aside, batch, hear, prune, putAside, readyAside, type Sending } from "./log.ts";
+import {
+  type Aside,
+  batch,
+  hear,
+  meetServer,
+  prune,
+  putAside,
+  readyAside,
+  type Sending,
+} from "./log.ts";
 import { after401, session } from "./session.ts";
 import {
   type DeviceMs,
@@ -61,7 +71,11 @@ export type ReplyTo<R extends keyof Calls> =
     }
   | { readonly kind: "unanswered" };
 
-export type Exchange = { readonly sent: DeviceMs; readonly received: DeviceMs } & (
+export type Exchange = {
+  readonly sent: DeviceMs;
+  readonly received: DeviceMs;
+  readonly build: Build | null;
+} & (
   | { [R in Asked]: { readonly to: R; readonly call: Ask<R>; readonly reply: ReplyTo<R> } }[Asked]
   | (UploadExchange & { readonly call: { readonly lane: Lane } })
 );
@@ -182,7 +196,7 @@ function nextOf(tx: Tx, lane: LibraryLane, memory: Memory, now: Moment): Step {
       const time = serverNow(tx, library, now);
       const going =
         lane.of === "aside"
-          ? readyAside(tx, library, time)
+          ? readyAside(tx, library, { server: time, device: now.device })
           : batch(tx, library, memory.sending, time);
       if (going === null) {
         return { wait: untilDue(tx, lane, time) };
@@ -250,6 +264,7 @@ export function learn(db: Db, exchange: Exchange, before: Memory, now: Moment): 
     }
     if (exchange.to === "libraries") {
       learnLibraries(tx, exchange.reply.answer);
+      meetServer(tx, exchange.reply.answer.build);
       groupsUnderWay.delete(db);
       return done({ until: (now.steady + LISTS_EVERY) as SteadyMs });
     }
@@ -345,7 +360,7 @@ function refused(
   }
   const cause = asides[status];
   if (exchange.to === "commands" && cause !== undefined) {
-    return failed(tx, exchange.call, cause, memory, now);
+    return failed(tx, exchange.call, cause, exchange.build, memory, now);
   }
   const signal = exchange.to === "libraries" ? null : "ask libraries";
   switch (status) {
@@ -376,6 +391,7 @@ function failed(
   tx: Tx,
   { lane, request }: Ask<"commands">,
   cause: Aside,
+  build: Build | null,
   memory: Memory,
   now: Moment,
 ): Learnt {
@@ -396,7 +412,7 @@ function failed(
   }
   const time = serverNow(tx, localLibrary(tx, request.params.library) ?? null, now);
   for (const { id } of commands) {
-    putAside(tx, id, cause, time);
+    putAside(tx, id, cause, time, build);
   }
   return done({ sending: past(sending, last) });
 }

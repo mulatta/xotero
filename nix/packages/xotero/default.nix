@@ -16,6 +16,7 @@ rustPlatform.buildRustPackage {
       ../../../client/src/api/generated.ts
       ../../../integration/Cargo.toml
       ../../../xotero/Cargo.toml
+      ../../../xotero/build.rs
       ../../../xotero/migrations
       ../../../xotero/src
     ];

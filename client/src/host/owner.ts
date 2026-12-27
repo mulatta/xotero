@@ -17,7 +17,7 @@ import type { Base, Drafted, Many } from "../core/command.ts";
 import type { Creation } from "../core/copy.ts";
 import { type Committed, type Db, type Life, type Look, type Notice, openDb } from "../core/db.ts";
 import { bytes, type LocalUpload } from "../core/ids.ts";
-import { add, BrokenDraft, dismiss, type Fate, retryAside } from "../core/log.ts";
+import { add, BrokenDraft, dismiss, type Fate, retryAside, serverBuild } from "../core/log.ts";
 import type { Orders } from "../core/question.ts";
 import { type Answer, answer, concerns, type Question } from "../core/read.ts";
 import { NewerSchema, VERSION } from "../core/schema.ts";
@@ -414,7 +414,13 @@ function own(place: Place, setting: Setting): Owner {
     expel: () => exit.expel(),
   });
   const sync = openSync(store, {
-    line: { origin, bytes: place.bytes, signal: stop.signal, token: sessions.access },
+    line: {
+      origin,
+      bytes: place.bytes,
+      signal: stop.signal,
+      token: sessions.access,
+      build: () => db.look(serverBuild),
+    },
     sessions,
     complain,
     expel: () => exit.expel(),

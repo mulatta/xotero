@@ -8,6 +8,7 @@ import {
   type RecordId,
   type Sha256,
 } from "../src/api/generated.ts";
+import type { Build } from "../src/core/aside.ts";
 import type { Base, Drafted, Many, Seen } from "../src/core/command.ts";
 import { begin, sweep } from "../src/core/copy.ts";
 import { type Db, type Look, openDb } from "../src/core/db.ts";
@@ -23,7 +24,7 @@ import {
   type Seq,
   uuid,
 } from "../src/core/ids.ts";
-import { add, dismiss, retryAside } from "../src/core/log.ts";
+import { add, dismiss, retryAside, serverBuild } from "../src/core/log.ts";
 import { answer } from "../src/core/read.ts";
 import { steps as schemas } from "../src/core/schema.ts";
 import { keepSession } from "../src/core/session.ts";
@@ -129,6 +130,7 @@ interface Flying {
   readonly from: Device;
   readonly call: Call;
   readonly at: number;
+  readonly build: Build | null;
   readonly reply?: Exchange["reply"];
 }
 
@@ -190,7 +192,7 @@ function told({ to, reply, call }: Exchange): string {
   return `${epoch.slice(-2)}: ${read}`;
 }
 
-function dice(seed: number) {
+export function dice(seed: number) {
   let state = seed;
   const roll = () => {
     state = (state + 0x6d2b79f5) | 0;
@@ -1199,7 +1201,7 @@ export function play(seed: number, steps: number): ReadonlySet<string> {
     const { call } = step;
     const what = call.route === "commands" ? call.request.body.commands.map(({ id }) => id) : "";
     say(device, `asks ${call.route} ${what}`);
-    return { from: device, call, at: steady };
+    return { from: device, call, at: steady, build: device.db.look(serverBuild) };
   };
 
   const answered = ({ from, call }: Flying): Exchange["reply"] => {
@@ -1252,7 +1254,7 @@ export function play(seed: number, steps: number): ReadonlySet<string> {
     }
   };
 
-  const hear = ({ from, call, at, reply }: Flying) => {
+  const hear = ({ from, call, at, build, reply }: Flying) => {
     const received = clockOf(from);
     const passed = steady - at;
     const heard = passed > LONGEST_CALL ? { kind: "unanswered" } : reply;
@@ -1262,6 +1264,7 @@ export function play(seed: number, steps: number): ReadonlySet<string> {
       reply: heard,
       sent: received - passed,
       received,
+      build,
     } as Exchange;
     const learnt = risked(from, () =>
       learn(from.db, exchange, memoryOf(from, call.lane), moment(from)),
@@ -1431,6 +1434,13 @@ export function play(seed: number, steps: number): ReadonlySet<string> {
       },
     ],
     [1, () => sick.clear()],
+    [
+      1,
+      () => {
+        say(null, "is updated");
+        server.build += 1;
+      },
+    ],
     [
       2,
       () => {

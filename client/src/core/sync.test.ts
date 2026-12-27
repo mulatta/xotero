@@ -12,22 +12,26 @@ import {
   recordId,
   step,
 } from "../../test/rows.ts";
-import type {
-  AccessToken,
-  ChangeNumber,
-  Command,
-  CommandId,
-  Epoch,
-  Group,
-  GroupId,
-  LibraryId,
-  Page,
-  Problem,
-  RefreshToken,
-  UserId,
+import {
+  type AccessToken,
+  type ChangeNumber,
+  type Command,
+  type CommandId,
+  type Epoch,
+  type Group,
+  type GroupId,
+  type Libraries,
+  type LibraryId,
+  limits,
+  type Page,
+  type Problem,
+  type RefreshToken,
+  type UserId,
 } from "../api/generated.ts";
+import type { Build } from "./aside.ts";
 import { type Db, openDb } from "./db.ts";
 import { bytes, type LocalLibrary, type Seq } from "./ids.ts";
+import { serverBuild } from "./log.ts";
 import { keepSession, type Session } from "./session.ts";
 import {
   type Call,
@@ -48,7 +52,9 @@ import type { DeviceMs, Moment, SteadyMs } from "./time.ts";
 import { project } from "./view.ts";
 
 const T = 1_800_000_000_000;
-const DAY = 86_400_000;
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
 const live: Session = {
   state: "live",
   access: `xoa${"0".repeat(64)}` as AccessToken,
@@ -113,7 +119,7 @@ function waitingEdit(db: Db, home: LocalLibrary, n: number, { time = T, sent = 1
 
 const account = "2f6b1d8c-5a3e-4907-b1c4-8d0e7a9f3b61" as UserId;
 const params = { library: homeId };
-const times = { sent: T as DeviceMs, received: T as DeviceMs };
+const times = { sent: T as DeviceMs, received: T as DeviceMs, build: null };
 
 type Refused = Extract<ReplyTo<"commands">, { kind: "refused" }>;
 const refused = (
@@ -193,9 +199,14 @@ const listed = (call: ListCall, reply: ReplyTo<"libraries">): Exchange => ({
   call,
   reply,
 });
-const list = (head: number, epoch: Epoch = epochs[0]): ReplyTo<"libraries"> => ({
+const list = (
+  head: number,
+  epoch: Epoch = epochs[0],
+  build: string | null = "first",
+): ReplyTo<"libraries"> => ({
   kind: "answer",
   answer: {
+    ...(build === null ? {} : { build }),
     epoch,
     account,
     libraries: [
@@ -210,7 +221,7 @@ const list = (head: number, epoch: Epoch = epochs[0]): ReplyTo<"libraries"> => (
         write_files: true,
       },
     ],
-  },
+  } as Libraries,
   date: new Date(T + 3 * DAY).toUTCString(),
 });
 
@@ -860,6 +871,257 @@ describe("the lane of the edits put aside", () => {
     const { db, home } = open();
     putAside(db, home, 1, T - 1, T + 3 * DAY);
     expect(asked(db, lane("aside", home))).toEqual({ wait: 3_600_000 });
+  });
+
+  let knew: Build | null = null;
+  const leaves = (
+    db: Db,
+    of: "commands" | "aside",
+    home: LocalLibrary,
+    memory: Memory,
+    now: Moment,
+  ) => {
+    const step = asked(db, lane(of, home), memory, now);
+    if ("call" in step) {
+      knew = db.look(serverBuild);
+    }
+    return step;
+  };
+  const leavesAgain = (db: Db) => {
+    knew = db.look(serverBuild);
+  };
+  const answered = (
+    db: Db,
+    home: LocalLibrary,
+    n: number,
+    reply: ReplyTo<"commands">,
+    {
+      of = "aside",
+      memory = fresh,
+      now = at(0),
+    }: { of?: "commands" | "aside"; memory?: Memory; now?: Moment } = {},
+  ) => heard(db, { ...commands(home, [n], reply, of), build: knew }, memory, now);
+  const names = (db: Db, build: string | null, now = at(0)) =>
+    heard(db, listed(askList(db), list(0, epochs[0], build)), fresh, now);
+  const failAlone = (
+    db: Db,
+    home: LocalLibrary,
+    n: number,
+    status: number,
+    now = at(0),
+    time = T,
+  ) => {
+    waitingEdit(db, home, n, { sent: 0, time });
+    let memory = fresh;
+    for (const _ of ["together", "alone"]) {
+      expect(callOf(leaves(db, "commands", home, memory, now))).toMatchObject({
+        request: { body: { commands: [command(n)] } },
+      });
+      memory = answered(db, home, n, refused(status), { of: "commands", memory, now }).memory;
+    }
+    expect(stateOf(db, n)).toMatchObject({ state: "aside", cause: String(status) });
+  };
+  const tried = (db: Db, home: LocalLibrary, now = at(0), memory = fresh) => {
+    const step = leaves(db, "aside", home, memory, now);
+    return "call" in step && step.call.route === "commands"
+      ? step.call.request.body.commands.map(({ id }) => id)
+      : [];
+  };
+  const fails = (db: Db, home: LocalLibrary, n: number, now = at(0)) =>
+    answered(db, home, n, refused(400), { now });
+
+  test("sends one at once after the list named another build of the server", () => {
+    const { db, home } = open();
+    names(db, "first");
+    failAlone(db, home, 1, 400);
+    names(db, "first");
+    expect(asked(db, lane("aside", home))).toEqual({ wait: 3_600_000 });
+    names(db, "second");
+    expect(tried(db, home)).toEqual([commandId(1)]);
+  });
+
+  test.each(["after", "before"])(
+    "sends one to the new build when the old one fails it %s the list named the new one",
+    (order) => {
+      const { db, home } = open();
+      names(db, "first");
+      failAlone(db, home, 1, 400);
+      const daily = at(DAY);
+      expect(tried(db, home, daily)).toEqual([commandId(1)]);
+      if (order === "before") {
+        fails(db, home, 1, daily);
+      }
+      names(db, "second", daily);
+      if (order === "after") {
+        fails(db, home, 1, daily);
+      }
+      expect(tried(db, home, daily)).toEqual([commandId(1)]);
+      fails(db, home, 1, daily);
+      expect(tried(db, home, daily)).toEqual([]);
+      expect(tried(db, home, at(2 * DAY - 1))).toEqual([]);
+      expect(tried(db, home, at(2 * DAY))).toEqual([commandId(1)]);
+    },
+  );
+
+  test("sends one at its daily retry although the old server failed it after the list of the new one", () => {
+    const { db, home } = open();
+    names(db, "old");
+    failAlone(db, home, 1, 400);
+    const early = at(DAY - MINUTE);
+    names(db, "new", early);
+    expect(tried(db, home, early)).toEqual([commandId(1)]);
+    fails(db, home, 1, early);
+    names(db, "new", at(DAY - 30_000));
+    expect(asked(db, lane("aside", home), fresh, at(DAY - 30_000))).toEqual({ wait: 30_000 });
+    expect(tried(db, home, at(DAY))).toEqual([commandId(1)]);
+  });
+
+  test("waits for its interval when the new build fails the request that left again with a new token", () => {
+    const { db, home } = open();
+    names(db, "first");
+    failAlone(db, home, 1, 400);
+    const daily = at(DAY);
+    expect(tried(db, home, daily)).toEqual([commandId(1)]);
+    names(db, "second", daily);
+    leavesAgain(db);
+    fails(db, home, 1, daily);
+    expect(tried(db, home, daily)).toEqual([]);
+    expect(tried(db, home, at(2 * DAY))).toEqual([commandId(1)]);
+  });
+
+  test.each([
+    ["no answer", unanswered],
+    ["503", refused(503)],
+  ])("sends one to the new build again after %s", (_, reply) => {
+    const { db, home } = open();
+    names(db, "first");
+    failAlone(db, home, 1, 400);
+    names(db, "second");
+    expect(tried(db, home)).toEqual([commandId(1)]);
+    const { memory } = answered(db, home, 1, reply);
+    expect(tried(db, home, at(LONGEST_PAUSE), memory)).toEqual([commandId(1)]);
+  });
+
+  test.each([
+    ["no answer", unanswered],
+    ["503 and a wait of a minute", refused(503, { retryAfter: 60 })],
+  ])(
+    "sends one again after %s, although the list names the build before again during the wait",
+    (_, reply) => {
+      const { db, home } = open();
+      names(db, "first");
+      failAlone(db, home, 1, 400);
+      names(db, "second");
+      expect(tried(db, home)).toEqual([commandId(1)]);
+      const { memory } = answered(db, home, 1, reply);
+      const during = at(memory.until / 2);
+      names(db, "first", during);
+      expect(asked(db, lane("aside", home), memory, during)).toEqual({ wait: memory.until / 2 });
+      const later = at(memory.until);
+      expect(tried(db, home, later, memory)).toEqual([commandId(1)]);
+      fails(db, home, 1, later);
+      expect(tried(db, home, later)).toEqual([]);
+    },
+  );
+
+  test("waits for a third build when the first one fails it after the list named a second and the first again", () => {
+    const { db, home } = open();
+    names(db, "first");
+    failAlone(db, home, 1, 400);
+    expect(tried(db, home, at(DAY))).toEqual([commandId(1)]);
+    names(db, "second", at(DAY + 30_000));
+    names(db, "first", at(DAY + 60_000));
+    fails(db, home, 1, at(DAY + 70_000));
+    expect(tried(db, home, at(DAY + 70_000))).toEqual([]);
+    names(db, "first", at(DAY + 90_000));
+    expect(tried(db, home, at(DAY + 90_000))).toEqual([]);
+    const fixed = at(DAY + 2 * MINUTE);
+    names(db, "third", fixed);
+    expect(tried(db, home, fixed)).toEqual([commandId(1)]);
+    fails(db, home, 1, fixed);
+    expect(tried(db, home, fixed)).toEqual([]);
+  });
+
+  test.each([
+    ["no answer", unanswered],
+    ["503", refused(503, { retryAfter: 60 })],
+  ])(
+    "sends one again after %s to a send at its interval, although the time of the server was set back, and keeps its hour",
+    (_, reply) => {
+      const { db, home } = open();
+      const from = (ms: number) => at(DAY - 10 * MINUTE + ms);
+      names(db, "first");
+      failAlone(db, home, 1, 400);
+      names(db, "second", from(0));
+      expect(tried(db, home, from(0))).toEqual([commandId(1)]);
+      fails(db, home, 1, from(0));
+      names(db, "third", from(5 * MINUTE));
+      expect(tried(db, home, from(5 * MINUTE))).toEqual([]);
+      expect(tried(db, home, from(10 * MINUTE))).toEqual([commandId(1)]);
+      const { memory } = answered(db, home, 1, reply, { now: from(10 * MINUTE) });
+      db.change((tx) => tx.run("update library set skew = ?", -10 * MINUTE));
+      expect(tried(db, home, from(11 * MINUTE), memory)).toEqual([commandId(1)]);
+      fails(db, home, 1, from(11 * MINUTE));
+      expect(tried(db, home, from(20 * MINUTE - 1))).toEqual([]);
+      expect(tried(db, home, from(20 * MINUTE))).toEqual([commandId(1)]);
+      fails(db, home, 1, from(20 * MINUTE));
+      names(db, "fourth", from(21 * MINUTE));
+      expect(tried(db, home, from(HOUR - 1))).toEqual([]);
+      expect(tried(db, home, from(HOUR))).toEqual([commandId(1)]);
+    },
+  );
+
+  test("sends one at once when the server goes back to the build before", () => {
+    const { db, home } = open();
+    names(db, "first");
+    failAlone(db, home, 1, 400);
+    names(db, "second");
+    expect(tried(db, home)).toEqual([commandId(1)]);
+    answered(db, home, 1, answer([applied(1)]));
+    names(db, "third", at(5 * MINUTE));
+    failAlone(db, home, 2, 400, at(5 * MINUTE));
+    names(db, "second", at(10 * MINUTE));
+    expect(tried(db, home, at(10 * MINUTE))).toEqual([commandId(2)]);
+  });
+
+  test("sends one once an hour to two builds in turn, whatever the time of the server seems to be", () => {
+    const { db, home } = open();
+    names(db, "first");
+    failAlone(db, home, 1, 400);
+    const sent: number[] = [];
+    for (let steady = 0; steady <= 3 * HOUR; steady += 30_000) {
+      const turn = (steady / 30_000) % 2;
+      db.change((tx) => tx.run("update library set skew = ?", turn * 2 * HOUR));
+      names(db, turn === 0 ? "second" : "first", at(steady));
+      if (tried(db, home, at(steady)).length > 0) {
+        sent.push(steady);
+        fails(db, home, 1, at(steady));
+      }
+    }
+    expect(sent).toEqual([0, HOUR + 30_000, 2 * HOUR + MINUTE]);
+  });
+
+  test("sends one at once although one that had expired met a new build shortly before", () => {
+    const { db, home } = open();
+    names(db, "first");
+    failAlone(db, home, 1, 400, at(0), T - limits.validMillis + HOUR);
+    const expired = at(2 * HOUR);
+    names(db, "second", expired);
+    expect(tried(db, home, expired)).toEqual([]);
+    failAlone(db, home, 2, 413, expired);
+    const back = at(2 * HOUR + 10 * MINUTE);
+    names(db, "first", back);
+    expect(tried(db, home, back)).toEqual([commandId(2)]);
+  });
+
+  test("sends one at once after a server whose list named no build got one", () => {
+    const { db, home } = open();
+    names(db, null);
+    failAlone(db, home, 1, 400);
+    names(db, null);
+    expect(tried(db, home)).toEqual([]);
+    names(db, "first");
+    expect(tried(db, home)).toEqual([commandId(1)]);
   });
 
   test("a failure of any kind puts it aside for longer", () => {

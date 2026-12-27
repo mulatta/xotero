@@ -11,9 +11,12 @@ use crate::store::{self, Holder, Listing};
 use crate::sync::model::Number;
 use crate::AppState;
 
+const BUILD: &str = env!("XOTERO_BUILD");
+
 #[cfg(test)]
 #[derive(serde::Serialize, ts_rs::TS)]
 pub(crate) struct Libraries {
+    build: String,
     epoch: crate::domain::Epoch,
     account: crate::domain::UserId,
     libraries: Vec<Library>,
@@ -74,7 +77,9 @@ pub(crate) async fn list(
         (Ok(epoch), Some(mut text)) => {
             text.insert_str(
                 0,
-                &format!(r#"{{"epoch":"{epoch}","account":"{account}","libraries":"#),
+                &format!(
+                    r#"{{"build":"{BUILD}","epoch":"{epoch}","account":"{account}","libraries":"#
+                ),
             );
             text.push('}');
             ([(CONTENT_TYPE, "application/json")], text).into_response()

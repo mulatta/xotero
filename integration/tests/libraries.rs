@@ -1,6 +1,9 @@
+use std::path::Path;
+
 use reqwest::StatusCode;
 use serde_json::{json, Value};
 
+use crate::source::digest;
 use crate::support::api::Api;
 use crate::support::fixtures::Fixture;
 use crate::support::ids::ApiToken;
@@ -152,6 +155,28 @@ async fn the_list_names_the_account_of_the_credential() {
         (&keys.bob_limited.token, BOB),
     ] {
         assert_eq!(account(&api, credential).await, json!(user));
+    }
+}
+
+#[tokio::test]
+async fn the_list_names_the_build_of_the_server() {
+    let (server, keys) = seed::key_auth_server().await;
+    let api = server.api();
+    let alice = password_session(&server, OWNER_USERNAME).await.access;
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../xotero");
+    let built = digest(
+        &source,
+        &["Cargo.toml", "../Cargo.lock", "migrations", "src"],
+    )
+    .expect("the source of the server");
+    for credential in [&alice, &keys.bob_limited.token] {
+        let response = api.get(LIBRARIES).bearer(credential).send().await;
+        assert_eq!(response.status, StatusCode::OK, "{response:?}");
+        assert_eq!(
+            response.json()["build"],
+            json!(built),
+            "XOTERO_BIN is built from this source"
+        );
     }
 }
 

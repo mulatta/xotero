@@ -99,6 +99,7 @@ export const log = {
   retryAside: () => {
     settings.retried += 1;
   },
+  serverBuild: () => null,
 };
 
 export const sync = {

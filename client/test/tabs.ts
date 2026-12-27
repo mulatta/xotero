@@ -243,6 +243,7 @@ export const server = {
 const plain: Record<string, Respond> = {
   libraries: () =>
     json({
+      build: "0123456789abcdef",
       epoch,
       account: user,
       libraries: [

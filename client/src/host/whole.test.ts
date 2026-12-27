@@ -7,7 +7,9 @@ import {
   air,
   disk,
   openTab,
+  origin,
   pass,
+  refusal,
   reset,
   rowsOf,
   type Setup,
@@ -422,6 +424,72 @@ test("a tab at rest shows what someone else changed", async () => {
   await pass(35_000);
   writeAsBob(item, "From Bob");
   await until(() => cell()?.value === "From Bob", 65_000);
+}, 60_000);
+
+test("an edit put aside goes again when the list names another build of the server", async () => {
+  const one = await tab();
+  await until(() => rowsOf("select id from library").length > 0);
+  const { answer } = online.server;
+  const ill = vi
+    .spyOn(online.server, "answer")
+    .mockImplementation((by, route, request) =>
+      route === "commands"
+        ? ({ kind: "refused", status: 400, problem: null, retryAfter: null } as never)
+        : answer(by, route, request as never),
+    );
+  await one.client.edit(homeId, create(one.client.newRecord(homeId), "One"));
+  await until(() => states().at(-1) === "aside", 30_000);
+  ill.mockRestore();
+  await pass(90_000);
+  expect(states()).toEqual(["aside"]);
+  online.server.build += 1;
+  await until(() => states().at(-1) === "applied", 35_000);
+  expect(states()).toEqual(["applied"]);
+}, 60_000);
+
+test("an edit that goes again with a new token and fails on a new build waits for its interval", async () => {
+  const one = await tab();
+  await until(() => rowsOf("select id from library").length > 0);
+  const { answer } = online.server;
+  let status = 500;
+  vi.spyOn(online.server, "answer").mockImplementation((by, route, request) =>
+    route === "commands"
+      ? ({ kind: "refused", status, problem: null, retryAfter: null } as never)
+      : answer(by, route, request as never),
+  );
+  await one.client.edit(homeId, create(one.client.newRecord(homeId), "One"));
+  await until(() => states().at(-1) === "aside", 30_000);
+
+  const direct = globalThis.fetch;
+  const held = Promise.withResolvers<void>();
+  const sent: (string | null)[] = [];
+  let refuses = false;
+  vi.stubGlobal("fetch", async (address: string, init: RequestInit) => {
+    const { pathname } = new URL(address, origin);
+    if (pathname.endsWith("/commands")) {
+      sent.push(new Headers(init.headers).get("Authorization"));
+      if (sent.length === 1) {
+        await held.promise;
+      }
+    } else if (pathname === "/v1/libraries" && refuses) {
+      refuses = false;
+      return refusal(401);
+    }
+    return direct(address, init);
+  });
+  await until(() => sent.length === 1, 70_000);
+  online.server.build += 1;
+  status = 400;
+  refuses = true;
+  const known = () =>
+    rowsOf<{ value: string }>("select value from meta where key = 'server'")[0]?.value;
+  await until(() => known() === String(online.server.build), 40_000);
+  held.resolve();
+  await until(() => sent.length >= 2);
+  await pass(10_000);
+  expect(sent).toHaveLength(2);
+  expect(sent[1]).not.toBe(sent[0]);
+  expect(states()).toEqual(["aside"]);
 }, 60_000);
 
 test("a save waits for the time of its own library only", async () => {

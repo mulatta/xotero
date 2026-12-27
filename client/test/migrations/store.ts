@@ -20,7 +20,15 @@ import {
   localLibrary,
   localRecord,
 } from "../../src/core/ids.ts";
-import { add, batch, hear, putAside } from "../../src/core/log.ts";
+import {
+  add,
+  batch,
+  hear,
+  meetServer,
+  putAside,
+  readyAside,
+  serverBuild,
+} from "../../src/core/log.ts";
 import { VERSION } from "../../src/core/schema.ts";
 import { keepSession } from "../../src/core/session.ts";
 import type { DeviceMs, ServerMs } from "../../src/core/time.ts";
@@ -33,6 +41,7 @@ const [hiddenId, haltedId, lostId] = [1, 2, 3].map(
   (n) => `7b1d5f3a-0c2e-4d6f-9a8b-00000000000${n}` as LibraryId,
 ) as [LibraryId, LibraryId, LibraryId];
 const now = Number.parseInt(commandId(1).replace("-", "").slice(0, 12), 16) as ServerMs;
+const device = (now + 5000) as DeviceMs;
 const DAY = 86_400_000;
 
 const [paper, book, gone, note, pdf, picture] = [1, 2, 3, 4, 5, 6].map(recordId) as [
@@ -69,6 +78,7 @@ const tag = (name: string, base: Base): Draft => ({
 const unlinked: Record<`link:${string}`, boolean> = { [`link:${gone}`]: false };
 
 const listed = (epoch = epochs[0], without: readonly LibraryId[] = []): Libraries => ({
+  build: "0123456789abcdef",
   epoch,
   account: alice,
   libraries: [homeId, groupId, hiddenId, haltedId, lostId]
@@ -146,6 +156,7 @@ function filled(): TestDriver {
       until: (now + 600_000) as DeviceMs,
     });
     learnLibraries(tx, listed());
+    meetServer(tx, listed().build);
   });
   const [home, group, hidden, halted, lost] = [homeId, groupId, hiddenId, haltedId, lostId].map(
     local,
@@ -189,7 +200,7 @@ function filled(): TestDriver {
     { id: commandId(11), result: "conflict" },
   );
   db.change((tx) => {
-    putAside(tx, commandId(12), "413", now);
+    putAside(tx, commandId(12), "413", now, serverBuild(tx));
     tx.run(
       "update edit set state = 'dismissed', command = null where id = ?",
       bytes(commandId(11)),
@@ -202,7 +213,7 @@ function filled(): TestDriver {
 
   save(group, [20, { type: "item.create", item: picture, values: { title: "Put aside" } }]);
   save(group, [21, title("Behind it", on(20), picture)]);
-  db.change((tx) => putAside(tx, commandId(20), "500", now));
+  db.change((tx) => putAside(tx, commandId(20), "500", now, serverBuild(tx)));
   save(group, [22, title("Proves its base", on(901))]);
   send(group);
   save(group, [23, title("Again", on(22))]);
@@ -214,7 +225,7 @@ function filled(): TestDriver {
     version: commandId(23),
   });
   save(group, [24, tag("broken", on(null))], [25, date("2021", on(null))]);
-  db.change((tx) => putAside(tx, commandId(24), "400", now));
+  db.change((tx) => putAside(tx, commandId(24), "400", now, serverBuild(tx)));
   save(group, [26, tag("sent", on(null))]);
   send(group);
   save(group, [
@@ -229,6 +240,9 @@ function filled(): TestDriver {
   db.change((tx) => {
     tx.run("update library set skew = -5000");
     learnLibraries(tx, listed(epochs[1], [lostId]));
+    meetServer(tx, "fedcba9876543210");
+    readyAside(tx, home, { server: now, device });
+    putAside(tx, commandId(12), "413", now, serverBuild(tx));
     takePages(tx, home, [page(epochs[1])]);
     takePages(tx, group, [page(epochs[1], 2)]);
     tx.run("update library set state = 'hidden' where id = ?", hidden);

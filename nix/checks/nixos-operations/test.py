@@ -669,6 +669,8 @@ with subtest("first administrator is registered separately before serving"):
     epoch = listed["epoch"]
     assert re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", epoch), epoch
     alice_libraries["epoch"] = epoch
+    assert re.fullmatch(r"[0-9a-f]{16}", listed["build"]), listed
+    alice_libraries["build"] = listed["build"]
     assert listed == alice_libraries
 
 

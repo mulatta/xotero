@@ -426,6 +426,7 @@ async function textOf(request: IncomingMessage): Promise<string> {
 
 async function serve(folder: string, { head, pages }: ReturnType<typeof feedOf>, desk: Desk) {
   const libraries: Libraries = {
+    build: "0123456789abcdef",
     epoch,
     account,
     libraries: [

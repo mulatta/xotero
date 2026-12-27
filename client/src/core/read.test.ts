@@ -1317,6 +1317,7 @@ describe("the annotations of a file", () => {
   const annotations = () => ask({ ask: "annotations", library: homeId, attachment: recordId(1) });
   const listNames = (tx: Tx, account: UserId) =>
     learnLibraries(tx, {
+      build: "0123456789abcdef",
       epoch: epochs[0],
       account,
       libraries: tx

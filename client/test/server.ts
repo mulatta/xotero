@@ -98,6 +98,7 @@ export interface ModelServer {
   readonly texts: Map<RecordId, { readonly sha256: Sha256; readonly text: string }>;
   clock: number;
   pageEntries: number;
+  build: number;
   readonly epoch: Epoch;
   readonly decisions: readonly Decision[];
   open(id: LibraryId, kind: LibraryKind): void;
@@ -309,6 +310,7 @@ export function modelServer(clock: number): ModelServer {
     texts,
     clock,
     pageEntries: limits.pageEntries,
+    build: 1,
     get epoch() {
       return epochAt(epochs);
     },
@@ -692,6 +694,7 @@ export function modelServer(clock: number): ModelServer {
     libraries: (account) =>
       answered(
         {
+          build: String(server.build),
           epoch: server.epoch,
           account,
           libraries: [...libraries.values()].flatMap(({ id, kind, head }) => {

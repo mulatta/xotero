@@ -11,11 +11,12 @@ import {
   type UserId,
 } from "../api/generated.ts";
 import type { Cell } from "./cells.ts";
+import type { Build } from "./aside.ts";
 import type { Base, Draft, Drafted, Many } from "./command.ts";
 import { begin } from "./copy.ts";
 import { openDb } from "./db.ts";
 import { type LocalLibrary, localLibrary, rankOf } from "./ids.ts";
-import { add, type Fate } from "./log.ts";
+import { add, type Fate, serverBuild } from "./log.ts";
 import type { RecordAnswer } from "./read/record.ts";
 import { answer, concerns, type Question } from "./read.ts";
 import { keepSession } from "./session.ts";
@@ -84,16 +85,21 @@ function world() {
           diskFull: false,
         }),
       })).is;
+    const knew = new WeakMap<Asked, Build | null>();
     const asks = (of: Lane["of"]): Asked | null => {
       const lane = known(lanes(db).find((each) => each.of === of));
       steady = Math.max(steady, memoryOf(of).until);
       const step = next(db, lane, memoryOf(of), now()).value;
-      return "call" in step ? (step.call as Asked) : null;
+      if (!("call" in step)) {
+        return null;
+      }
+      knew.set(step.call as Asked, db.look(serverBuild));
+      return step.call as Asked;
     };
     const serve = ({ route, request }: Asked) =>
       server.answer(account, route, request as never) as Reply;
     const hears = (call: Asked, reply: Reply) => {
-      const times = { sent: now().device, received: now().device };
+      const times = { sent: now().device, received: now().device, build: known(knew.get(call)) };
       const exchange = { ...times, to: call.route, call, reply } as Exchange;
       const { value, notice } = learn(db, exchange, memoryOf(call.lane.of), now());
       memories.set(call.lane.of, value.memory);

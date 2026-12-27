@@ -153,6 +153,7 @@ in
         ../../spec/uploads.qnt
         ../../spec/uploads_test.qnt
         ../../xotero/Cargo.toml
+        ../../xotero/migrations
         ../../xotero/src
       ];
     };

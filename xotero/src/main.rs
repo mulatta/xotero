@@ -12,6 +12,8 @@ mod memory;
 mod password;
 mod restored;
 mod s3;
+#[cfg(test)]
+mod source;
 mod store;
 mod sync;
 mod translation;

@@ -9,6 +9,7 @@ import type {
   RecordId,
   Rule,
 } from "../api/generated.ts";
+import type { Build } from "./aside.ts";
 import type { Base, Draft, Drafted, Many, Seen } from "./command.ts";
 import { openDb } from "./db.ts";
 import { bytes, type EpochRank, localRecord, rankOf, type Seq, uuid } from "./ids.ts";
@@ -21,14 +22,17 @@ import {
   type Ended,
   type Fate,
   hear,
+  meetServer,
+  type Outgoing,
   prove,
   prune,
   putAside,
   readyAside,
   retryAside,
   type Sending,
+  serverBuild,
 } from "./log.ts";
-import { mint, type ServerMs } from "./time.ts";
+import { type DeviceMs, mint, type ServerMs } from "./time.ts";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -98,6 +102,13 @@ function device(epoch = epochs[0]) {
         bytes(of),
       ),
     );
+  const knew = new Map<CommandId, Build | null>();
+  const leaves = (going: Outgoing | null) => {
+    for (const { id } of going?.commands ?? []) {
+      knew.set(id, db.look(serverBuild));
+    }
+    return going;
+  };
   return {
     driver,
     db,
@@ -120,7 +131,7 @@ function device(epoch = epochs[0]) {
       return fate.base;
     },
     batch: (now = T, sending = together) =>
-      db.change((tx) => batch(tx, home, sending, now as ServerMs)).value,
+      leaves(db.change((tx) => batch(tx, home, sending, now as ServerMs)).value),
     sent(now = T, sending = together): CommandId[] {
       return this.batch(now, sending)?.commands.map((command) => command.id) ?? [];
     },
@@ -129,9 +140,17 @@ function device(epoch = epochs[0]) {
     prove: (of: CommandId, number: number | null): Ended[] =>
       db.change((tx) => prove(tx, rank, of, number as ChangeNumber | null)).value,
     aside: (of: CommandId, cause: Aside = "500", now = T) =>
-      db.change((tx) => putAside(tx, of, cause, now as ServerMs)),
-    ready: (now: number): CommandId | null =>
-      db.change((tx) => readyAside(tx, home, now as ServerMs)).value?.commands[0].id ?? null,
+      db.change((tx) => putAside(tx, of, cause, now as ServerMs, knew.get(of) ?? serverBuild(tx))),
+    going: (now: number, clock = now) =>
+      leaves(
+        db.change((tx) =>
+          readyAside(tx, home, { server: now as ServerMs, device: clock as DeviceMs }),
+        ).value,
+      ),
+    ready(now: number, clock = now): CommandId | null {
+      return this.going(now, clock)?.commands[0].id ?? null;
+    },
+    server: (build?: string) => db.change((tx) => meetServer(tx, build)),
     dismiss: (...ids: CommandId[]) => db.change((tx) => dismiss(tx, ids)),
     prune: () => db.change((tx) => prune(tx, home)),
     run: (sql: string, ...bind: (string | number | Uint8Array | null)[]) =>
@@ -946,6 +965,7 @@ describe("a proof", () => {
 describe("an edit that was put aside", () => {
   const one = (cause: Aside = "500") => {
     const it = device();
+    it.server("first");
     it.save(id(1), title("A", on(null)));
     it.sent();
     it.aside(id(1), cause);
@@ -1002,15 +1022,264 @@ describe("an edit that was put aside", () => {
     expect(it.ready(T)).toBe(id(2));
   });
 
+  test("is not tried at once by the first server that the copy meets, or by the same one", () => {
+    const fresh = device();
+    fresh.save(id(1), title("A", on(null)));
+    fresh.sent();
+    fresh.aside(id(1), "400");
+    fresh.server("first");
+    expect(fresh.ready(T + DAY - 1)).toBeNull();
+    const it = one("400");
+    it.server("first");
+    expect(it.ready(T + DAY - 1)).toBeNull();
+  });
+
+  test("is tried at once after an update of the server", () => {
+    const it = one("400");
+    it.save(id(2), title("B", on(null), recordId(2)));
+    it.sent();
+    it.save(id(3), title("Ab", on(id(2)), recordId(2)));
+    it.aside(id(2));
+    expect(it.ready(T)).toBeNull();
+    it.server("second");
+    expect([1, 2, 3].map((n) => it.state(id(n)))).toEqual([
+      "aside 400",
+      "aside 500",
+      "aside behind",
+    ]);
+    expect(it.ready(T)).toBe(id(1));
+    it.hear([applied(id(1), 1)]);
+    expect(it.ready(T)).toBe(id(2));
+    it.hear([applied(id(2), 2)]);
+    expect(it.ready(T)).toBe(id(3));
+  });
+
+  test("is tried at once when the server goes back to one whose list names no build", () => {
+    const it = one("400");
+    it.server();
+    expect(it.ready(T)).toBe(id(1));
+  });
+
+  test("that fails again after an update of the server goes back to its interval", () => {
+    for (const [cause, pause] of [
+      ["400", DAY],
+      ["500", MINUTE],
+    ] as const) {
+      const it = one(cause);
+      it.server("second");
+      expect(it.ready(T + 5000)).toBe(id(1));
+      it.aside(id(1), cause, T + 5000);
+      it.server("second");
+      expect(it.ready(T + pause - 1)).toBeNull();
+      expect(it.ready(T + pause)).toBe(id(1));
+    }
+  });
+
+  test("is tried once an hour at most by a server that changes back and forth, each one for itself", () => {
+    const it = one("400");
+    it.save(id(2), title("B", on(null), recordId(2)));
+    it.sent();
+    it.aside(id(2), "400");
+    const tried: [CommandId, number][] = [];
+    for (let now = T; now <= T + 3 * HOUR; now += 30_000) {
+      it.server(((now - T) / 30_000) % 2 === 0 ? "second" : "first");
+      for (const _ of [id(1), id(2)]) {
+        const sent = it.ready(now);
+        if (sent !== null) {
+          tried.push([sent, now - T]);
+          it.aside(sent, "400", now);
+        }
+      }
+    }
+    expect(tried).toEqual(
+      [0, HOUR + 30_000, 2 * HOUR + MINUTE].flatMap((at) => [
+        [id(1), at],
+        [id(2), at],
+      ]),
+    );
+  });
+
+  test("is tried when the hour has passed after a second update of the server", () => {
+    const it = one("400");
+    it.server("second");
+    expect(it.ready(T)).toBe(id(1));
+    it.aside(id(1), "400");
+    it.server("third");
+    for (const now of [T + MINUTE, T + HOUR - 1]) {
+      expect(it.ready(now)).toBeNull();
+    }
+    expect(it.ready(T + HOUR)).toBe(id(1));
+  });
+
+  test("is tried an hour after the server last sent it early, whatever went out at its interval since", () => {
+    const it = one("500");
+    let now = T;
+    for (const minutes of [1, 2, 4, 8]) {
+      now += minutes * MINUTE;
+      expect(it.ready(now)).toBe(id(1));
+      it.aside(id(1), "500", now);
+    }
+    it.server("second");
+    expect(it.ready(now)).toBe(id(1));
+    it.aside(id(1), "500", now);
+    it.server("first");
+    expect(it.ready(now + MINUTE)).toBeNull();
+    expect(it.ready(now + 32 * MINUTE)).toBe(id(1));
+    it.aside(id(1), "400", now + 32 * MINUTE);
+    it.server("second");
+    expect(it.ready(now + 33 * MINUTE)).toBeNull();
+    expect(it.ready(now + HOUR - 1)).toBeNull();
+    expect(it.ready(now + HOUR)).toBe(id(1));
+  });
+
+  test("is held back by its own hour and not by the hour of another one", () => {
+    const it = one("400");
+    it.server("second");
+    expect(it.ready(T)).toBe(id(1));
+    it.aside(id(1), "400");
+    it.save(id(2), title("B", on(null), recordId(2)));
+    it.sent();
+    it.aside(id(2), "400", T + MINUTE);
+    it.server("first");
+    expect(it.ready(T + 2 * MINUTE)).toBe(id(2));
+    it.aside(id(2), "400", T + 2 * MINUTE);
+    expect(it.ready(T + 2 * MINUTE)).toBeNull();
+    expect(it.ready(T + HOUR)).toBe(id(1));
+  });
+
+  test("is not held back by an hour that began while the clock of the device was ahead", () => {
+    const it = one("400");
+    it.server("second");
+    expect(it.ready(T, T + 3 * DAY)).toBe(id(1));
+    it.aside(id(1), "400");
+    it.server("third");
+    expect(it.ready(T + MINUTE)).toBe(id(1));
+  });
+
+  test("keeps its daily retry when another server fails the one that left because of the server", () => {
+    for (const cause of ["400", "413"] as const) {
+      const it = one(cause);
+      it.server("second");
+      expect(it.ready(T + DAY - MINUTE)).toBe(id(1));
+      it.aside(id(1), cause, T + DAY - MINUTE);
+      expect(it.ready(T + DAY - 1)).toBeNull();
+      expect(it.ready(T + DAY)).toBe(id(1));
+      it.aside(id(1), cause, T + DAY);
+      expect(it.ready(T + 2 * DAY - 1)).toBeNull();
+      expect(it.ready(T + 2 * DAY)).toBe(id(1));
+    }
+  });
+
+  test("keeps its interval after 500 when another server fails the one that left because of the server", () => {
+    const it = one("500");
+    let now = T;
+    for (const minutes of [1, 2, 4]) {
+      now += minutes * MINUTE;
+      expect(it.ready(now)).toBe(id(1));
+      it.aside(id(1), "500", now);
+    }
+    it.server("second");
+    expect(it.ready(now + 7 * MINUTE)).toBe(id(1));
+    it.aside(id(1), "500", now + 7 * MINUTE);
+    expect(it.ready(now + 8 * MINUTE - 1)).toBeNull();
+    expect(it.ready(now + 8 * MINUTE)).toBe(id(1));
+    it.aside(id(1), "500", now + 8 * MINUTE);
+    expect(it.ready(now + 24 * MINUTE - 1)).toBeNull();
+    expect(it.ready(now + 24 * MINUTE)).toBe(id(1));
+  });
+
+  test("goes again at its daily retry after a new server failed it with 500", () => {
+    const it = one("400");
+    it.server("second");
+    expect(it.ready(T + HOUR)).toBe(id(1));
+    it.aside(id(1), "500", T + HOUR);
+    expect(it.ready(T + DAY - 1)).toBeNull();
+    expect(it.ready(T + DAY)).toBe(id(1));
+    it.aside(id(1), "500", T + DAY);
+    expect(it.ready(T + DAY + 2 * MINUTE - 1)).toBeNull();
+    expect(it.ready(T + DAY + 2 * MINUTE)).toBe(id(1));
+  });
+
+  test("goes before one that is to leave only because of the server", () => {
+    const it = one("400");
+    it.save(id(2), title("B", on(null), recordId(2)));
+    it.sent();
+    it.aside(id(2), "500");
+    it.server("second");
+    expect(it.ready(T + MINUTE)).toBe(id(2));
+    it.aside(id(2), "500", T + MINUTE);
+    expect(it.ready(T + MINUTE)).toBe(id(1));
+  });
+
+  test("keeps the reason that its next retry follows from when another server fails it", () => {
+    const it = one("500");
+    it.server("second");
+    expect(it.ready(T)).toBe(id(1));
+    it.aside(id(1), "413");
+    expect(it.state(id(1))).toBe("aside 500");
+    expect(it.ready(T + MINUTE)).toBe(id(1));
+    it.aside(id(1), "413", T + MINUTE);
+    expect(it.state(id(1))).toBe("aside 413");
+  });
+
+  test("goes again at once when its daily retry came while another server was failing it", () => {
+    const it = one("400");
+    it.server("second");
+    expect(it.ready(T + DAY - 1000)).toBe(id(1));
+    it.aside(id(1), "400", T + DAY + 1000);
+    expect(it.ready(T + DAY + 1000)).toBe(id(1));
+    it.aside(id(1), "400", T + DAY + 1000);
+    expect(it.ready(T + 2 * DAY)).toBeNull();
+    expect(it.ready(T + 2 * DAY + 1000)).toBe(id(1));
+  });
+
+  test("waits a day after a server failed the one that left again at its daily retry", () => {
+    const it = one("400");
+    it.server("second");
+    expect(it.ready(T + DAY - 1000)).toBe(id(1));
+    expect(it.ready(T + DAY)).toBe(id(1));
+    it.aside(id(1), "400", T + DAY + 1000);
+    expect(it.ready(T + 2 * DAY)).toBeNull();
+    expect(it.ready(T + 2 * DAY + 1000)).toBe(id(1));
+  });
+
+  test("starts no hour when the same server fails it again", () => {
+    const it = one("500");
+    expect(it.ready(T + MINUTE)).toBe(id(1));
+    it.aside(id(1), "500", T + MINUTE);
+    it.server("second");
+    expect(it.ready(T + MINUTE)).toBe(id(1));
+  });
+
+  test("starts no hour while it waits for one that it builds on", () => {
+    const it = device();
+    it.server("first");
+    it.save(id(1), create(item));
+    it.save(id(2), title("A", on(null)));
+    it.sent();
+    it.aside(id(2), "400");
+    it.aside(id(1), "400");
+    it.server("second");
+    expect(it.ready(T)).toBe(id(1));
+    it.aside(id(1), "400");
+    expect(it.ready(T)).toBeNull();
+    it.hear([applied(id(1), 1)]);
+    expect(it.ready(T + MINUTE)).toBe(id(2));
+  });
+
   test("goes out alone, and what builds on it only after its outcome", () => {
     const it = device();
     it.save(id(1), create(item));
     it.save(id(2), title("A", on(null)));
     it.save(id(3), title("Ab", on(id(2))));
     it.aside(id(1));
-    const sent = it.db.change((tx) => readyAside(tx, it.home, (T + MINUTE) as ServerMs)).value;
-    expect(sent).toMatchObject({ epoch: epochs[0], commands: [{ id: id(1) }], last: 1 });
     expect(it.ready(T)).toBeNull();
+    expect(it.going(T + MINUTE)).toMatchObject({
+      epoch: epochs[0],
+      commands: [{ id: id(1) }],
+      last: 1,
+    });
+    expect(it.ready(T)).toBe(id(1));
     expect(it.ready(T + 40 * DAY)).toBe(id(1));
     it.hear([applied(id(1), 1)]);
     expect(it.ready(T + MINUTE)).toBe(id(3));

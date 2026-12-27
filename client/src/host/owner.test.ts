@@ -22,6 +22,7 @@ const line = (token: () => AccessToken | null = () => null): Line => ({
   },
   signal: new AbortController().signal,
   token,
+  build: () => null,
 });
 const known = "a".repeat(64) as Sha256;
 const lane = { of: "upload" } as const;

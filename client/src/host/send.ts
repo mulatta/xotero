@@ -1,5 +1,6 @@
 import { call, type Result, type Server } from "../api/call.ts";
 import { type AccessToken, type Calls, limits } from "../api/generated.ts";
+import type { Build } from "../core/aside.ts";
 import type { Committed } from "../core/db.ts";
 import type { Call, Exchange, Step } from "../core/sync.ts";
 import type { Bytes } from "./disk.ts";
@@ -97,6 +98,7 @@ export interface Line {
   readonly bytes: Bytes;
   readonly signal: AbortSignal;
   token(): AccessToken | null;
+  build(): Build | null;
 }
 
 export function send(
@@ -108,10 +110,11 @@ export function send(
   }
   const { call: asked } = step.value;
   let from = performance.now();
+  let build = line.build();
   const exchange = (reply: unknown) => {
     const received = Date.now();
     const sent = received - (performance.now() - from);
-    return { to: asked.route, call: asked, reply, sent, received } as Exchange;
+    return { to: asked.route, call: asked, reply, sent, received, build } as Exchange;
   };
   if (asked.route === "bucket") {
     return post(asked, line.bytes, line.signal).then(exchange);
@@ -123,6 +126,7 @@ export function send(
   const ask = async (): Promise<Exchange> => {
     const token = line.token();
     from = performance.now();
+    build = line.build();
     const server: Server = { origin: line.origin, token };
     const request = asked.request as Calls[typeof asked.route]["request"];
     const reply = replyOf(await call(server, asked.route, request, signal));

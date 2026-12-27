@@ -56,6 +56,7 @@ import { project } from "./view.ts";
 
 const [first, second] = epochs;
 const account = "6f2a9c14-3b58-4e07-a1d6-9c4e2f7b5a83" as UserId;
+const build = "0123456789abcdef";
 const born = "2026-12-19T10:00:01.482Z" as Timestamp;
 
 type Values = { readonly [name: string]: Json };
@@ -488,6 +489,7 @@ describe("a page", () => {
     }
     follow(at, server);
     const listed = (head: number): Libraries => ({
+      build,
       epoch: first,
       account,
       libraries: [home(head)],
@@ -738,7 +740,7 @@ describe("a copy is shown", () => {
     restored.write(3, { purged: false, title: "After" });
     at.db.change((tx) => {
       applied(tx, own(tx, at.home, 1, record(tx, at.home), { title: "Applied before" }), 9);
-      learnLibraries(tx, { epoch: second, account, libraries: [home(restored.head)] });
+      learnLibraries(tx, { build, epoch: second, account, libraries: [home(restored.head)] });
     });
     expect(now(at)).toMatchObject({ epoch: second, cursor: 0, shown: false, bulk: false });
     take(at, restored.page(0, 1));
@@ -760,7 +762,7 @@ describe("a copy is shown", () => {
     const at = opened();
     follow(at, feed());
     at.db.change((tx) =>
-      learnLibraries(tx, { epoch: second, account, libraries: [home(1), team(9)] }),
+      learnLibraries(tx, { build, epoch: second, account, libraries: [home(1), team(9)] }),
     );
     at.db.change((tx) => {
       const other = known(localLibrary(tx, groupId));
@@ -797,7 +799,7 @@ describe("a copy is shown", () => {
       const server = feed();
       server.write(1, { purged: false, "collection:x": true, "link:x": true });
       follow(at, server);
-      const listed: Libraries = { epoch: first, account, libraries: [home(1)] };
+      const listed: Libraries = { build, epoch: first, account, libraries: [home(1)] };
       const copies = () => row(at.db, "select count(*) as n, max(unread) as unread from copy");
       expect(copies()).toEqual({ n: 1, unread: 0 });
       server.write(kind === "item" ? 1 : 2, cells, { kind });
@@ -813,13 +815,13 @@ describe("a copy is shown", () => {
         at.home,
         READS - 1,
       );
-      learnLibraries(tx, { epoch: first, account, libraries: [home(1)] });
+      learnLibraries(tx, { build, epoch: first, account, libraries: [home(1)] });
     });
     expect(row(at.db, "select count(*) as n from copy")).toEqual({ n: 2 });
     at.db.change((tx) => {
       tx.run("update copy set unread = 1");
-      learnLibraries(tx, { epoch: first, account, libraries: [home(1)] });
-      learnLibraries(tx, { epoch: first, account, libraries: [home(1)] });
+      learnLibraries(tx, { build, epoch: first, account, libraries: [home(1)] });
+      learnLibraries(tx, { build, epoch: first, account, libraries: [home(1)] });
     });
     expect(row(at.db, "select count(*) as n, max(reads) as reads from copy")).toEqual({
       n: 3,
@@ -830,7 +832,7 @@ describe("a copy is shown", () => {
 
 describe("the list of libraries", () => {
   const learn = ({ db }: Home, ...libraries: Library[]) =>
-    db.change((tx) => learnLibraries(tx, { epoch: first, account, libraries }));
+    db.change((tx) => learnLibraries(tx, { build, epoch: first, account, libraries }));
 
   test("brings each library with its role, its rights and a copy, loaded in bulk while none is shown", () => {
     const db = openDb(testDriver(), project);
@@ -916,7 +918,7 @@ describe("the list of libraries", () => {
     follow(at, feed());
     const other = "c3d81f6e-2a47-4b90-8e5d-1f7a6b0c9d32" as UserId;
     at.db.change((tx) =>
-      learnLibraries(tx, { epoch: second, account: other, libraries: [home(0)] }),
+      learnLibraries(tx, { build, epoch: second, account: other, libraries: [home(0)] }),
     );
     const { notice } = learn(at, team(5));
     expect(notice.state).toBe(false);
@@ -1037,7 +1039,7 @@ test("no statement reads more of a table than its work needs", () => {
   at.db.change((tx) => keepTexts(tx, at.home, [equal]));
   const given = { epoch: first, version, number: 1 as ChangeNumber, text: "One" };
   at.db.change((tx) => takeText(tx, at.home, recordId(1), given));
-  at.db.change((tx) => learnLibraries(tx, { epoch: second, account, libraries: [home(0)] }));
+  at.db.change((tx) => learnLibraries(tx, { build, epoch: second, account, libraries: [home(0)] }));
   const restored = feed(second);
   restored.write(2, { purged: true });
   follow(at, restored);

@@ -11,6 +11,15 @@ import {
   routes,
 } from "../api/generated.ts";
 import {
+  type Aside,
+  type Build,
+  buildOf,
+  type Clocks,
+  fails,
+  leaves,
+  type PutAside,
+} from "./aside.ts";
+import {
   type Base,
   broken,
   type CellName,
@@ -34,10 +43,10 @@ import {
   type Seq,
   uuid,
 } from "./ids.ts";
-import { DAY, type ServerMs, timeOf } from "./time.ts";
+import { type ServerMs, timeOf } from "./time.ts";
 
+export type { Aside };
 export type Refusal = "conflict" | "gone" | "denied" | "file_missing" | `invalid:${Rule}`;
-export type Aside = "400" | "413" | "500";
 export type Cause = Refusal | "device" | Aside | "behind";
 
 export type Fate =
@@ -446,19 +455,31 @@ export function prove(
   return apply(tx, rank, id, number, id);
 }
 
-const MINUTE = 60_000;
-const HOUR = 60 * MINUTE;
+const asideOf = "cause, coalesce(due, 0) as due, tries, out, aside_by as by, resent";
 
-export function putAside(tx: Tx, id: CommandId, cause: Aside, now: ServerMs): void {
-  const row = find(tx, id);
+export function putAside(
+  tx: Tx,
+  id: CommandId,
+  cause: Aside,
+  now: ServerMs,
+  build: Build | null,
+): void {
+  const row = tx.one<PutAside & Pick<EditRow, "seq" | "record" | "state">>(
+    `select seq, record, state, ${asideOf} from edit where id = ?`,
+    bytes(id),
+  );
   if (row?.state !== "waiting" && row?.state !== "aside") {
     return;
   }
-  const pause = cause === "500" ? Math.min(HOUR, MINUTE * 2 ** row.tries) : DAY;
+  const failed = fails(row, cause, build, now);
   tx.run(
-    "update edit set state = 'aside', cause = ?, due = ?, tries = tries + 1 where seq = ?",
-    cause,
-    now + pause,
+    `update edit set state = 'aside', cause = ?, due = ?, tries = ?, out = ?, aside_by = ?
+    where seq = ?`,
+    failed.cause,
+    failed.due,
+    failed.tries,
+    failed.out,
+    failed.by,
     row.seq,
   );
   changed(tx, row);
@@ -477,30 +498,54 @@ export function putAside(tx: Tx, id: CommandId, cause: Aside, now: ServerMs): vo
   }
 }
 
-export function readyAside(tx: Tx, library: LocalLibrary, now: ServerMs): Outgoing | null {
+export function readyAside(tx: Tx, library: LocalLibrary, now: Clocks): Outgoing | null {
   const copy = newest(tx, library);
-  const ready = tx.one<{ seq: Seq }>(
-    `select seq from edit
-    where library = ?1 and state = 'aside' and coalesce(due, 0) <= ?2
+  if (copy === undefined) {
+    return null;
+  }
+  const known = serverBuild(tx);
+  const able = tx.all<PutAside & { seq: Seq }>(
+    `select seq, ${asideOf} from edit
+    where library = ?1 and state = 'aside'
       and time > ?2 - ?3 and time <= ?2 + ?4
       and not exists(
         select 1 from need join edit on_edit on on_edit.seq = need.on_edit
         where need.edit = edit.seq and on_edit.state in ('waiting', 'aside')
           and on_edit.time > ?2 - ?3)
-    order by seq limit 1`,
+    order by seq`,
     library,
-    now,
+    now.server,
     limits.validMillis,
     limits.aheadMillis,
   );
-  if (copy === undefined || ready === undefined) {
-    return null;
+  const isExtra = ({ due }: PutAside) => Number(due > now.server);
+  for (const { seq, ...aside } of able.toSorted((a, b) => isExtra(a) - isExtra(b))) {
+    const left = leaves(aside, known, now);
+    if (left !== null) {
+      tx.run("update edit set out = ?, resent = ? where seq = ?", left.out, left.resent, seq);
+      return send(tx, uuid(copy.uid), [{ seq, command: textOf(tx, seq) }]);
+    }
   }
-  return send(tx, uuid(copy.uid), [{ seq: ready.seq, command: textOf(tx, ready.seq) }]);
+  return null;
 }
 
 export function retryAside(tx: Tx): void {
   tx.run("update edit set due = 0 where state = 'aside' and cause <> 'behind'");
+}
+
+export function serverBuild(look: Look): Build | null {
+  const row = look.one<{ value: Build }>("select value from meta where key = 'server'");
+  return row?.value ?? null;
+}
+
+export function meetServer(tx: Tx, named: string | undefined): void {
+  const build = buildOf(named);
+  if (build !== serverBuild(tx)) {
+    tx.run(
+      "insert into meta(key, value) values('server', ?) on conflict do update set value = excluded.value",
+      build,
+    );
+  }
 }
 
 export function dismiss(tx: Tx, ids: readonly CommandId[]): void {

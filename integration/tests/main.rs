@@ -35,6 +35,8 @@ mod session_devices;
 mod session_keys;
 mod session_management;
 mod sessions;
+#[path = "../../xotero/src/source.rs"]
+mod source;
 mod storage;
 mod support;
 #[allow(dead_code)]
