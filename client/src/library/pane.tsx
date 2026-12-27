@@ -7,38 +7,86 @@ import type { ChildRow, RecordAnswer } from "../core/read/record.ts";
 import type { CollectionRow } from "../core/scope.ts";
 import { Button } from "../ui/button.tsx";
 import { dayOf } from "../ui/format.ts";
+import { untilInput } from "../ui/inputs.ts";
 import { useAnswer } from "../ui/live.ts";
 import { shared } from "../ui/texts.ts";
 import { useLast } from "./ask.ts";
 import { useChain } from "./chain.ts";
 import { Creators } from "./creators.tsx";
-import { useDesk } from "./desk.ts";
+import { type Desk, useDesk } from "./desk.ts";
 import { LinkDialog, PickItem, TypeDialog } from "./dialogs.tsx";
 import { addFiles, createLink, createNote, store, trash } from "./edits.ts";
 import { About, AboutAll, Field, hasKept } from "./field.tsx";
-import { FilePart, FileRow } from "./file.tsx";
+import { FilePart, FileRow, paperOf, reading } from "./file.tsx";
 import { useKeptFocus } from "./focus.ts";
 import { orderOf } from "./list.tsx";
 import { NotePart } from "./note-part.tsx";
 import { plain } from "./plain.ts";
-import type { Selection } from "./selection.ts";
-import { AddFiles, OpenAddress, type Shown, textOf } from "./shown.tsx";
+import { type Selection, type Wish, writing } from "./selection.ts";
+import { AddFiles, isTrue, OpenAddress, type Shown, textOf } from "./shown.tsx";
 import { Tags } from "./tags.tsx";
 import { texts } from "./texts.ts";
 import { fieldsOf, hiddenBy, type TextField } from "./types.ts";
 
 const long: readonly TextField[] = ["title", "abstract", "extra", "rights"];
+const CONTROLS =
+  "textarea:enabled, input:enabled:not([type=file]), select:enabled, button:enabled, a[href]";
+const TEXT = "textarea, .note-editor [role=textbox]";
+
+export function grant(
+  desk: Pick<Desk, "client" | "row" | "dialog">,
+  pane: HTMLElement | null,
+  { to, standing, heard }: Pick<Wish, "to" | "standing" | "heard">,
+  answer: RecordAnswer,
+  isReadOnly: boolean,
+  end: () => void,
+): () => void {
+  let isHeld = true;
+  let unheard = () => {};
+  const stop = () => {
+    isHeld = false;
+    unheard();
+  };
+  const grantNow = (work: () => void) => {
+    const act = () => {
+      const now = standing();
+      if (isHeld && now !== "waiting") {
+        stop();
+        if (now === "allowed") {
+          work();
+        }
+        end();
+      }
+    };
+    if (isHeld) {
+      unheard = heard(act);
+      act();
+    }
+  };
+  const into = (what: string) =>
+    grantNow(() => (pane?.querySelector<HTMLElement>(what) ?? pane)?.focus());
+  if (to === "open" && answer.kind !== "note") {
+    void paperOf(desk, answer).then((paper) =>
+      paper === null ? into(CONTROLS) : grantNow(() => desk.dialog(reading(paper, null))),
+    );
+  } else if (answer.kind !== "note" || isReadOnly || answer.cells.text.text === "here") {
+    into(TEXT);
+  }
+  return stop;
+}
 
 export function Pane({
   pane,
   selection,
   collections,
-  toTitle,
+  wish,
+  onWish,
 }: {
   pane: RefObject<HTMLElement | null>;
   selection: Selection;
   collections: readonly CollectionRow[];
-  toTitle: RefObject<RecordId | null>;
+  wish: Wish | null;
+  onWish: (wish: Wish | null) => void;
 }) {
   const { toList } = useDesk();
   useKeptFocus(pane);
@@ -62,37 +110,53 @@ export function Pane({
       ) : one === undefined || records.size === 0 ? (
         <p className="empty">{item.none}</p>
       ) : (
-        <Record key={one} record={one} collections={collections} toTitle={toTitle} />
+        <Record
+          key={one}
+          pane={pane}
+          record={one}
+          collections={collections}
+          wish={wish}
+          onWish={onWish}
+        />
       )}
     </aside>
   );
 }
 
 function Record({
+  pane,
   record,
   collections,
-  toTitle,
+  wish,
+  onWish,
 }: {
+  pane: RefObject<HTMLElement | null>;
   record: RecordId;
   collections: readonly CollectionRow[];
-  toTitle: RefObject<RecordId | null>;
+  wish: Wish | null;
+  onWish: (wish: Wish | null) => void;
 }) {
-  const { client, row } = useDesk();
+  const desk = useDesk();
+  const { client, row } = desk;
   const [inner, setInner] = useState<RecordId | null>(null);
   const [had, setHad] = useState<RecordId | null>(null);
   const shown = inner ?? record;
   const answer = useAnswer(client, { ask: "record", library: row.library, record: shown });
   const last = useLast(answer ?? undefined);
   const outer = useAnswer(client, { ask: "record", library: row.library, record });
+  const isReadOnly = !row.rights.records || isTrue(last?.trashed) || isTrue(outer?.trashed);
+  const wished = wish?.record === shown ? answer : wish?.record === record ? outer : undefined;
   useEffect(() => {
-    if (answer && toTitle.current === answer.record) {
-      toTitle.current = null;
-      document
-        .getElementById("pane")
-        ?.querySelector<HTMLElement>("textarea, .note-editor [role=textbox]")
-        ?.focus();
+    if (wish === null || wished === undefined) {
+      return;
     }
-  }, [answer, toTitle]);
+    const end = () => onWish(null);
+    if (wished === null) {
+      end();
+      return;
+    }
+    return grant(desk, pane.current, wish, wished, isReadOnly, end);
+  }, [wish, wished, isReadOnly]);
   useEffect(() => {
     if (inner !== null) {
       document.getElementById("pane-back")?.focus();
@@ -107,7 +171,6 @@ function Record({
   if (last === undefined) {
     return null;
   }
-  const isReadOnly = !row.rights.records || isTrue(last.trashed) || isTrue(outer?.trashed);
   const back = () => {
     setHad(inner);
     setInner(null);
@@ -128,9 +191,11 @@ function Record({
           collections={collections}
           isReadOnly={isReadOnly}
           onInner={setInner}
-          onNew={(made) => {
-            toTitle.current = made;
-            setInner(made);
+          onNew={(made, isStill) => {
+            if (isStill()) {
+              onWish(writing(made, isStill));
+              setInner(made);
+            }
           }}
         />
       )}
@@ -158,7 +223,6 @@ function Record({
   );
 }
 
-const isTrue = (cell: Cell<boolean> | undefined) => cell?.text === "here" && cell.value === true;
 function titleOf(answer: RecordAnswer | null | undefined): string {
   return answer?.kind === "item" ? textOf(answer.cells.title) : "";
 }
@@ -184,7 +248,7 @@ function ItemPart({
   collections: readonly CollectionRow[];
   isReadOnly: boolean;
   onInner: (record: RecordId) => void;
-  onNew: (record: RecordId) => void;
+  onNew: (record: RecordId, isStill: () => boolean) => void;
 }) {
   const { client, row } = useDesk();
   const at = { client, library: row.library };
@@ -297,7 +361,7 @@ function Children({
   answer: Shown<"item">;
   isReadOnly: boolean;
   onInner: (record: RecordId) => void;
-  onNew: (record: RecordId) => void;
+  onNew: (record: RecordId, isStill: () => boolean) => void;
 }) {
   const { client, row, dialog, say } = useDesk();
   const at = { client, library: row.library };
@@ -387,9 +451,10 @@ function Children({
           <Button
             variant="outline"
             onClick={async () => {
+              const isStill = untilInput();
               const { note, why } = await createNote(at, item);
               if (why === null) {
-                onNew(note);
+                onNew(note, isStill);
               } else {
                 say(why);
               }

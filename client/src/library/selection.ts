@@ -11,7 +11,61 @@ export interface Selection {
   readonly anchor: number;
 }
 
+export type Standing = "waiting" | "allowed" | "gone";
+
+export interface Wish {
+  readonly record: RecordId;
+  readonly to: "write" | "open";
+  readonly standing: () => Standing;
+  readonly heard: (changed: () => void) => () => void;
+}
+
+export function opening(
+  record: RecordId,
+  isLatest: () => boolean,
+  placeNow: () => number | null | undefined,
+): { wish: Wish; hear: () => void } {
+  let was: Standing = "waiting";
+  const told = new Set<() => void>();
+  const standing = () => {
+    const place = placeNow();
+    was =
+      was === "gone" || !isLatest() || place === null
+        ? "gone"
+        : place === undefined
+          ? "waiting"
+          : "allowed";
+    return was;
+  };
+  const heard = (changed: () => void) => {
+    told.add(changed);
+    return () => void told.delete(changed);
+  };
+  const hear = () => {
+    standing();
+    for (const changed of told) {
+      changed();
+    }
+  };
+  return { wish: { record, to: "open", standing, heard }, hear };
+}
+
+export const writing = (record: RecordId, isLatest: () => boolean): Wish => ({
+  record,
+  to: "write",
+  standing: () => (isLatest() ? "allowed" : "gone"),
+  heard: () => () => {},
+});
+
 export const nothing: Selection = { records: new Set(), active: null, anchor: 0 };
+
+export const isAmong = ({ records }: Selection, record: RecordId): boolean =>
+  records.size > 1 && records.has(record);
+
+export function soleOf({ records }: Selection): RecordId | null {
+  const [one = null] = records;
+  return records.size === 1 ? one : null;
+}
 
 export const only = (row: Row): Selection => ({
   records: new Set([row.record]),

@@ -5,6 +5,7 @@ import type { LibraryRow } from "../core/read/libraries.ts";
 import type { Scope } from "../core/scope.ts";
 import type { Client, Found } from "../host/tab.ts";
 import { Button } from "../ui/button.tsx";
+import { untilInput } from "../ui/inputs.ts";
 import { useAnswer } from "../ui/live.ts";
 import { type Choice, Menu, MenuButton, type Point } from "../ui/menu.tsx";
 import { shared } from "../ui/texts.ts";
@@ -29,7 +30,14 @@ import { ExportDialog } from "./outgoing.tsx";
 import { lateEditor } from "./note-part.tsx";
 import { Pane } from "./pane.tsx";
 import { plain } from "./plain.ts";
-import { found as foundAt, nothing, only, type Selection } from "./selection.ts";
+import {
+  found as foundAt,
+  nothing,
+  only,
+  type Selection,
+  type Wish,
+  writing,
+} from "./selection.ts";
 import { Side } from "./side.tsx";
 import { texts } from "./texts.ts";
 
@@ -93,6 +101,12 @@ export function LibraryView({
   );
   const [message, say] = useMessage();
   const [isDropping, setIsDropping] = useState(false);
+  const [wish, setWish] = useState<Wish | null>(null);
+  const want = (next: Wish | null) => {
+    if (next === null || next.standing() !== "gone") {
+      setWish(next);
+    }
+  };
   const grid = useRef<HTMLTableElement>(null);
   const pane = useRef<HTMLElement>(null);
   const chooser = useRef<HTMLInputElement>(null);
@@ -258,7 +272,10 @@ export function LibraryView({
 
   const choices = choicesOf(selection);
 
-  const showNew = (record: RecordId, isItem: boolean) => {
+  const showNew = (record: RecordId, isItem: boolean, isStill: () => boolean, isWrite = false) => {
+    if (!isStill()) {
+      return;
+    }
     setTypedWords("");
     setLook((now) => {
       const isHere = now.scope !== "trash" && (isItem || typeof now.scope === "string");
@@ -266,14 +283,18 @@ export function LibraryView({
     });
     setInFiles(null);
     show(record);
+    if (isWrite) {
+      want(writing(record, isStill));
+    }
   };
   const add = async (files: readonly File[]) => {
     if (files.length === 0) {
       return;
     }
+    const isStill = untilInput();
     const added = await addFiles(at, null, files);
     if (added.last !== null) {
-      showNew(added.last, false);
+      showNew(added.last, false, isStill);
     }
     tell(added, act.done.files);
   };
@@ -282,7 +303,7 @@ export function LibraryView({
     place,
     onAdded: (added) => {
       if (added.last !== null) {
-        showNew(added.last, true);
+        showNew(added.last, true, untilInput());
       }
       tell(added, texts.incoming.added);
     },
@@ -299,25 +320,25 @@ export function LibraryView({
     ...itemTypes.map((type) => ({
       label: shared.types[type],
       run: async () => {
+        const isStill = untilInput();
         const { item, why } = await createItem(at, type, place);
         if (why !== null) {
           say(why);
           return;
         }
-        showNew(item, true);
-        toTitle.current = item;
+        showNew(item, true, isStill, true);
       },
     })),
     {
       label: texts.note.create,
       run: async () => {
+        const isStill = untilInput();
         const { note, why } = await createNote(at, null);
         if (why !== null) {
           say(why);
           return;
         }
-        showNew(note, false);
-        toTitle.current = note;
+        showNew(note, false, isStill, true);
       },
     },
     ...(canFile ? [{ label: act.file, run: () => chooser.current?.click() }] : []),
@@ -327,9 +348,10 @@ export function LibraryView({
         setDialog(
           <LinkDialog
             onAdd={async (link) => {
+              const isStill = untilInput();
               const { attachment, why } = await createLink(at, null, link);
               if (why === null) {
-                showNew(attachment, false);
+                showNew(attachment, false, isStill);
               }
               return why;
             }}
@@ -337,12 +359,6 @@ export function LibraryView({
         ),
     },
   ];
-  const toTitle = useRef<RecordId | null>(null);
-  const enterPane = () =>
-    pane.current
-      ?.querySelector<HTMLElement>("textarea, input:not([type=file]), select, button, a[href]")
-      ?.focus();
-
   const isSearching = inFiles !== null && inFiles.found === null;
   const searchFiles = async () => {
     const words = typedWords.trim();
@@ -538,7 +554,7 @@ export function LibraryView({
                   down: sort === look.sort ? !look.down : sort === "added",
                 })
               }
-              onOpen={enterPane}
+              onOpen={want}
               onDelete={(chosen) => choicesOf(chosen).at(-1)?.run()}
               onMenu={(at, chosen) => {
                 const choices = choicesOf(chosen);
@@ -555,7 +571,13 @@ export function LibraryView({
             <span role="status">{isSearching ? search.asking : message}</span>
           </footer>
         </section>
-        <Pane pane={pane} selection={selection} collections={collections} toTitle={toTitle} />
+        <Pane
+          pane={pane}
+          selection={selection}
+          collections={collections}
+          wish={wish}
+          onWish={want}
+        />
         {canFile && (
           <input
             ref={chooser}

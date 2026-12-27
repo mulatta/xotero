@@ -10,6 +10,9 @@ export type Shown<K extends RecordAnswer["kind"]> = Extract<RecordAnswer, { kind
 export const textOf = (cell: Cell<string>): string =>
   cell.text === "here" ? (cell.value ?? "") : "";
 
+export const isTrue = (cell: Cell<boolean> | undefined): boolean =>
+  cell?.text === "here" && cell.value === true;
+
 export function OpenAddress({ address }: { address: string }) {
   const { item } = texts;
   if (address.trim() === "") {

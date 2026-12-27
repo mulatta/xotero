@@ -1,18 +1,21 @@
+import type { ReactElement, ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, test } from "vitest";
 import type { LibraryId, RecordId } from "../api/generated.ts";
 import type { Question } from "../core/read.ts";
+import type { RecordAnswer } from "../core/read/record.ts";
 import { rightsOf } from "../core/rights.ts";
 import type { Client } from "../host/tab.ts";
 import { Early } from "../note/early.tsx";
 import { live } from "../../test/situations.ts";
 import { Form } from "../ui/form.ts";
+import { untilInput, watchInputs } from "../ui/inputs.ts";
 import { field, type Here, type Kind, Texts, Typing } from "../ui/typing.ts";
 import { people } from "./creators.tsx";
 import { type Desk, DeskProvider } from "./desk.ts";
 import { lateEditor } from "./note-part.tsx";
-import { Pane } from "./pane.tsx";
-import { only } from "./selection.ts";
+import { grant, Pane } from "./pane.tsx";
+import { only, opening } from "./selection.ts";
 import { fieldsOf } from "./types.ts";
 
 const library = "01900000-0000-7000-8000-000000000001" as LibraryId;
@@ -67,7 +70,8 @@ function paneWith(
         pane={{ current: null }}
         selection={only({ record: beta, index: 0 })}
         collections={[]}
-        toTitle={{ current: null }}
+        wish={null}
+        onWish={() => {}}
       />
     </DeskProvider>,
   );
@@ -105,6 +109,121 @@ test("an entry in the trash keeps the notice of a relation and of a tag that wer
   const quiet = paneWith({ total: 0, rows: [] }, { ...trashed, links: new Map() });
   expect(partOf(quiet, "Related items")).toBeUndefined();
   expect(partOf(quiet, "Tags")).toBeUndefined();
+});
+
+describe("a wish to open an entry", () => {
+  const paper = {
+    kind: "attachment",
+    record: alpha,
+    parent: here(beta),
+    trashed: here(false),
+    file: here({ content_type: "application/pdf" }),
+    device: { waiting: null },
+  };
+  const book = { kind: "item", record: beta, children: [{ kind: "attachment", record: alpha }] };
+  const bare = { ...book, children: [] };
+  const noteWith = (text: object) => ({ kind: "note", record: beta, cells: { text } });
+  const settled = () => new Promise((done) => setTimeout(done));
+  const page = new EventTarget();
+  watchInputs(page);
+  const press = () => page.dispatchEvent(new Event("keydown"));
+
+  function wished(
+    answer: object,
+    {
+      isReadOnly = false,
+      hasField = true,
+      isStill = untilInput(),
+      place = live<number | null>(0),
+    } = {},
+  ) {
+    const seen: string[] = [];
+    const file = live<object>();
+    const field = { focus: () => seen.push("a field") };
+    const pane = {
+      querySelector: () => (hasField ? field : null),
+      focus: () => seen.push("the entry"),
+    } as unknown as HTMLElement;
+    const opened = (node: ReactNode) => (node as ReactElement<{ attachment: string }>).props;
+    const desk = {
+      client: { watch: () => file },
+      row: { library, rights: { readFiles: true } },
+      dialog: (node: ReactNode) => seen.push(`the file ${opened(node).attachment}`),
+    } as unknown as Desk;
+    const end = () => seen.push("the end");
+    const { wish, hear } = opening(beta, isStill, place.get);
+    place.subscribe(hear);
+    const drop = grant(desk, pane, wish, answer as RecordAnswer, isReadOnly, end);
+    return { seen, file, drop };
+  }
+
+  test("opens the PDF of its item when the files have answered, and ends then", async () => {
+    const { seen, file } = wished(book);
+    await settled();
+    expect(seen).toEqual([]);
+    file.set(paper);
+    await expect.poll(() => seen).toEqual([`the file ${alpha}`, "the end"]);
+  });
+
+  test("opens the PDF once the list says that its row is there, after the file", async () => {
+    const place = live<number | null>();
+    const { seen, file } = wished(book, { place });
+    file.set(paper);
+    await settled();
+    expect(seen).toEqual([]);
+    place.set(3);
+    expect(seen).toEqual([`the file ${alpha}`, "the end"]);
+  });
+
+  test("ends without opening when its row left the list, also when the row comes back", async () => {
+    const place = live<number | null>();
+    const { seen, file } = wished(book, { place });
+    place.set(null);
+    place.set(3);
+    file.set(paper);
+    await expect.poll(() => seen).toEqual(["the end"]);
+  });
+
+  test("takes no answer that comes after it was dropped", async () => {
+    const { seen, file, drop } = wished(book);
+    drop();
+    file.set(paper);
+    await settled();
+    expect(seen).toEqual([]);
+  });
+
+  test("takes no answer that comes after a later input, also in the same turn", async () => {
+    const { seen, file } = wished(book);
+    press();
+    file.set(paper);
+    await settled();
+    expect(seen).toEqual(["the end"]);
+  });
+
+  test("only ends when an input came between its making and its entry", async () => {
+    const isStill = untilInput();
+    press();
+    const note = wished(noteWith(here("<p>Words</p>")), { isStill });
+    const empty = wished(bare, { isReadOnly: true, hasField: false, isStill });
+    await settled();
+    expect([note.seen, empty.seen]).toEqual([["the end"], ["the end"]]);
+  });
+
+  test("goes into the editor of a note only when its text is here", () => {
+    expect(wished(noteWith({ text: "on its way" })).seen).toEqual([]);
+    expect(wished(noteWith(here("<p>Words</p>"))).seen).toEqual(["a field", "the end"]);
+  });
+
+  test("ends on the entry itself when nothing in it takes the focus", async () => {
+    const read = { isReadOnly: true, hasField: false };
+    for (const text of [{ text: "on its way" }, here("<p>Words</p>")]) {
+      expect(wished(noteWith(text), read).seen).toEqual(["the entry", "the end"]);
+    }
+    const withoutField = wished(bare, read);
+    await expect.poll(() => withoutField.seen).toEqual(["the entry", "the end"]);
+    const withField = wished(bare);
+    await expect.poll(() => withField.seen).toEqual(["a field", "the end"]);
+  });
 });
 
 describe("a text that was not saved, in a library that the user may only read", () => {

@@ -13,8 +13,9 @@ import {
 import type { LibraryId, RecordId } from "../api/generated.ts";
 import type { ItemRow, ListQuestion } from "../core/read/list.ts";
 import type { Scope } from "../core/scope.ts";
-import type { Client } from "../host/tab.ts";
+import type { Client, Live } from "../host/tab.ts";
 import { dayOf } from "../ui/format.ts";
+import { untilInput } from "../ui/inputs.ts";
 import { useAnswer } from "../ui/live.ts";
 import { belowOf, isMenuKey, type Point } from "../ui/menu.tsx";
 import { shared } from "../ui/texts.ts";
@@ -22,13 +23,17 @@ import { ask, newest, useLast } from "./ask.ts";
 import { plain } from "./plain.ts";
 import {
   extended,
+  isAmong,
   moved,
   only,
+  opening,
   type Row,
   type Selection,
+  soleOf,
   spanOf,
   stepOf,
   toggled,
+  type Wish,
 } from "./selection.ts";
 import { texts } from "./texts.ts";
 
@@ -208,7 +213,7 @@ export function List({
   onShown: () => void;
   onFound: (row: Row) => void;
   onSort: (sort: Sort) => void;
-  onOpen: () => void;
+  onOpen: (wish: Wish) => void;
   onDelete: (selection: Selection) => unknown;
   onMenu: (at: Point, selection: Selection) => void;
 }) {
@@ -217,12 +222,20 @@ export function List({
   useLayoutEffect(() => {
     latest.current = selection;
   }, [selection]);
+  const started = useRef(selection);
   const heard = useRef("");
   const shownNow = useRef({ order, total, isBusy, onOpen, onDelete, onMenu });
   shownNow.current = { order, total, isBusy, onOpen, onDelete, onMenu };
   const turns = useRef<Promise<unknown>>(Promise.resolve());
+  const keys = useRef(0);
   const held = useRef<(() => void)[]>([]);
   const following = useRef<Promise<unknown>>(Promise.resolve());
+  const placing = useRef<{
+    readonly record: RecordId;
+    readonly place: Live<number | null>;
+    readonly heard: () => void;
+    readonly stop: () => void;
+  } | null>(null);
   const [blocks, setBlocks] = useState<readonly [number, number]>([0, 0]);
   const key = JSON.stringify(order);
 
@@ -252,6 +265,12 @@ export function List({
   };
   const placeOf = (record: RecordId) =>
     ask(client, { ask: "place", ...shownNow.current.order, record });
+  const watchPlace = (record: RecordId, heard: () => void) => {
+    placing.current?.stop();
+    const place = client.watch({ ask: "place", ...shownNow.current.order, record }, true);
+    placing.current = { record, place, heard, stop: place.subscribe(heard) };
+  };
+  const placeNow = () => placing.current?.place.get();
   const listed = async (): Promise<Selection> => {
     const now = latest.current;
     const { order, total } = shownNow.current;
@@ -277,7 +296,10 @@ export function List({
     }
     const now = await listed();
     if (latest.current.records === records && now.records !== records) {
-      select({ ...now, active: (await placeOf(active.record)) === null ? null : now.active });
+      const place = await placeOf(active.record);
+      if (latest.current.records === records && JSON.stringify(shownNow.current.order) === key) {
+        select({ ...now, active: place === null ? null : now.active });
+      }
     }
   };
   const findActive = async (isRevealed: boolean) => {
@@ -300,7 +322,11 @@ export function List({
     }
     look();
     following.current = follow();
+    if (placing.current !== null) {
+      watchPlace(placing.current.record, placing.current.heard);
+    }
   }, [key]);
+  useEffect(() => () => placing.current?.stop(), []);
   useEffect(() => {
     if (!isBusy) {
       for (const go of held.current.splice(0)) {
@@ -351,7 +377,8 @@ export function List({
     hearing.current(from, rows);
   }).current;
 
-  const inTurn = (work: () => unknown) => {
+  const inTurn = (work: () => unknown, isKey = true) => {
+    keys.current += Number(isKey);
     turns.current = turns.current
       .then(async () => {
         if (shownNow.current.isBusy) {
@@ -360,7 +387,10 @@ export function List({
         await following.current;
         await work();
       })
-      .catch(console.error);
+      .catch(console.error)
+      .finally(() => {
+        keys.current -= Number(isKey);
+      });
   };
   const idsOf = (from: number, to: number) =>
     ask(client, { ask: "ids", ...shownNow.current.order, from, to });
@@ -392,6 +422,13 @@ export function List({
       select(isAway ? moved(latest.current, row) : only(row));
     }
   };
+  const opens = (record: RecordId, isLatest: () => boolean) => {
+    if (isLatest()) {
+      const { wish, hear } = opening(record, isLatest, placeNow);
+      watchPlace(record, hear);
+      shownNow.current.onOpen(wish);
+    }
+  };
   const act = (work: (now: typeof shownNow.current) => unknown) =>
     inTurn(async () => {
       await new Promise((drawn) => setTimeout(drawn));
@@ -417,8 +454,19 @@ export function List({
           select(isCommand ? toggled(latest.current, active) : only(active));
         }
       });
-    } else if (key === "Enter") {
-      act(({ onOpen }) => onOpen());
+    } else if (key === "Enter" && !shiftKey && !isCommand) {
+      const isLatest = untilInput();
+      const opensSole = () => {
+        const record = soleOf(latest.current);
+        if (record !== null) {
+          opens(record, isLatest);
+        }
+      };
+      if (keys.current > 0) {
+        turns.current = turns.current.then(opensSole).catch(console.error);
+      } else {
+        opensSole();
+      }
     } else if (key === "Delete") {
       act(async ({ onDelete }) => {
         const chosen = await listed();
@@ -446,15 +494,25 @@ export function List({
     return record === undefined ? null : { record: record as RecordId, index: Number(index) };
   };
   const click = (event: MouseEvent) => {
+    if (event.detail < 2) {
+      started.current = latest.current;
+    }
     const row = rowOf(event);
     if (row === null) {
       return;
     }
     grid.current?.focus({ preventScroll: true });
     if (event.shiftKey) {
-      inTurn(() => reach(row));
+      inTurn(() => reach(row), false);
     } else {
       select(event.ctrlKey || event.metaKey ? toggled(latest.current, row) : only(row));
+    }
+  };
+  const open = (event: MouseEvent) => {
+    const row = rowOf(event);
+    const isPlain = !(event.shiftKey || event.ctrlKey || event.metaKey);
+    if (row !== null && isPlain && !isAmong(started.current, row.record)) {
+      opens(row.record, untilInput());
     }
   };
   const showMenu = (event: MouseEvent) => {
@@ -503,7 +561,7 @@ export function List({
       onScroll={look}
       onKeyDown={press}
       onClick={click}
-      onDoubleClick={(event) => rowOf(event) !== null && onOpen()}
+      onDoubleClick={open}
       onContextMenu={showMenu}
       onDragStart={drag}
     >

@@ -393,6 +393,20 @@ async function aFile(at: Trial): Promise<void> {
     ["book", "1999", "Example Press"],
     "the fields of a BibTeX entry",
   );
+
+  await open(tab, byFile);
+  await chooseFile(tab, text("later.ris", ris(400, "Later")));
+  await buttonOf(tab, "Add 400 items").click();
+  await dialogOf(tab).getByText("Adding the items").waitFor();
+  await tab.keyboard.press("Tab");
+  const wasAdding = await dialogOf(tab).getByText("Adding the items").count();
+  await dialogOf(tab).waitFor({ state: "hidden" });
+  at.equal(wasAdding, 1, "the key Tab comes while the dialog adds its items");
+  await at.becomesEqual(
+    () => paneOf(tab).getByLabel("Title", { exact: true }).first().inputValue(),
+    "Later 0400",
+    "a dialog that is still open when its items are added selects the last, after a key in it too",
+  );
 }
 
 async function saved(tab: Tab): Promise<{ name: string; text: string }> {

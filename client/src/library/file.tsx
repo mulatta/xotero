@@ -1,16 +1,18 @@
 import { useEffect, useId, useState } from "react";
 import type { RecordId } from "../api/generated.ts";
+import type { RecordAnswer } from "../core/read/record.ts";
 import type { Opened } from "../host/tab.ts";
 import { Reader } from "../reader/dialog.tsx";
 import { fileOf } from "../reader/file.ts";
 import { sizeOf } from "../ui/format.ts";
 import { useAnswer } from "../ui/live.ts";
 import { shared } from "../ui/texts.ts";
-import { useDesk } from "./desk.ts";
+import { ask } from "./ask.ts";
+import { type Desk, useDesk } from "./desk.ts";
 import { attachFile, notDone, store } from "./edits.ts";
 import { About, Field } from "./field.tsx";
 import { download, plain } from "./plain.ts";
-import { AddFiles, OpenAddress, type Shown, textOf } from "./shown.tsx";
+import { AddFiles, isTrue, OpenAddress, type Shown, textOf } from "./shown.tsx";
 import { texts } from "./texts.ts";
 
 type Attachment = Shown<"attachment">;
@@ -39,11 +41,36 @@ function whyClosed(opened: Opened): string | null {
 
 const PDF = "application/pdf";
 
-function Reading({ attachment, opener }: { attachment: RecordId; opener: HTMLElement }) {
+export async function paperOf(
+  { client, row }: Pick<Desk, "client" | "row">,
+  answer: RecordAnswer,
+): Promise<RecordId | null> {
+  const files =
+    answer.kind === "item"
+      ? answer.children.filter(({ kind }) => kind === "attachment")
+      : answer.kind === "attachment"
+        ? [answer]
+        : [];
+  for (const { record } of row.rights.readFiles ? files : []) {
+    const file = await ask(client, { ask: "record", library: row.library, record });
+    const isBelow =
+      file?.parent.text === "here" && file.parent.value === answer.record && !isTrue(file.trashed);
+    if ((record === answer.record || isBelow) && fileOf(file)?.content_type === PDF) {
+      return record;
+    }
+  }
+  return null;
+}
+
+export const reading = (attachment: RecordId, opener: HTMLElement | null) => (
+  <Reading key={attachment} attachment={attachment} opener={opener} />
+);
+
+function Reading({ attachment, opener }: { attachment: RecordId; opener: HTMLElement | null }) {
   const { client, row, close, toList, decide } = useDesk();
   useEffect(
     () => () => {
-      if (opener.isConnected) {
+      if (opener?.isConnected) {
         opener.focus();
       } else {
         toList();
@@ -98,9 +125,7 @@ function Bytes({ answer, title }: { answer: Attachment; title: string }) {
               type="button"
               className="text-button"
               aria-label={said.openOf(title)}
-              onClick={({ currentTarget }) =>
-                dialog(<Reading attachment={attachment} opener={currentTarget} />)
-              }
+              onClick={({ currentTarget }) => dialog(reading(attachment, currentTarget))}
             >
               {said.open}
             </button>

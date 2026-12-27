@@ -1,6 +1,18 @@
 import { describe, expect, test } from "vitest";
 import { recordId } from "../../test/rows.ts";
-import { extended, found, moved, nothing, only, spanOf, stepOf, toggled } from "./selection.ts";
+import {
+  extended,
+  found,
+  isAmong,
+  moved,
+  nothing,
+  only,
+  opening,
+  soleOf,
+  spanOf,
+  stepOf,
+  toggled,
+} from "./selection.ts";
 
 const row = (index: number) => ({ record: recordId(index), index });
 
@@ -44,6 +56,79 @@ describe("a selection", () => {
     const wide = extended(from, row(8), [5, 6, 7, 8].map(recordId));
     expect(found(wide, { record: recordId(8), index: 2 })).toMatchObject({ anchor: 5 });
   });
+});
+
+test("a row is among the selected rows when it is one of several", () => {
+  const two = toggled(only(row(3)), row(5));
+  expect([isAmong(two, recordId(3)), isAmong(two, recordId(5))]).toEqual([true, true]);
+  expect(isAmong(two, recordId(7))).toBe(false);
+  expect(isAmong(only(row(3)), recordId(3))).toBe(false);
+  expect(isAmong(nothing, recordId(3))).toBe(false);
+});
+
+describe("a wish to open a row", () => {
+  const made = () => {
+    const at: { place: number | null | undefined; isLatest: boolean } = {
+      place: undefined,
+      isLatest: true,
+    };
+    const { wish, hear } = opening(
+      recordId(3),
+      () => at.isLatest,
+      () => at.place,
+    );
+    const said: string[] = [];
+    const told = (place: number | null | undefined) => {
+      at.place = place;
+      hear();
+      said.push(wish.standing());
+    };
+    return { at, wish, told, said };
+  };
+
+  test("waits while the list has not said where its row is, also when it asks again", () => {
+    const { wish, told, said } = made();
+    expect(wish.standing()).toBe("waiting");
+    for (const place of [3, undefined, 4, undefined]) {
+      told(place);
+    }
+    expect(said).toEqual(["allowed", "waiting", "allowed", "waiting"]);
+  });
+
+  test("is gone for good once its row left the list or another input came", () => {
+    const left = made();
+    for (const place of [3, null, 3]) {
+      left.told(place);
+    }
+    expect(left.said).toEqual(["allowed", "gone", "gone"]);
+    const later = made();
+    later.told(3);
+    later.at.isLatest = false;
+    expect(later.wish.standing()).toBe("gone");
+    later.at.isLatest = true;
+    expect(later.wish.standing()).toBe("gone");
+  });
+
+  test("tells who waits for it at each answer, until they stop", () => {
+    const { wish, told } = made();
+    let times = 0;
+    const stop = wish.heard(() => {
+      times += 1;
+    });
+    told(undefined);
+    told(3);
+    stop();
+    told(4);
+    expect(times).toBe(2);
+  });
+});
+
+test("the key Enter has a row to open when one row alone is selected", () => {
+  const one = only(row(3));
+  expect(soleOf(one)).toBe(recordId(3));
+  expect(soleOf(moved(one, row(7)))).toBe(recordId(3));
+  expect(soleOf(toggled(one, row(5)))).toBeNull();
+  expect(soleOf(nothing)).toBeNull();
 });
 
 test("a key leads to a row that is there", () => {

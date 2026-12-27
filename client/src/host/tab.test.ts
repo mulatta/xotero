@@ -348,6 +348,26 @@ describe("a screen", () => {
     expect(shown.seen.length - length).toBeLessThanOrEqual(1);
   });
 
+  test("that needs a current answer reads none while it is asked again, and hears each", async () => {
+    const one = await tab();
+    quiet();
+    const tags = { ask: "tags", library: home, scope: "all" } as const;
+    const current = one.client.watch(tags, true);
+    const seen: unknown[] = [];
+    current.subscribe(() => seen.push(current.get()));
+    const shown = watching(one, tags);
+    await until(() => seen.length === 1 && shown.seen.length === 1);
+    air.drops = (message) =>
+      message.is === "answered" && JSON.stringify(message.reply).startsWith('{"answer"');
+    await one.client.edit(home, title("A title"));
+    await pass(1_000);
+    expect(current.get()).toBeUndefined();
+    expect(shown.get()).toEqual(seen[0]);
+    air.drops = () => false;
+    await until(() => seen.length === 2);
+    expect(seen[1]).toEqual(seen[0]);
+  });
+
   test("finds out at the next heartbeat that it missed a change", async () => {
     const one = await tab();
     const shown = watching(one, { ask: "record", library: home, record: item });

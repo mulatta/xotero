@@ -33,6 +33,9 @@ import { options, report, Stage, synced } from "./stage.ts";
 declare global {
   interface Window {
     bytes?: string;
+    held?: string[];
+    keeps?: (name: string) => boolean;
+    letGo?: (name: string) => void;
     lost?: string[];
     ran?: string[];
     seen?: Set<string>;
@@ -56,6 +59,15 @@ const names = [
   "a full item",
   "quick hands",
   "a file in the reader",
+  "a click beside a menu",
+  "a double click on an entry",
+  "a late answer after a double click",
+  "a text that comes after a double click",
+  "a click after a key that waits",
+  "a key that waits for its row",
+  "a row that moves while its file waits",
+  "a click after a save that waits",
+  "a click after the sidebar waits",
   "a press while the page changes",
   "a text that is not saved",
   "a text in a tab that slept through a sign-out",
@@ -2142,11 +2154,27 @@ async function read(tab: Tab, marks: number): Promise<void> {
   await until(`${marks} marks in the list`, async () => (await marksOf(tab).count()) === marks);
 }
 
+async function highlight(tab: Tab): Promise<void> {
+  await tab
+    .getByRole("toolbar", { name: "Tools" })
+    .getByRole("button", { name: "Highlight", exact: true })
+    .click();
+  const [left, top, width] = await tab.locator('.page[data-page="0"]').evaluate((page) => {
+    const { left, top, width } = page.getBoundingClientRect();
+    return [left, top, width] as const;
+  });
+  const point = width / 612;
+  await tab.mouse.move(left + 73 * point, top + 68 * point);
+  await tab.mouse.down();
+  await tab.mouse.move(left + 150 * point, top + 68 * point, { steps: 6 });
+  await tab.mouse.up();
+}
+
 async function inReader(at: Trial): Promise<void> {
   const [one, other] = at.devices as [Device, Device];
   const tab = await one.open(at.user);
   await synced(tab);
-  const { keyboard, mouse } = tab;
+  const { keyboard } = tab;
   const pane = paneOf(tab);
   const isBack = (device: Tab, how: string) =>
     until(`the focus on the button that opened the file, ${how}`, () =>
@@ -2169,19 +2197,7 @@ async function inReader(at: Trial): Promise<void> {
   await pane.getByRole("button", { name: "Open Rivers.pdf" }).click();
   await watchFocus(tab);
   await read(tab, 0);
-  await tab
-    .getByRole("toolbar", { name: "Tools" })
-    .getByRole("button", { name: "Highlight", exact: true })
-    .click();
-  const [left, top, width] = await tab.locator('.page[data-page="0"]').evaluate((page) => {
-    const { left, top, width } = page.getBoundingClientRect();
-    return [left, top, width] as const;
-  });
-  const point = width / 612;
-  await mouse.move(left + 73 * point, top + 68 * point);
-  await mouse.down();
-  await mouse.move(left + 150 * point, top + 68 * point, { steps: 6 });
-  await mouse.up();
+  await highlight(tab);
   await read(tab, 1);
   await at.picture(tab, "9-reader");
   await tab.getByRole("button", { name: "Close the file" }).click();
@@ -2244,6 +2260,931 @@ async function inReader(at: Trial): Promise<void> {
     await press(device, "Trash");
     await shows(device);
   }
+}
+
+async function besideMenu(at: Trial): Promise<void> {
+  const { send } = await program(at.user);
+  const item = newId<RecordId>();
+  await send(
+    { type: "collection.create", collection: newId(), parent: null, values: { name: "Rack" } },
+    { type: "collection.create", collection: newId(), parent: null, values: { name: "Shelf" } },
+    { type: "item.create", item, values: { type: "book", title: "Alpha" } },
+    { type: "item.create", item: newId(), values: { type: "book", title: "Beta" } },
+    { type: "item.create", item: newId(), values: { type: "book", title: "Gamma to go" } },
+    { type: "item.tag", item, tag: "old", present: true, base: null },
+  );
+  const tab = await at.device(0).open(at.user);
+  await synced(tab);
+  await shows(tab, "Alpha", "Beta", "Gamma to go");
+  const { keyboard } = tab;
+  const menu = tab.getByRole("menu");
+  const menuOf = (name: string) => tab.getByRole("menu", { name, exact: true });
+  const button = (name: string) => tab.getByRole("button", { name, exact: true });
+  const closes = async (about: string) => {
+    await at.becomesEqual(() => menu.count(), 0, `${about} closes the menu`, "look");
+    await searchOf(tab).click();
+    await menu.waitFor({ state: "hidden" });
+  };
+  const escapes = async (name: string) => {
+    await keyboard.press("Escape");
+    await menu.waitFor({ state: "hidden" });
+    await until(`the focus on ${name} after Escape`, () => focusIsAt(tab, name));
+  };
+  const rows = menuOf("Actions for the selection");
+  const list = "Entries in All entries";
+
+  await lineOf(tab, "Beta").click({ button: "right" });
+  await rows.waitFor();
+  await lineOf(tab, "Alpha").click();
+  await closes("a click on another row");
+  await at.becomesEqual(
+    () => selectedOf(tab),
+    ["Alpha"],
+    "a click beside the menu selects its row",
+  );
+  await lineOf(tab, "Beta").click({ button: "right" });
+  await rows.waitFor();
+  await gridOf(tab).getByRole("button", { name: "Year" }).click();
+  await closes("a click on the head of the list");
+  await gridOf(tab).getByRole("button", { name: "Title" }).click();
+  await shows(tab, "Alpha", "Beta", "Gamma to go");
+
+  await lineOf(tab, "Gamma to go").click({ button: "right" });
+  await rows.waitFor();
+  await lineOf(tab, "Beta").click({ button: "right" });
+  await at.becomesEqual(() => selectedOf(tab), ["Beta"], "a right click on another row selects it");
+  await rows.waitFor();
+  at.equal(await menu.count(), 1, "a right click on another row leaves one menu");
+  await escapes(list);
+  await lineOf(tab, "Gamma to go").click({ button: "right" });
+  await rows.waitFor();
+  await lineOf(tab, "Beta").click({ button: "right" });
+  await choose(tab, "Move to the trash");
+  await shows(tab, "Alpha", "Gamma to go");
+  await until("the focus on the list after a choice", () => focusIsAt(tab, list));
+  for (const key of ["Shift+F10", "ContextMenu"]) {
+    await keyboard.press(key);
+    await rows.waitFor();
+    await escapes(list);
+  }
+  await at.becomesEqual(() => selectedOf(tab), ["Gamma to go"], "the next row is selected");
+  await keyboard.press("ContextMenu");
+  await rows.waitFor();
+  await keyboard.press("End");
+  await keyboard.press("Enter");
+  await shows(tab, "Alpha");
+  await until("the focus on the list after a choice by keys", () => focusIsAt(tab, list));
+
+  const kinds = menuOf("New item or file");
+  await button("New item or file").click();
+  await kinds.waitFor();
+  await button("New item or file").click();
+  await closes("a second click on the button of a menu");
+  await button("New item or file").click();
+  await kinds.waitFor();
+  await button("All entries").click();
+  await closes("a click beside the menu of a button");
+  await button("New item or file").click();
+  await kinds.waitFor();
+  await escapes("New item or file");
+
+  const shelf = menuOf("Actions for Shelf");
+  await shelfOf(tab, "Shelf").click({ button: "right" });
+  await shelf.waitFor();
+  await shelfOf(tab, "Shelf").click();
+  await closes("a click on the collection of the menu");
+  await shelfOf(tab, "Shelf").click({ button: "right" });
+  await shelf.waitFor();
+  await shelfOf(tab, "Rack").click({ button: "right" });
+  await menuOf("Actions for Rack").waitFor();
+  at.equal(await menu.count(), 1, "a right click on another collection leaves one menu");
+  await escapes("Rack");
+  const name = tab.getByRole("dialog").getByLabel("Name");
+  const renames = (collection: string, about: string) =>
+    at.becomesEqual(() => name.inputValue(), collection, about, "look");
+  await shelfOf(tab, "Shelf").click({ button: "right" });
+  await shelf.waitFor();
+  await shelfOf(tab, "Rack").click({ button: "right" });
+  await choose(tab, "Rename");
+  await renames("Rack", "the menu of the second collection renames the second");
+  await name.fill("Stand");
+  await press(tab, "Save");
+  await shelfOf(tab, "Stand").waitFor();
+  at.equal(
+    [await shelfOf(tab, "Shelf").count(), await shelfOf(tab, "Rack").count()],
+    [1, 0],
+    "the first collection keeps its name",
+  );
+  await shelfOf(tab, "Shelf").focus();
+  await keyboard.press("Shift+F10");
+  await shelf.waitFor();
+  await escapes("Shelf");
+  await keyboard.press("ContextMenu");
+  await shelf.waitFor();
+  await keyboard.press("ArrowDown");
+  await keyboard.press("Enter");
+  await renames("Shelf", "the menu that a key opened renames its collection");
+  await press(tab, "Cancel");
+  await shelfOf(tab, "Shelf").getByRole("button", { name: "Actions for Shelf" }).click();
+  await shelf.waitFor();
+  await shelfOf(tab, "Stand").click();
+  await closes("a click on another collection");
+  await button("All entries").click();
+  await shows(tab, "Alpha");
+
+  const old = button("old, 1 item");
+  const colours = menuOf("Colour of old");
+  await old.click({ button: "right" });
+  await colours.waitFor();
+  await old.click();
+  await closes("a click on the tag of the menu");
+  await shows(tab, "Alpha");
+  await old.focus();
+  await keyboard.press("ContextMenu");
+  await colours.waitFor();
+  await escapes("old, 1 item");
+  await old.click({ button: "right" });
+  await choose(tab, "Green");
+  await tab.getByText("The colour of old is changed").waitFor();
+  await until("the focus on the tag after a choice", () => focusIsAt(tab, "old, 1 item"));
+}
+
+const mayHold = (device: Device): Promise<void> =>
+  device.context.addInitScript(() => {
+    const { postMessage } = BroadcastChannel.prototype;
+    const kept: { name: string; send: () => void }[] = [];
+    window.held = [];
+    BroadcastChannel.prototype.postMessage = function (message) {
+      const { do: work, question } = message?.ask ?? {};
+      const names = [work, question?.ask, `${question?.ask} ${question?.record}`];
+      const name = window.held?.find((held) => names.includes(held));
+      if (name === undefined) {
+        postMessage.call(this, message);
+      } else {
+        kept.push({ name, send: () => postMessage.call(this, message) });
+      }
+    };
+    window.keeps = (name) => kept.some((one) => one.name === name);
+    window.letGo = (name) => {
+      window.held = (window.held ?? []).filter((held) => held !== name);
+      for (const { send } of kept.filter((one) => one.name === name)) {
+        send();
+      }
+      kept.splice(0, kept.length, ...kept.filter((one) => one.name !== name));
+    };
+  });
+
+const hold = (tab: Tab, name: string) => tab.evaluate((name) => void window.held?.push(name), name);
+const letGo = (tab: Tab, name: string) => tab.evaluate((name) => window.letGo?.(name), name);
+const keeps = (tab: Tab, name: string) =>
+  until(`a request of the kind ${name} that waits`, () =>
+    tab.evaluate((name) => window.keeps?.(name) === true, name),
+  );
+
+async function withFiles(
+  at: Trial,
+  prepare?: (device: Device) => Promise<void>,
+  more: readonly Sent[] = [],
+) {
+  const { send } = await program(at.user);
+  await send(
+    { type: "item.create", item: newId(), values: { type: "book", title: "Bare" } },
+    { type: "note.create", note: newId(), parent: null, values: { text: "<p>Loose words</p>" } },
+    ...more,
+  );
+  const device = at.device(0);
+  await device.launch();
+  await prepare?.(device);
+  const tab = await device.newTab();
+  await device.signIn(tab, at.user);
+  await synced(tab);
+  const pane = paneOf(tab);
+  const reader = tab.getByRole("dialog");
+  const closeFile = async () => {
+    await tab.getByRole("button", { name: "Close the file" }).click();
+    await until("the focus on the list after the file", () =>
+      gridOf(tab).evaluate((grid) => grid === document.activeElement),
+    );
+  };
+  const opensNothing = async (about: string) => {
+    await sleep(500);
+    const opened = await reader.count();
+    at.equal(opened, 0, `${about} opens nothing`);
+    if (opened > 0) {
+      await closeFile();
+    }
+  };
+  const opens = async (about: string, name = "Rivers.pdf") => {
+    await at.becomesEqual(() => tab.getByRole("dialog", { name }).count(), 1, about, "look");
+    if ((await reader.count()) > 0) {
+      await closeFile();
+    }
+  };
+  await create(tab, "Article", "Rivers");
+  for (const file of [
+    { name: "Notes.txt", mimeType: "text/plain", buffer: Buffer.from("Plain words") },
+    paper("Old.pdf", "Words of an old file"),
+    paper("Rivers.pdf", "The word is estuary"),
+  ]) {
+    await pane.locator("input[type=file]").setInputFiles([file]);
+    await pane.getByRole("button", { name: `Download ${file.name}` }).waitFor();
+  }
+  await press(tab, "Move Old.pdf to the trash");
+  await pane.getByRole("button", { name: "Open Old.pdf" }).waitFor({ state: "hidden" });
+  const alone = paper("Lone.pdf", "A word that stands alone");
+  await tab.locator(".library > input[type=file]").setInputFiles([alone]);
+  await lineOf(tab, "Lone.pdf").waitFor();
+  return { device, tab, pane, reader, closeFile, opensNothing, opens };
+}
+
+const isIn = (place: Locator) =>
+  place.evaluate((place) => place.contains(document.activeElement)).catch(() => false);
+
+async function doubleClick(at: Trial): Promise<void> {
+  const { tab, pane, reader, closeFile, opensNothing, opens } = await withFiles(at);
+  const { keyboard } = tab;
+  const goesTo = (about: string, isThere: () => Promise<boolean>) =>
+    at.becomes(isThere, (is) => is, about, "look");
+
+  await lineOf(tab, "Rivers").dblclick();
+  await until("a file after a double click", async () => (await reader.count()) === 1, "look");
+  await read(tab, 0);
+  await closeFile();
+  await lineOf(tab, "Lone.pdf").dblclick();
+  await tab.getByRole("dialog", { name: "Lone.pdf" }).waitFor();
+  await closeFile();
+
+  for (const key of ["Control", "Shift"]) {
+    await lineOf(tab, "Rivers").click();
+    await lineOf(tab, "Rivers").dblclick({ modifiers: [key] });
+    await opensNothing(`a double click with ${key}`);
+  }
+  await lineOf(tab, "Bare").click({ modifiers: ["Control"] });
+  await tab.getByText("2 selected").waitFor();
+  await lineOf(tab, "Rivers").dblclick({ modifiers: ["Control"] });
+  await tab.getByText("2 selected").waitFor();
+  await opensNothing("a double click with Control on one of two selected rows");
+  await keyboard.press("Enter");
+  await opensNothing("the key Enter with two selected rows");
+  at.equal(await isIn(gridOf(tab)), true, "the key Enter with two selected rows keeps the focus");
+  await lineOf(tab, "Rivers").dblclick();
+  await at.becomesEqual(() => selectedOf(tab), ["Rivers"], "a double click selects its row");
+  await opensNothing("a double click on one of two selected rows");
+  await lineOf(tab, "Rivers").click();
+  await gridOf(tab).getByRole("button", { name: "Title" }).dblclick();
+  await opensNothing("a double click on the head");
+  await shows(tab, "Bare", "Lone.pdf", "Loose words", "Rivers");
+
+  await gridOf(tab).focus();
+  await keyboard.press("Control+Enter");
+  await opensNothing("the key Enter with Control");
+  await gridOf(tab).focus();
+  await keyboard.press("Enter");
+  await opens("the key Enter opens the PDF of the selected item");
+  await tabUntil(tab, "Type");
+  at.equal(await isIn(pane), true, "the key Tab leads from the list into the entry");
+
+  await lineOf(tab, "Loose words").dblclick();
+  await until("the focus in the editor of a note", () => isIn(editorOf(tab)));
+  await keyboard.type("Typed after a double click. ");
+  await atServer("Typed after a double click");
+  await lineOf(tab, "Loose words").click();
+  await keyboard.press("Enter");
+  await goesTo("the key Enter puts the focus into the editor of a note", () => isIn(editorOf(tab)));
+  await lineOf(tab, "Bare").dblclick();
+  await until("the focus in the entry of an item without a file", () => isIn(pane));
+  at.equal(
+    await focusIsAt(tab, "Type"),
+    true,
+    "an item without a file gets the focus in its entry",
+  );
+  await opensNothing("a double click on an item without a file");
+  await lineOf(tab, "Bare").click();
+  await keyboard.press("Enter");
+  await goesTo("the key Enter puts the focus into the entry of an item without a file", () =>
+    focusIsAt(tab, "Type"),
+  );
+  await select(tab, "Rivers");
+  await press(tab, "Move Rivers.pdf to the trash");
+  await pane.getByRole("button", { name: "Open Rivers.pdf" }).waitFor({ state: "hidden" });
+  await lineOf(tab, "Bare").click();
+  await lineOf(tab, "Rivers").dblclick();
+  await until("the focus in the entry of an item whose PDFs are in the trash", () => isIn(pane));
+  await opensNothing("a double click on an item whose PDFs are in the trash");
+
+  for (const title of ["Bare", "Loose words"]) {
+    await lineOf(tab, title).click();
+    await press(tab, "Move to the trash");
+    await lineOf(tab, title).waitFor({ state: "detached" });
+  }
+  await press(tab, "Trash");
+  const onEntry = () => focusIsAt(tab, "The selected entry");
+  for (const title of ["Loose words", "Bare"]) {
+    await lineOf(tab, title).dblclick();
+    await goesTo(`a double click puts the focus on the entry of ${title} in the trash`, onEntry);
+  }
+  await lineOf(tab, "Bare").click();
+  await keyboard.press("Enter");
+  await goesTo("the key Enter puts the focus on an entry in the trash", onEntry);
+
+  await press(tab, "All entries");
+  await select(tab, "Rivers");
+  await pane.getByRole("button", { name: "Add a creator", exact: true }).click();
+  await pane.getByLabel("Given name of creator 1").fill("Solo");
+  await pane.getByLabel("Given name of creator 1").press("Enter");
+  await pane.getByText("A creator with a given name also needs a family name.").waitFor();
+  await press(tab, "Move to the trash");
+  await lineOf(tab, "Rivers").waitFor({ state: "detached" });
+  await press(tab, "Trash");
+  await lineOf(tab, "Rivers").dblclick();
+  await goesTo("a double click passes over a control that takes no input", () =>
+    focusIsAt(tab, "Family name of creator 1"),
+  );
+}
+
+async function lateAfterDoubleClick(at: Trial): Promise<void> {
+  const { tab, pane, reader, closeFile, opensNothing } = await withFiles(at, mayHold);
+  const marks = (about: string, wanted: number) =>
+    at.becomesEqual(() => marksOf(tab).count(), wanted, about, "look");
+  const drawn = tab.locator('.page[data-page="0"][data-drawn] p.only-read');
+  await select(tab, "Rivers");
+  const below = pane.locator("[data-child]").filter({ hasText: "Notes.txt" });
+  const notes = `record ${await below.getAttribute("data-child")}`;
+  const rivers = `record ${await lineOf(tab, "Rivers").getAttribute("data-record")}`;
+  const loose = `record ${await lineOf(tab, "Loose words").getAttribute("data-record")}`;
+  const asks = async (held: string, title = "Rivers") => {
+    await lineOf(tab, "Bare").click();
+    await hold(tab, held);
+    await lineOf(tab, title).dblclick();
+  };
+
+  await asks(rivers);
+  for (const selected of [2, 1]) {
+    await lineOf(tab, "Bare").click({ modifiers: ["Control"] });
+    await until(
+      `${selected} selected rows`,
+      async () => (await selectedOf(tab)).length === selected,
+    );
+  }
+  await letGo(tab, rivers);
+  await until("the entry of the row beside the list", async () => {
+    const title = pane.getByLabel("Title", { exact: true });
+    return (await title.count()) > 0 && (await title.first().inputValue()) === "Rivers";
+  });
+  await opensNothing("a double click on a row that was then selected with another");
+
+  await asks(notes);
+  await pane.getByRole("button", { name: "Download Rivers.pdf" }).waitFor();
+  await tab.keyboard.press("Tab");
+  await until("the focus after the key Tab", () => focusIsAt(tab, "Title"));
+  await letGo(tab, notes);
+  await pane.getByRole("button", { name: "Download Notes.txt" }).waitFor();
+  await opensNothing("a double click before another key");
+  at.equal(await focusIsAt(tab, "Title"), true, "the focus stays where the key Tab put it");
+  await lineOf(tab, "Bare").click();
+  await hold(tab, notes);
+  await lineOf(tab, "Rivers").click();
+  await tab.keyboard.press("Enter");
+  await tab.keyboard.press("Control+ArrowDown");
+  await letGo(tab, notes);
+  await opensNothing("the key Enter before another key of the list");
+
+  await asks(notes);
+  await lineOf(tab, "Lone.pdf").dblclick();
+  await tab.getByRole("dialog", { name: "Lone.pdf" }).waitFor();
+  await drawn.waitFor({ state: "attached" });
+  await letGo(tab, notes);
+  await highlight(tab);
+  await marks("a highlight in the file of the later double click", 1);
+  at.equal(
+    await reader.getAttribute("aria-label"),
+    "Lone.pdf",
+    "the reader keeps the file of the later double click",
+  );
+  await closeFile();
+  await lineOf(tab, "Lone.pdf").dblclick();
+  await drawn.waitFor({ state: "attached" });
+  await marks("the highlight is below the file of the later double click", 1);
+  await closeFile();
+  await lineOf(tab, "Rivers").dblclick();
+  await drawn.waitFor({ state: "attached" });
+  await marks("the file of the earlier double click has no highlight", 0);
+  await closeFile();
+
+  await asks(rivers);
+  await sleep(300);
+  await letGo(tab, rivers);
+  await at.becomesEqual(
+    () => reader.count(),
+    1,
+    "a double click opens the file of an entry that answers late",
+    "look",
+  );
+  await closeFile();
+  await asks(loose, "Loose words");
+  await sleep(300);
+  await letGo(tab, loose);
+  await until("the focus in the editor of a note that answers late", () => isIn(editorOf(tab)));
+  await tab.keyboard.type("Typed after a late answer. ");
+  await atServer("Typed after a late answer");
+}
+
+async function lateTextAfterDoubleClick(at: Trial): Promise<void> {
+  const note = newId<RecordId>();
+  const text = `<p>A long note</p>${"<p>Words of a long note.</p>".repeat(2_600)}`;
+  const { send } = await program(at.user);
+  await send({ type: "note.create", note, parent: null, values: { text } });
+  const device = at.device(0);
+  await device.launch();
+  const held: (() => Promise<void>)[] = [];
+  let isHeld = true;
+  await device.context.route("**/notes/*/text", (asked) => {
+    const go = () => asked.continue();
+    if (isHeld) {
+      held.push(go);
+    } else {
+      void go();
+    }
+  });
+  const tab = await device.newTab();
+  await device.signIn(tab, at.user);
+  const line = tab.locator(`tr[data-record="${note}"]`);
+  await line.waitFor();
+  await until("the question for the text of the note", async () => held.length > 0, "sync");
+  await line.dblclick();
+  await paneOf(tab).getByText("on its way").waitFor();
+  await sleep(300);
+  isHeld = false;
+  for (const go of held.splice(0)) {
+    await go();
+  }
+  await at.becomes(
+    () => isIn(editorOf(tab)),
+    (is) => is,
+    "a double click puts the focus into the editor of a note whose text comes after it",
+    "look",
+  );
+  if (await isIn(editorOf(tab))) {
+    await tab.keyboard.type("Typed after the text came. ");
+    await atServer("Typed after the text came");
+  }
+}
+
+async function withWaiting(at: Trial, more: readonly Sent[] = []) {
+  const made = await withFiles(at, mayHold, more);
+  const { tab } = made;
+  const rivers = await lineOf(tab, "Rivers").getAttribute("data-record");
+  const bare = await lineOf(tab, "Bare").getAttribute("data-record");
+  const stays = async (titles: readonly string[], about: string) => {
+    await sleep(500);
+    at.equal(await selectedOf(tab), titles, about);
+  };
+  const begin = async () => {
+    await gridOf(tab).evaluate((grid) => {
+      grid.scrollTop = 0;
+    });
+    await lineOf(tab, "Rivers").click();
+    await select(tab, "Bare");
+  };
+  const asks = async () => {
+    await hold(tab, `record ${rivers}`);
+    await lineOf(tab, "Rivers").dblclick();
+  };
+  const answers = () => letGo(tab, `record ${rivers}`);
+  return { ...made, bare, stays, begin, asks, answers };
+}
+
+async function clickAfterKey(at: Trial): Promise<void> {
+  const { tab, pane, opensNothing, opens, begin, asks, answers } = await withWaiting(
+    at,
+    books(...Array.from({ length: 160 }, (_, n) => `T${String(n).padStart(3, "0")}`)),
+  );
+  const { keyboard } = tab;
+  const waits = async (then: () => Promise<void>) => {
+    await begin();
+    await hold(tab, "ids");
+    await keyboard.press("End");
+    await keyboard.press("Enter");
+    await then();
+    await letGo(tab, "ids");
+  };
+
+  await begin();
+  await hold(tab, "ids");
+  await keyboard.press("End");
+  await keyboard.press("Enter");
+  await letGo(tab, "ids");
+  await until("the entry of the last row beside the list", async () => {
+    const title = pane.getByLabel("Title", { exact: true });
+    return (await title.count()) > 0 && (await title.first().inputValue()) === "T159";
+  });
+  await at.becomes(
+    () => focusIsAt(tab, "Type"),
+    (is) => is,
+    "the key Enter after the key End opens the row that End selects",
+    "look",
+  );
+  await waits(() => lineOf(tab, "Rivers").click());
+  await opensNothing("the key Enter before a click on another row");
+  at.equal(await selectedOf(tab), ["Rivers"], "a click after the key End keeps its row");
+  await waits(asks);
+  await answers();
+  await opens("a double click opens its file when the keys End and Enter before it end after it");
+  await select(tab, "Rivers");
+  const below = pane.locator("[data-child]").filter({ hasText: "Notes.txt" });
+  const notes = `record ${await below.getAttribute("data-child")}`;
+  await begin();
+  await hold(tab, notes);
+  await hold(tab, "ids");
+  await keyboard.press("End");
+  await keyboard.press("Enter");
+  await lineOf(tab, "Rivers").dblclick();
+  await keeps(tab, notes);
+  await hold(tab, "place");
+  await letGo(tab, "ids");
+  await sleep(500);
+  await letGo(tab, notes);
+  await opens("a double click opens its file when the key Enter before it ends after it");
+  await letGo(tab, "place");
+}
+
+async function rowFarAway(at: Trial): Promise<void> {
+  const { device, tab, pane, opens, opensNothing, begin } = await withWaiting(
+    at,
+    books(...Array.from({ length: 160 }, (_, n) => `T${String(n).padStart(3, "0")}`)),
+  );
+  await select(tab, "Rivers");
+  const below = pane.locator("[data-child]").filter({ hasText: "Notes.txt" });
+  const notes = `record ${await below.getAttribute("data-child")}`;
+  const file = pane.locator("[data-child]").filter({ hasText: "Rivers.pdf" });
+  const pdf = `record ${await file.getAttribute("data-child")}`;
+  const other = await device.newTab();
+  await isOpen(other);
+  const waits = async () => {
+    await begin();
+    await hold(tab, notes);
+    await lineOf(tab, "Rivers").dblclick();
+    await keeps(tab, notes);
+  };
+
+  await waits();
+  await gridOf(tab).evaluate((grid) => {
+    grid.scrollTop = grid.scrollHeight;
+  });
+  await lineOf(tab, "Rivers").waitFor({ state: "detached" });
+  await letGo(tab, notes);
+  await opens("a double click opens its row after the list is scrolled away from it");
+
+  await waits();
+  await select(other, "Rivers");
+  await write(other, "Title", "Zz Rivers");
+  await until("the new title in the list", async () => !(await titlesOf(tab)).includes("Rivers"));
+  await letGo(tab, notes);
+  await opens("a double click opens its row after another tab moves it to the end of the list");
+  await write(other, "Title", "Rivers");
+
+  const narrows = async (words: string) => {
+    await begin();
+    await hold(tab, notes);
+    await hold(tab, "list");
+    await searchOf(tab).fill(words);
+    await lineOf(tab, "Rivers").dblclick();
+    await keeps(tab, notes);
+  };
+  await narrows("Rivers");
+  await letGo(tab, "list");
+  await shows(tab, "Rivers");
+  await letGo(tab, notes);
+  await opens("a double click opens its row when the words before it keep the row");
+  await searchOf(tab).fill("");
+  await begin();
+  await select(tab, "Rivers");
+  await pane.getByRole("button", { name: "Download Rivers.pdf" }).waitFor();
+  await quiet(tab);
+  await hold(tab, "list");
+  await searchOf(tab).fill("Rivers");
+  await hold(tab, pdf);
+  await lineOf(tab, "Rivers").dblclick();
+  await keeps(tab, pdf);
+  await sleep(300);
+  await hold(tab, "place");
+  await letGo(tab, "list");
+  await shows(tab, "Rivers");
+  await letGo(tab, pdf);
+  await sleep(300);
+  await letGo(tab, "place");
+  await opens(
+    "a double click opens its row when its place in the order of new words follows its file",
+  );
+  await searchOf(tab).fill("");
+  await narrows("T00");
+  await hold(tab, "place");
+  await letGo(tab, "list");
+  await shows(tab, ...Array.from({ length: 10 }, (_, n) => `T00${n}`));
+  await letGo(tab, notes);
+  await opensNothing("a double click on a row that the words before it take out");
+  await letGo(tab, "place");
+  await searchOf(tab).fill("");
+}
+
+async function keyAfterItsRow(at: Trial): Promise<void> {
+  const [shelf, zeta] = [newId<RecordId>(), newId<RecordId>()];
+  const { device, tab, pane, opensNothing, begin } = await withWaiting(at, [
+    { type: "collection.create", collection: shelf, parent: null, values: { name: "Shelf" } },
+    { type: "item.create", item: zeta, values: { type: "book", title: "Zeta" } },
+    { type: "item.collect", item: zeta, collection: shelf, present: true, base: null },
+  ]);
+  const { keyboard } = tab;
+  const search = searchOf(tab);
+  await select(tab, "Rivers");
+  const file = pane.locator("[data-child]").filter({ hasText: "Rivers.pdf" });
+  const pdf = `record ${await file.getAttribute("data-child")}`;
+  const narrows = async () => {
+    await begin();
+    await lineOf(tab, "Rivers").click({ modifiers: ["Control"] });
+    await tab.getByText("2 selected").waitFor();
+    await hold(tab, "ids");
+    await search.fill("s");
+    await keeps(tab, "ids");
+  };
+
+  await narrows();
+  await gridOf(tab).focus();
+  await keyboard.press("Enter");
+  await letGo(tab, "ids");
+  await opensNothing("the key Enter on two rows, before the list takes out one of them,");
+  await search.fill("");
+  await narrows();
+  await hold(tab, "place");
+  await letGo(tab, "ids");
+  await keeps(tab, "place");
+  await lineOf(tab, "Loose words").click();
+  await keyboard.press("Enter");
+  await letGo(tab, "place");
+  await at.becomes(
+    () => isIn(editorOf(tab)),
+    (is) => is,
+    "the key Enter opens the row that was clicked while the list took out another",
+    "look",
+  );
+  await opensNothing("the key Enter after a click while the list takes out a row");
+  at.equal(await selectedOf(tab), ["Loose words"], "a click while the list takes out a row stays");
+  await search.fill("");
+  await narrows();
+  await hold(tab, "place");
+  await letGo(tab, "ids");
+  await keeps(tab, "place");
+  await search.fill("sx");
+  await shows(tab);
+  await letGo(tab, "place");
+  await at.becomesEqual(
+    () => paneOf(tab).getByText("Select an entry to see it here.").count(),
+    1,
+    "the list takes out of the selection what a later order no longer has",
+  );
+  await search.fill("");
+
+  for (const isAlone of [false, true]) {
+    await select(tab, "Bare");
+    await lineOf(tab, "Rivers").click({ modifiers: ["Control"] });
+    await tab.getByText("2 selected").waitFor();
+    if (isAlone) {
+      await lineOf(tab, "Rivers").click({ modifiers: ["Control"] });
+      await until("Bare alone selected", async () => (await selectedOf(tab)).join() === "Bare");
+    }
+    await hold(tab, "ids");
+    await lineOf(tab, "Rivers").click({ modifiers: ["Shift"] });
+    await keeps(tab, "ids");
+    await keyboard.press("Enter");
+    await letGo(tab, "ids");
+    await at.becomesEqual(
+      () => selectedOf(tab),
+      ["Rivers"],
+      "a click with Shift selects its range",
+    );
+    await opensNothing(
+      `the key Enter on ${isAlone ? "an item without a file" : "two rows"}, before a click with Shift selects Rivers,`,
+    );
+  }
+
+  const collects = async (on: Tab) => {
+    await press(on, "Add to collection");
+    await on.getByRole("option", { name: "Shelf", exact: true }).click();
+    await press(on, "Add");
+    await on.getByText("1 item added to Shelf").waitFor();
+  };
+  await select(tab, "Rivers");
+  await collects(tab);
+  await shelfOf(tab, "Shelf").click();
+  await shows(tab, "Rivers", "Zeta");
+  await select(tab, "Rivers");
+  await press(tab, "Remove from the collection Shelf");
+  await shows(tab, "Zeta");
+  await keyboard.press("Escape");
+  await until("the focus on the list that lost its entry", () =>
+    gridOf(tab).evaluate((grid) => grid === document.activeElement),
+  );
+  await keyboard.press("Enter");
+  await opensNothing("the key Enter on an entry that left the list");
+
+  const other = await device.newTab();
+  await isOpen(other);
+  await shelfOf(other, "Shelf").click();
+  const leaves = async () => {
+    await select(other, "Rivers");
+    await press(other, "Remove from the collection Shelf");
+    await shows(tab, "Zeta");
+  };
+  const comesBack = async () => {
+    await press(other, "All entries");
+    await select(other, "Rivers");
+    await collects(other);
+    await shelfOf(other, "Shelf").click();
+    await shows(tab, "Rivers", "Zeta");
+  };
+  const asks = async (how: string) => {
+    await select(tab, "Rivers");
+    await pane.getByRole("button", { name: "Download Rivers.pdf" }).waitFor();
+    await quiet(tab);
+    await hold(tab, pdf);
+    if (how === "the key Enter") {
+      await keyboard.press("Enter");
+    } else {
+      await lineOf(tab, "Rivers").dblclick();
+    }
+    await keeps(tab, pdf);
+  };
+  for (const how of ["the key Enter", "a double click"]) {
+    await collects(tab);
+    await shows(tab, "Rivers", "Zeta");
+    await asks(how);
+    await sleep(300);
+    await hold(tab, "place");
+    await leaves();
+    await letGo(tab, pdf);
+    await opensNothing(
+      `${how} on an entry that leaves the list in another tab while its place waits`,
+    );
+    await letGo(tab, "place");
+    await opensNothing(`${how} on an entry that left the list in another tab, after its place`);
+    await comesBack();
+    await opensNothing(`${how} on an entry that comes back to the list after its place said none`);
+    await asks(how);
+    await leaves();
+    await sleep(300);
+    await letGo(tab, pdf);
+    await opensNothing(`${how} on an entry that leaves the list in another tab before its file`);
+    await comesBack();
+    await select(other, "Rivers");
+    await write(other, "Title", "Rivers anew");
+    await shows(tab, "Rivers anew", "Zeta");
+    await opensNothing(`${how} on an entry that comes back to the list and changes`);
+    await write(other, "Title", "Rivers");
+    await shows(tab, "Rivers", "Zeta");
+    await asks(how);
+    await leaves();
+    await sleep(300);
+    await comesBack();
+    await letGo(tab, pdf);
+    await opensNothing(
+      `${how} on an entry that leaves the list and comes back while its file waits`,
+    );
+    await leaves();
+  }
+}
+
+async function clickAfterSide(at: Trial): Promise<void> {
+  const shelf = newId<RecordId>();
+  const { tab, closeFile, stays, begin, asks, answers } = await withWaiting(at, [
+    { type: "collection.create", collection: shelf, parent: null, values: { name: "Shelf" } },
+  ]);
+  const dialog = tab.getByRole("dialog");
+  const file = tab.getByRole("dialog", { name: "Rivers.pdf" });
+
+  await begin();
+  await press(tab, "New collection");
+  await dialog.getByLabel("Name").fill("Late shelf");
+  await hold(tab, "edit");
+  await press(tab, "Create");
+  await press(tab, "Cancel");
+  await press(tab, "Discard it");
+  await dialog.waitFor({ state: "hidden" });
+  await lineOf(tab, "Rivers").click();
+  await letGo(tab, "edit");
+  await shelfOf(tab, "Late shelf").waitFor();
+  await stays(["Rivers"], "a new collection that is saved after a click does not move the list");
+  await press(tab, "All entries");
+
+  await begin();
+  await hold(tab, `record ${shelf}`);
+  await shelfOf(tab, "Shelf").click({ button: "right" });
+  await choose(tab, "Rename");
+  await asks();
+  await answers();
+  await file.waitFor();
+  await letGo(tab, `record ${shelf}`);
+  await sleep(500);
+  at.equal(
+    await file.count(),
+    1,
+    "a name that is answered after a double click leaves the reader open",
+  );
+  if ((await file.count()) === 0) {
+    await press(tab, "Cancel");
+  } else {
+    await closeFile();
+  }
+
+  await begin();
+  await hold(tab, "edit");
+  await shelfOf(tab, "Shelf").click({ button: "right" });
+  await choose(tab, "Move to the trash");
+  await lineOf(tab, "Loose words").dblclick();
+  await until("the focus in the editor of the note", () => isIn(editorOf(tab)));
+  await letGo(tab, "edit");
+  await shelfOf(tab, "Shelf").waitFor({ state: "detached" });
+  await sleep(500);
+  at.equal(
+    await isIn(editorOf(tab)),
+    true,
+    "a collection that goes to the trash after a double click leaves the focus in the note",
+  );
+}
+
+async function clickAfterSave(at: Trial): Promise<void> {
+  const { tab, pane, bare, opens, stays, begin, asks, answers } = await withWaiting(at);
+  const title = pane.getByLabel("Title", { exact: true });
+  const notes = `select count(*) from cells where field = 'parent' and value = '"${bare}"'`;
+  const noted = (count: number) =>
+    until(
+      `${count} notes at the server`,
+      async () => (await server.sql(notes)) === `${count}`,
+      "sync",
+    );
+  const addNote = async () => {
+    await begin();
+    await hold(tab, "edit");
+    await pane.getByRole("button", { name: "Add a note", exact: true }).click();
+  };
+
+  await addNote();
+  await asks();
+  await letGo(tab, "edit");
+  await noted(1);
+  await answers();
+  await opens("a double click opens its file when the save of a note ends after it");
+
+  await addNote();
+  await title.click();
+  await letGo(tab, "edit");
+  await noted(2);
+  await sleep(500);
+  at.equal(
+    await focusIsAt(tab, "Title"),
+    true,
+    "a note that is saved after a click into its item is not opened",
+  );
+
+  await begin();
+  await hold(tab, "attach");
+  await tab
+    .locator(".library > input[type=file]")
+    .setInputFiles([paper("Late.pdf", "A word that is late"), paper("Later.pdf", "A later word")]);
+  await lineOf(tab, "Late.pdf").waitFor();
+  await asks();
+  await letGo(tab, "attach");
+  await tab.getByText("2 files added").waitFor();
+  await answers();
+  await opens("a double click opens its file when a new file is stored after it");
+
+  for (const [kind, count] of [
+    ["Book", 7],
+    ["Note", 8],
+  ] as const) {
+    await begin();
+    await hold(tab, "edit");
+    await press(tab, "New item or file");
+    await choose(tab, kind);
+    await lineOf(tab, "Rivers").click();
+    await letGo(tab, "edit");
+    await tab.getByText(`${count} entries`).waitFor();
+    await stays(["Rivers"], `a new ${kind} whose save ends after a click is not selected`);
+  }
+
+  await begin();
+  await press(tab, "New item or file");
+  await choose(tab, "Link");
+  const dialog = tab.getByRole("dialog");
+  await dialog.getByLabel("Web address").fill("https://example.org/late");
+  await hold(tab, "edit");
+  await press(tab, "Add");
+  await press(tab, "Cancel");
+  await press(tab, "Discard it");
+  await dialog.waitFor({ state: "hidden" });
+  await lineOf(tab, "Rivers").click();
+  await letGo(tab, "edit");
+  await lineOf(tab, "example.org").waitFor();
+  await stays(["Rivers"], "a new link whose save ends after a click is not selected");
 }
 
 const holdDown = (tab: Tab, button: Locator) =>
@@ -3240,6 +4181,15 @@ const scenarios: Partial<Record<Name, (at: Trial) => Promise<void>>> = {
   "a full item": fullItem,
   "quick hands": quickHands,
   "a file in the reader": inReader,
+  "a click beside a menu": besideMenu,
+  "a double click on an entry": doubleClick,
+  "a late answer after a double click": lateAfterDoubleClick,
+  "a text that comes after a double click": lateTextAfterDoubleClick,
+  "a click after a key that waits": clickAfterKey,
+  "a key that waits for its row": keyAfterItsRow,
+  "a row that moves while its file waits": rowFarAway,
+  "a click after a save that waits": clickAfterSave,
+  "a click after the sidebar waits": clickAfterSide,
   "a press while the page changes": slowPress,
   "a text that is not saved": notSaved,
   "a text in a tab that slept through a sign-out": lateText,

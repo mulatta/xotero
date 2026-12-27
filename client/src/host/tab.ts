@@ -73,7 +73,7 @@ export interface Live<T> {
 export type NotDone = Refused | "failed";
 
 export interface Client {
-  watch<Q extends Question>(question: Q): Live<Answer<Q>>;
+  watch<Q extends Question>(question: Q, isCurrent?: boolean): Live<Answer<Q>>;
   newRecord(library: LibraryId): RecordId;
   edit(library: LibraryId, drafts: Many<Draft>, settles?: readonly CommandId[]): Promise<Saved>;
   attach(library: LibraryId, attachment: RecordId, base: Base, file: File): Promise<Attached>;
@@ -110,6 +110,7 @@ class Over extends Error {
 
 interface Watched {
   readonly question: Question;
+  readonly isCurrent: boolean;
   readonly changed: Set<() => void>;
   answer: Answer<Question> | undefined;
   asOf: number | null;
@@ -337,13 +338,14 @@ export async function open(
       one.missed = true;
       return;
     }
-    const since = one.missed ? null : after;
+    const since = one.missed || one.isCurrent ? null : after;
     const asOf = saves.size === 0 ? calls : null;
     one.asking = true;
     one.missed = false;
     try {
       const reply = await request("ask", { question: one.question, after: since });
       one.failed = false;
+      one.asking = false;
       if (reply !== "same") {
         one.asOf = asOf;
         show(one, reply.answer);
@@ -362,7 +364,6 @@ export async function open(
       one.failed = true;
       return;
     }
-    one.asking = false;
     if (one.missed) {
       await refresh(one, null);
     }
@@ -504,9 +505,10 @@ export async function open(
     void navigator.storage.persist();
   }
 
-  const watch = <Q extends Question>(question: Q): Live<Answer<Q>> => {
+  const watch = <Q extends Question>(question: Q, isCurrent = false): Live<Answer<Q>> => {
     const one: Watched = {
       question,
+      isCurrent,
       changed: new Set(),
       answer: undefined,
       asOf: null,
@@ -515,7 +517,8 @@ export async function open(
       failed: false,
     };
     return {
-      get: () => one.answer as Answer<Q> | undefined,
+      get: () =>
+        isCurrent && (one.asking || one.missed) ? undefined : (one.answer as Answer<Q> | undefined),
       subscribe: (changed) => {
         one.changed.add(changed);
         if (!watched.has(one)) {

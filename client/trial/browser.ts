@@ -18,7 +18,7 @@ interface Click {
 }
 export interface Locator {
   click(options?: Click): Promise<void>;
-  dblclick(): Promise<void>;
+  dblclick(options?: Click): Promise<void>;
   hover(): Promise<void>;
   focus(): Promise<void>;
   fill(value: string): Promise<void>;
@@ -106,6 +106,7 @@ export interface Context {
   waitForEvent(event: "page"): Promise<Tab>;
   addInitScript(script: () => void): Promise<void>;
   setOffline(isOffline: boolean): Promise<void>;
+  route(url: string, heard: (route: { continue(): Promise<void> }) => void): Promise<void>;
   setDefaultTimeout(ms: number): void;
   on(event: "request", heard: (request: { url(): string }) => void): void;
   on(event: "console", heard: (said: { text(): string }) => void): void;

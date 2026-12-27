@@ -4,6 +4,7 @@ import type { RecordAnswer } from "../core/read/record.ts";
 import type { TagRow } from "../core/read/tags.ts";
 import type { CollectionRow, Scope } from "../core/scope.ts";
 import { unset } from "../host/tab.ts";
+import { untilInput } from "../ui/inputs.ts";
 import { useAnswer } from "../ui/live.ts";
 import { type Choice, isMenuKey, belowOf as underOf } from "../ui/menu.tsx";
 import { shared } from "../ui/texts.ts";
@@ -142,20 +143,24 @@ function Collections({
         title={parent === null ? side.newCollection : side.newBelow}
         confirm={texts.ask.create}
         onName={async (name) => {
+          const isStill = untilInput();
           const { collection, why } = await createCollection(at, parent, name);
           if (why === null) {
             if (parent !== null) {
               setIsOpen(parent, true);
             }
-            onScope({ collection });
+            if (isStill()) {
+              onScope({ collection });
+            }
           }
           return why;
         }}
       />,
     );
   const rename = async ({ record }: CollectionRow) => {
+    const isStill = untilInput();
     const cell = (await shelfOf(record))?.cells.name;
-    if (cell?.text !== "here") {
+    if (cell?.text !== "here" || !isStill()) {
       return;
     }
     desk.dialog(
@@ -204,6 +209,7 @@ function Collections({
     );
   };
   const remove = async ({ record }: CollectionRow) => {
+    const isStill = untilInput();
     const index = nodes.findIndex(({ row }) => row.record === record);
     const gone = belowOf(rows, record);
     const next = nodes.slice(index).find(({ row }) => !gone.has(row.record)) ?? nodes[index - 1];
@@ -217,6 +223,9 @@ function Collections({
         gone.has(scope.collection)
       ) {
         onScope("all");
+      }
+      if (!isStill()) {
+        return;
       }
       if (next === undefined) {
         desk.toList();

@@ -1,6 +1,7 @@
 import {
   type KeyboardEvent,
   type ReactNode,
+  type RefObject,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -34,11 +35,13 @@ export function Menu({
   label,
   choices,
   at,
+  toggle,
   onClose,
 }: {
   label: string;
   choices: readonly Choice[];
   at: Point;
+  toggle?: RefObject<Element | null>;
   onClose: () => void;
 }) {
   const menu = useRef<HTMLDivElement>(null);
@@ -57,7 +60,7 @@ export function Menu({
   }, [at]);
   useEffect(() => {
     const leave = ({ target }: Event) => {
-      const isInside = [menu.current, opener.current].some((one) => one?.contains(target as Node));
+      const isInside = [menu.current, toggle?.current].some((one) => one?.contains(target as Node));
       if (!isInside) {
         onClose();
       }
@@ -68,7 +71,7 @@ export function Menu({
       document.removeEventListener("pointerdown", leave, true);
       window.removeEventListener("resize", onClose);
     };
-  }, [onClose]);
+  }, [toggle, onClose]);
   const close = (run?: () => unknown) => {
     if (opener.current instanceof HTMLElement) {
       opener.current.focus();
@@ -135,9 +138,11 @@ export function MenuButton({
   variant?: "default" | "outline" | "ghost";
 }) {
   const [at, setAt] = useState<Point | null>(null);
+  const button = useRef<HTMLButtonElement>(null);
   return (
     <>
       <Button
+        ref={button}
         variant={variant}
         aria-label={name}
         aria-haspopup="menu"
@@ -150,7 +155,9 @@ export function MenuButton({
       >
         {label}
       </Button>
-      {at !== null && <Menu label={name} choices={choices} at={at} onClose={() => setAt(null)} />}
+      {at !== null && (
+        <Menu label={name} choices={choices} at={at} toggle={button} onClose={() => setAt(null)} />
+      )}
     </>
   );
 }
