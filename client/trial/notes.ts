@@ -1578,10 +1578,9 @@ async function annotations(at: Trial): Promise<void> {
   await one.connect(tab, false);
   await comment(tab, stays, "Mine, offline");
   await comment(tab, goes, "Mine under a mark that goes");
-  await until(
-    "both comments on the device without a connection",
-    async () => (await tab.getByText("Waits for the server").count()) === 2,
-  );
+  for (const mark of [stays, goes]) {
+    await markOf(tab, mark).getByText("Waits for the server", { exact: true }).waitFor();
+  }
   await comment(other, stays, "Theirs");
   await markOf(other, goes).getByRole("button").first().click();
   await markOf(other, goes).getByRole("button", { name: "Move to the trash", exact: true }).click();
