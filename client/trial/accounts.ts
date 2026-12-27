@@ -2,6 +2,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
+import type { Plugin } from "vite";
 import { call } from "../src/api/call.ts";
 import type {
   AccessToken,
@@ -12,6 +13,7 @@ import type {
   Tokens,
 } from "../src/api/generated.ts";
 import type { AccountDir } from "../src/host/disk.ts";
+import type { Parting } from "../src/host/parting.ts";
 import type { Begun, Device as DevicePage } from "./accounts-page.ts";
 import { askPage, type Tab } from "./browser.ts";
 import { isExpected } from "./check.ts";
@@ -33,6 +35,7 @@ const names = [
   "an order after the session has ended",
   "lost access to a group",
   "a sign-out",
+  "a text that comes late in a sign-out",
   "a sign-out that is killed",
   "an order that is killed",
   "without the box",
@@ -41,10 +44,27 @@ const names = [
   "a disabled account",
 ] as const;
 type Name = (typeof names)[number];
+const marks = "mark: (how) => mark(home, how)";
+const withHeldDecision = (): Plugin[] => [
+  {
+    name: "trial: a lock that holds the decision of a sign-out",
+    enforce: "pre",
+    transform: (code, id) => {
+      if (!/src\/host\/disk\.ts$/.test(id)) {
+        return null;
+      }
+      if (!code.includes(marks)) {
+        throw new Error(`${id} has no ${marks}`);
+      }
+      const held = 'mark: (how) => navigator.locks.request("the decision", () => mark(home, how))';
+      return code.replace(marks, held);
+    },
+  },
+];
 const stage = await Stage.open(given, {
   name: "accounts",
   names,
-  build: (folder) => bundle("accounts-page.ts", folder),
+  build: (folder) => bundle("accounts-page.ts", folder, withHeldDecision),
   isExpected,
 });
 const { server } = stage;
@@ -237,6 +257,39 @@ class Scenario extends Trial {
     longest("milliseconds until the copy was gone, at most", Date.now() - from);
   }
 
+  async textsElsewhere(asker: Tab, other: Tab): Promise<void> {
+    const typed = async () => {
+      const from = Date.now();
+      const asked = await this.use(asker, "device", "losses");
+      return { ...elsewhereIn(asked), ms: Date.now() - from };
+    };
+    await this.use(asker, "device", "typed", 5);
+    await this.use(other, "device", "typed", 2);
+    const counted = await typed();
+    this.holds(
+      counted.open === 2 && counted.silent === 0 && counted.ms < 1_500,
+      "the question counts the texts that another tab could not save, and does not wait",
+      counted,
+    );
+    const accepted = await this.use(asker, "device", "losses");
+    await this.use(other, "device", "typed", 3);
+    const again = await this.use(asker, "device", "signOut", accepted);
+    this.holds(
+      again !== "done" && elsewhereIn(again).open === 3,
+      "a sign-out asks about a text that came after the question",
+      again,
+    );
+    await this.use(other, "device", "typed", "no answer");
+    const silent = await typed();
+    this.holds(
+      silent.open === 0 && silent.silent === 1 && silent.ms >= 900 && silent.ms < 4_000,
+      "a tab that does not answer within two seconds may hold text",
+      silent,
+    );
+    await this.use(asker, "device", "typed", 0);
+    await this.use(other, "device", "typed", 0);
+  }
+
   closeBrowser(): Promise<void> {
     return this.#device.closeBrowser();
   }
@@ -250,6 +303,14 @@ class Scenario extends Trial {
     const { profile } = this.#device;
     return existsSync(profile) ? wordsIn(profile, words) : [];
   }
+}
+
+function elsewhereIn({ tab, texts }: Parting): { open: number; silent: number } {
+  const others = Object.entries(texts).flatMap(([one, held]) => (one === tab ? [] : [held]));
+  return {
+    open: others.reduce((sum, held) => sum + (held?.open ?? 0), 0),
+    silent: others.filter((held) => held === null).length,
+  };
 }
 
 const cellsOf = async (which: string) =>
@@ -500,6 +561,7 @@ async function signOut(at: Scenario): Promise<void> {
   await at.signIn(one, user);
   const two = await at.page();
   await at.signIn(two, user);
+  await at.textsElsewhere(one, two);
   const { word } = await at.unsent(one, library);
   const first = await at.use(one, "device", "losses");
   at.holds(
@@ -523,6 +585,75 @@ async function signOut(at: Scenario): Promise<void> {
   at.holds(left.length === 0, "the session has ended at the server", left);
   await at.closeBrowser();
   at.holds(at.onDisk([word]).length === 0, "no file of the browser holds the edit or the file");
+}
+
+async function lateText(at: Scenario): Promise<void> {
+  const user = "late";
+  const library = await newUser(user);
+  await at.launch();
+  const one = await at.page();
+  await at.signIn(one, user);
+  const { tab: two } = await at.start();
+  const three = await at.page();
+  await at.signIn(three, user, false);
+  const tabs = [one, two, three];
+  await Promise.all(tabs.map((tab) => at.loaded(tab, library)));
+  await Promise.all(tabs.map((tab) => at.use(tab, "device", "typed", 0)));
+
+  const first = await at.use(one, "device", "losses");
+  await at.use(two, "device", "typed", 1, true);
+  const again = await at.use(one, "device", "signOut", first);
+  at.holds(
+    again !== "done" && elsewhereIn(again).open === 1,
+    "a text that a tab of the copy gets after its answer is asked about",
+    again,
+  );
+  if (again === "done") {
+    return;
+  }
+  await at.use(two, "device", "typed", 0);
+  await at.use(two, "device", "typed", 1);
+  const replaced = await at.use(one, "device", "signOut", again);
+  at.holds(
+    replaced !== "done",
+    "a text in the place of one that the user accepted is asked about",
+    replaced,
+  );
+  await Promise.all(tabs.map((tab) => at.untilState(tab, "live", { stayed: false })));
+  if (replaced === "done") {
+    return;
+  }
+
+  await at.use(one, "device", "holdDecision");
+  await at.use(three, "device", "typed", 1, true);
+  const leaving = at.use(one, "device", "signOut", replaced);
+  await at.becomesEqual(
+    () => at.use(three, "device", "open"),
+    1,
+    "the tab without the box gets a text once it has answered the first tab",
+  );
+  const between = await at.use(two, "device", "losses");
+  at.holds(
+    elsewhereIn(between).open === 1,
+    "another tab asks before the first sign-out is decided, and hears of the new text",
+    between,
+  );
+  await at.use(one, "device", "releaseDecision");
+  const ends = await leaving;
+  at.holds(ends === "done", "a sign-out ends", ends);
+  await Promise.all([one, two].map((tab) => at.untilState(tab, "none")));
+  await at.untilState(three, "live", { stayed: true });
+  await at.becomesEqual(
+    () => at.use(one, "device", "staying"),
+    1,
+    "the tab that signed out hears that a tab without the box stayed",
+  );
+  await at.isGone(one, accountOf(library));
+  const last = await at.use(three, "device", "losses");
+  at.holds((await at.use(three, "device", "signOut", last)) === "done", "it signs out later");
+  await at.untilState(three, "none");
+  const left = await (await accountPage(user)).sessions();
+  at.holds(left.length === 0, "the sessions of all tabs have ended", left);
 }
 
 async function killedSignOut(at: Scenario): Promise<void> {
@@ -678,6 +809,7 @@ async function withoutTheBox(at: Scenario, user = "guest", options = {}): Promis
 
   const two = await at.page();
   await at.signIn(two, user, false);
+  await at.textsElsewhere(one, two);
   await at.unsent(two, library);
   const losses = await at.use(one, "device", "losses");
   const [others] = Object.values(losses.others);
@@ -800,6 +932,7 @@ const scenarios: Partial<Record<Name, (at: Scenario) => Promise<void>>> = {
   "an order after the session has ended": orderAfterTheEnd,
   "lost access to a group": lostAccess,
   "a sign-out": signOut,
+  "a text that comes late in a sign-out": lateText,
   "a sign-out that is killed": killedSignOut,
   "an order that is killed": killedOrder,
   "without the box": withoutTheBox,

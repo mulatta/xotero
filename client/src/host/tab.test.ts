@@ -7,6 +7,7 @@ import {
   never,
   openTab,
   origin,
+  pageWith,
   pass,
   refusal,
   reset,
@@ -22,6 +23,7 @@ import type { Draft, Many } from "../core/command.ts";
 import type { ListQuestion } from "../core/read/list.ts";
 import type { Question } from "../core/read.ts";
 import type { Losses } from "../core/session.ts";
+import type { Parting } from "./parting.ts";
 
 vi.mock("../core/log.ts", async () => (await import("../../test/canned.ts")).log);
 vi.mock("../core/sync.ts", async () => (await import("../../test/canned.ts")).sync);
@@ -38,6 +40,8 @@ vi.mock("./disk.ts", async () => (await import("../../test/tabs.ts")).disk.modul
 const item = "01a28dbe-7900-7c1a-9e44-2b7d5f8a1c03" as RecordId;
 const other = "01a28dbe-7900-7c1a-9e44-2b7d5f8a1c04" as RecordId;
 const group = "b1e7c3a9-4f2d-4c68-8e0b-7a9d1c3e5f24" as GroupId;
+
+const clean: Parting = { tab: "", edits: [], files: [], others: {}, texts: {} };
 
 let tabs: Tab[] = [];
 const tab = async (setup?: Parameters<typeof openTab>[0]) => {
@@ -1002,7 +1006,7 @@ describe("a sign-out", () => {
     const two = await tab({ who: { account } });
     const answer = Promise.withResolvers<Response>();
     server.answers["logout"] = () => answer.promise;
-    const leaving = one.client.signOut({ edits: [], files: [], others: {} });
+    const leaving = one.client.signOut(clean);
     await settled();
     expect(await one.client.edit(home, title("Late"))).toEqual({
       saved: false,
@@ -1049,7 +1053,8 @@ describe("a sign-out", () => {
     const one = await tab();
     const said = vi.spyOn(console, "error").mockImplementation(() => {});
     disk.stays = 3;
-    const leaving = one.client.signOut({ edits: [], files: [], others: {} });
+    const leaving = one.client.signOut(clean);
+    await settled();
     await pass(9_000);
     expect(disk.erased).toEqual([]);
     expect(disk.stays).toBe(1);
@@ -1069,7 +1074,7 @@ describe("a sign-out", () => {
       }
       isBroken = sql.startsWith("insert into meta") && sql.includes("'erase'");
     };
-    const leaving = one.client.signOut({ edits: [], files: [], others: {} });
+    const leaving = one.client.signOut(clean);
     await pass(1_000);
     expect(disk.erased).toEqual([account]);
     expect(await leaving).toBe("done");
@@ -1101,6 +1106,160 @@ describe("a sign-out", () => {
     expect(air.heard.some((message) => message.is === "asked" && message.tab === from)).toBe(true);
     expect(values()).toEqual([]);
     expect(await two.client.edit(home, title("New"))).toMatchObject({ saved: true });
+  });
+});
+
+describe("the texts of the tabs at a sign-out", () => {
+  const guest = (n: number) => ({ who: { tokens: tokens(n, false) } });
+  const texts = (tab: Tab, n: number) => {
+    const page = pageWith(tab);
+    for (let text = 1; text <= n; text += 1) {
+      page.type(`too long ${text}`);
+    }
+    return page;
+  };
+  const unanswered = () => new Promise<void>(() => {});
+  const openIn = ({ texts }: Parting) =>
+    Object.fromEntries(Object.entries(texts).map(([tab, held]) => [tab, held?.open ?? "silent"]));
+  const heard = async <T>(asking: Promise<T>, ms = 0): Promise<T> => {
+    let answer: { readonly value: T } | undefined;
+    void asking.then((value) => {
+      answer = { value };
+    });
+    await until(() => answer !== undefined, ms);
+    return (answer as { readonly value: T }).value;
+  };
+  const isAsking = async (asking: Promise<unknown>, ms: number) => {
+    let isOver = false;
+    void asking.then(() => {
+      isOver = true;
+    });
+    await pass(ms);
+    return !isOver;
+  };
+
+  test("are counted after each tab has saved what it can, and nobody waits", async () => {
+    const one = await tab();
+    const two = await tab({ who: { account } });
+    const three = await tab({ who: { account } });
+    quiet();
+    texts(one, 4);
+    texts(two, 1).save = async () => {
+      await two.client.edit(home, title("Typed in another tab"));
+    };
+    texts(three, 2);
+    const losses = await heard(one.client.losses());
+    expect(losses.tab).toBe(one.id);
+    expect(openIn(losses)).toEqual({ [one.id]: 4, [two.id]: 1, [three.id]: 2 });
+    expect(losses.edits).toHaveLength(1);
+  });
+
+  test("a tab that does not answer in two seconds may hold text", async () => {
+    const one = await tab();
+    const two = await tab({ who: { account } });
+    texts(two, 0).save = unanswered;
+    const asking = one.client.losses();
+    expect(await isAsking(asking, 1_500)).toBe(true);
+    expect(openIn(await heard(asking, 1_000))).toEqual({ [one.id]: 0, [two.id]: "silent" });
+  });
+
+  test("a tab that was closed is not waited for", async () => {
+    const one = await tab();
+    const two = await tab({ who: { account } });
+    texts(two, 1);
+    two.client.close();
+    await settled();
+    expect(openIn(await heard(one.client.losses()))).toEqual({ [one.id]: 0 });
+  });
+
+  test.each([
+    ["with", { who: { account } }],
+    ["without", { who: { tokens: tokens(2, false) } }],
+  ])("a tab %s the box that is closed during the question holds nothing", async (_, setup) => {
+    const one = await tab();
+    const two = await tab(setup);
+    texts(two, 1).save = unanswered;
+    const asking = one.client.losses();
+    expect(await isAsking(asking, 500)).toBe(true);
+    two.client.close();
+    expect(openIn(await heard(asking, 2_000))).toEqual({ [one.id]: 0 });
+  });
+
+  test("a tab that opens during the count does not answer for a silent one", async () => {
+    const one = await tab();
+    const two = await tab({ who: { account } });
+    texts(two, 0).save = unanswered;
+    const request = navigator.locks.request.bind(navigator.locks) as (
+      ...given: unknown[]
+    ) => Promise<unknown>;
+    const counted = Promise.withResolvers<void>();
+    vi.spyOn(navigator.locks, "request").mockImplementation((async (...given: unknown[]) => {
+      if (String(given[0]).startsWith("page ")) {
+        await counted.promise;
+      }
+      return request(...given);
+    }) as typeof navigator.locks.request);
+    const three = await tab({ who: { account } });
+    texts(three, 0);
+    const asking = one.client.losses();
+    expect(await isAsking(asking, 1_500)).toBe(true);
+    expect(openIn(await heard(asking, 1_000))).toMatchObject({ [two.id]: "silent" });
+    counted.resolve();
+  });
+
+  test("a text that came after the question is asked about, and nothing is deleted", async () => {
+    const one = await tab();
+    const two = await tab({ who: { account } });
+    const first = await heard(one.client.losses());
+    texts(two, 1);
+    const again = (await heard(one.client.signOut(first))) as Parting;
+    expect(openIn(again)).toEqual({ [one.id]: 0, [two.id]: 1 });
+    expect(disk.erased).toEqual([]);
+    expect(await heard(one.client.signOut(again))).toBe("done");
+    expect(disk.erased).toEqual([account]);
+  });
+
+  test("a tab that falls silent after the question is asked about", async () => {
+    const one = await tab();
+    const two = await tab({ who: { account } });
+    const page = texts(two, 0);
+    const first = await heard(one.client.losses());
+    page.save = unanswered;
+    const again = (await heard(one.client.signOut(first), 3_000)) as Parting;
+    expect(openIn(again)).toMatchObject({ [two.id]: "silent" });
+    expect(disk.erased).toEqual([]);
+  });
+
+  test("are counted in the tabs without the box, which share no owner", async () => {
+    const one = await tab(guest(1));
+    const two = await tab(guest(2));
+    quiet();
+    texts(one, 4);
+    texts(two, 2).save = async () => {
+      await two.client.edit(home, title("Typed without the box"));
+    };
+    const losses = await heard(one.client.losses());
+    expect(openIn(losses)).toEqual({ [one.id]: 4, [two.id]: 2 });
+    expect(Object.values(losses.others)).toMatchObject([{ edits: [expect.any(String)] }]);
+  });
+
+  test("a tab without the box whose page does not answer may hold text", async () => {
+    const one = await tab(guest(1));
+    const two = await tab(guest(2));
+    texts(two, 0).save = unanswered;
+    const asking = one.client.losses();
+    expect(await isAsking(asking, 500)).toBe(true);
+    expect(openIn(await heard(asking, 2_000))).toMatchObject({ [two.id]: "silent" });
+  });
+
+  test("a tab without the box that does not answer at all may hold text", async () => {
+    const one = await tab(guest(1));
+    const asleep = Promise.withResolvers<void>();
+    void navigator.locks.request(`xotero:${account}:asleep`, () => asleep.promise);
+    await settled();
+    const losses = await heard(one.client.losses(), 3_000);
+    asleep.resolve();
+    expect(openIn(losses)).toMatchObject({ asleep: "silent" });
   });
 });
 

@@ -52,6 +52,7 @@ const around: Around = {
   online: true,
   tooOld: false,
   diskFull: false,
+  stayed: false,
 };
 
 let driver: TestDriver;
@@ -1050,6 +1051,7 @@ describe("the state", () => {
       online: false,
       tooOld: true,
       diskFull: false,
+      stayed: false,
       session: "none",
       clockWrong: false,
       waiting: 0,

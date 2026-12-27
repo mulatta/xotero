@@ -217,6 +217,7 @@ const around = {
   online: true,
   tooOld: false,
   diskFull: false,
+  stayed: false,
 };
 const madeAt = (id: CommandId) => Number.parseInt(id.replace("-", "").slice(0, 12), 16);
 const isFile = ({ type }: Command) => type === "attachment.set_file";

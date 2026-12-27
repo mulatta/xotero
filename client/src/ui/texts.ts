@@ -78,6 +78,13 @@ export const shared = {
     "#7c7f88": "Grey",
   } as Readonly<Record<string, string>>,
 
+  typed: {
+    ask: "What you typed here is not saved.",
+    asked: "A save is on its way and may still go through.",
+    back: "Go back",
+    discard: "Discard it",
+  },
+
   notAdded: {
     empty: (name: string) => `${name} is empty or a folder, and was not added.`,
     "too large": (name: string) =>

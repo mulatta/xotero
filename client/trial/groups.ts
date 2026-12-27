@@ -38,6 +38,9 @@ const names = [
   "a rule and a role that change",
   "a rule that opens the library",
   "typing while a change is under way",
+  "a dialog that is closed with a text",
+  "a question that is cancelled",
+  "a field that somebody else filled",
   "the people of a group",
   "a member who leaves",
   "a new group without an answer",
@@ -852,25 +855,73 @@ async function opening(at: Trial): Promise<void> {
   );
 }
 
+const mayClose = (tab: Tab) =>
+  tab.evaluate(() => window.dispatchEvent(new Event("beforeunload", { cancelable: true })));
+
+const hide = (tab: Tab, isHidden: boolean) =>
+  tab.evaluate(
+    (state) => {
+      Object.defineProperty(document, "visibilityState", { get: () => state, configurable: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+    },
+    isHidden ? "hidden" : "visible",
+  );
+
+const discardOf = (tab: Tab) =>
+  dialogOf(tab).getByRole("alertdialog", { name: /^What you typed here is not saved\./ });
+
+const fieldsOf = (tab: Tab) => ({
+  field: (name: string) => dialogOf(tab).getByLabel(name, { exact: true }),
+  button: (name: string) => dialogOf(tab).getByRole("button", { name, exact: true }),
+  gone: () => dialogOf(tab).waitFor({ state: "detached" }),
+});
+
+const settingOf = (made: Made) => (column: string) =>
+  server.sql(`select ${column} from groups where id = '${made.group}'`);
+
+const describe = async (made: Made, description: string) => {
+  const version = await versionOf(made.group);
+  const params = { id: made.group };
+  await settled(call(made.owner, "changeGroup", { params, version, body: { description } }));
+};
+
 async function typing(at: Trial): Promise<void> {
-  const member = `${at.user}member`;
+  const [member, admin] = [`${at.user}member`, `${at.user}admin`];
   await server.addUser(member);
+  await server.addUser(admin);
   const every = { libraryEditing: "members", fileEditing: "members" } as const;
   const made = await makeGroup(at.user, "Fjords", every);
+  await admit(made, admin, "admin");
   const { way } = at.device(0);
   const tab = await at.device(0).open(at.user);
   await entryOf(tab, "Fjords").click();
   const dialog = await openGroup(tab, "Fjords");
-  const button = (name: string) => dialog.getByRole("button", { name, exact: true });
-  const field = (name: string) => dialog.getByLabel(name, { exact: true });
+  const { field, button } = fieldsOf(tab);
   const sent = (method: string) => way.asked.filter((what) => what.startsWith(`${method} `)).length;
+  const isLocked = async (where: Tab, ...names: string[]) => {
+    const editable = names.map((name) => fieldsOf(where).field(name).isEditable());
+    return !(await Promise.all(editable)).includes(true);
+  };
+  const id = "Account id of the person";
+  const all = ["Name", "Description", "Who changes entries", "Who changes files"];
+  await personIn(dialog, admin).check();
 
   const change = way.hold(/^PATCH \/v1\/groups/);
   await field("Name").fill("Firths");
   await button("Save").click();
   await change.caught;
+  at.equal(
+    await isLocked(tab, ...all, `Role of ${admin}`, id, "Role"),
+    true,
+    "no field takes input while a save is on its way",
+  );
   await field("Name").press("Enter");
-  await field("Description").fill("Typed while the server was asked");
+  await field("Description").focus();
+  await tab.keyboard.type("Typed while the server was asked");
+  at.equal(await field("Description").inputValue(), "", "what is typed there does not appear");
+  await button("Close").click();
+  await discardOf(tab).getByText("A save is on its way and may still go through.").waitFor();
+  await button("Go back").click();
   change.release();
   await dialog.getByText("Asking the server").waitFor({ state: "detached" });
   at.equal(sent("PATCH"), 1, "a second press while the first is under way sends nothing");
@@ -880,29 +931,322 @@ async function typing(at: Trial): Promise<void> {
     "Firths",
     "the saved name is in its field",
   );
-  at.equal(
-    await field("Description").inputValue(),
-    "Typed while the server was asked",
-    "a text typed while a change is under way stays in its field",
-  );
-  await button("Save").click();
-  await until("the typed text at the server", async () => {
-    const at = `select description from groups where id = '${made.group}'`;
-    return (await server.sql(at)) === "Typed while the server was asked";
-  });
-  await dialog.getByText("The server took the change.").waitFor();
+  at.equal(await isLocked(tab, "Name"), false, "the fields take input again");
+  await at.becomesEqual(() => mayClose(tab), true, "a saved text holds no tab");
 
   const joins = way.hold(/^PUT \/v1\/groups/);
-  await field("Account id of the person").fill(await idOf(member));
+  await field(id).fill(await idOf(member));
   await button("Add to the group").click();
   await joins.caught;
-  await field("Account id of the person").fill("the next person");
+  at.equal(await isLocked(tab, "Name", id, "Role"), true, "nor while a person is added");
   joins.release();
   await dialog.getByText("The server took the change.").waitFor();
+  await at.becomesEqual(() => field(id).inputValue(), "", "an id that was added leaves its field");
+  await closeGroup(tab);
+  await dialog.waitFor({ state: "detached" });
+
+  const device = at.device(1);
+  const other = await device.open(admin);
+  await entryOf(other, "Firths").click();
+  await openGroup(other, "Firths");
+  const theirs = fieldsOf(other);
+  await theirs.button("Leave the group").click();
+  const leave = device.way.hold(/^DELETE \/v1\/groups/);
+  await theirs.button("Leave").click();
+  await leave.caught;
+  at.equal(await isLocked(other, ...all), true, "no field takes input while the user leaves");
+  leave.release();
+  await theirs.gone();
+}
+
+async function closedWithText(at: Trial): Promise<void> {
+  const [admin, newcomer] = [`${at.user}admin`, `${at.user}newcomer`];
+  await server.addUser(admin);
+  await server.addUser(newcomer);
+  const rules = { libraryEditing: "admins", fileEditing: "members" } as const;
+  const made = await makeGroup(at.user, "Inlets", rules);
+  await admit(made, admin, "admin");
+  const device = at.device(0);
+  const tab = await device.open(at.user);
+  await entryOf(tab, "Inlets").click();
+  await synced(tab);
+  const { field, button, gone } = fieldsOf(tab);
+  const stored = settingOf(made);
+  const sent = (method: string) =>
+    device.way.asked.filter((what) => what.startsWith(`${method} /v1/groups`)).length;
+
+  await openGroup(tab, "Inlets");
+  await field("Description").fill("Typed and not saved");
+  await closeGroup(tab);
+  await discardOf(tab).waitFor();
+  await at.picture(tab, "group-discard");
+  await at.named(tab, "the question before a text is discarded");
+  await at.becomesEqual(() => focusedName(tab), "Go back", "it has the focus on Go back");
+  await button("Go back").click();
+  await at.becomesEqual(() => focusedName(tab), "Close", "Go back gives the focus back");
+  await field("Description").press("Escape");
+  await discardOf(tab).waitFor();
+  await tab.keyboard.press("Escape");
+  await discardOf(tab).waitFor({ state: "detached" });
+  await tab.keyboard.press("Escape");
+  await discardOf(tab).waitFor();
   at.equal(
-    await field("Account id of the person").inputValue(),
-    "the next person",
-    "an id typed while a change is under way stays in its field",
+    await field("Description").inputValue(),
+    "Typed and not saved",
+    "the text is there as often as the user goes back",
+  );
+  await button("Discard it").click();
+  await gone();
+  await at.becomesEqual(() => mayClose(tab), true, "a text that was discarded holds no tab");
+  await openGroup(tab, "Inlets");
+  at.equal(await field("Description").inputValue(), "", "and is not in the dialog any more");
+
+  await field("Description").fill("Typed beside a rule");
+  await field("Who changes entries").selectOption("members");
+  await hide(tab, true);
+  await sleep(500);
+  await hide(tab, false);
+  at.equal(await mayClose(tab), false, "a text of the dialog holds the tab");
+  const second = await device.newTab();
+  await isOpen(second);
+  await press(second, "Sign out");
+  const question = second.getByRole("dialog", { name: "Sign out and lose 1 change?" });
+  await question.getByText("1 text in other tabs that could not be saved").waitFor();
+  await question.getByRole("button", { name: "Cancel", exact: true }).click();
+  await second.close();
+  at.equal(sent("PATCH"), 0, "neither closing nor a hidden tab nor a count sends anything");
+  at.equal(
+    [await stored("description"), await stored("library_editing")],
+    ["", "admins"],
+    "and the group is as it was",
+  );
+  await button("Save").click();
+  await at.becomesEqual(
+    async () => [await stored("description"), await stored("library_editing")],
+    ["Typed beside a rule", "members"],
+    "Save sends the text and the rule",
+  );
+  await dialogOf(tab).getByText("The server took the change.").waitFor();
+  at.equal(sent("PATCH"), 1, "in one change");
+
+  const line = "A change of a group needs the server, and this device does not reach it.";
+  await device.connect(tab, false);
+  await tab.getByText("You are offline").waitFor();
+  await field("Description").fill("Mine");
+  await button("Save").click();
+  await at.becomesEqual(() => toldOf(tab).innerText(), line, "without a connection it says why");
+  await closeGroup(tab);
+  await discardOf(tab).waitFor();
+  await button("Go back").click();
+  await device.connect(tab, true);
+  await tab.getByText("You are offline").waitFor({ state: "detached" });
+
+  const changed = "Somebody changed the group in the meantime. Look at it and try again.";
+  const both = (now: string) =>
+    dialogOf(tab).getByText(`The group has now: ${now}`, { exact: true });
+  const id = "Account id of the person";
+  await field(id).fill(await idOf(admin));
+  await dialogOf(tab).getByLabel("Role", { exact: true }).selectOption("admin");
+  await button("Add to the group").click();
+  await at.becomesEqual(() => field(id).inputValue(), "", "a member is added once more, as before");
+  await describe(made, "Theirs");
+  await synced(tab);
+  await sleep(1_000);
+  at.equal(await both("Theirs").count(), 0, "a newer version does not go under the typed text");
+  await button("Save").click();
+  await at.becomesEqual(
+    () => toldOf(tab).innerText(),
+    changed,
+    "Save sends the version that the user saw at the first key, and is refused",
+  );
+  await at.becomesEqual(() => both("Theirs").count(), 1, "the dialog shows both texts");
+  await at.picture(tab, "group-changed-elsewhere");
+  at.equal(await stored("description"), "Theirs", "what somebody else saved stays");
+  await closeGroup(tab);
+  await discardOf(tab).waitFor();
+  await button("Go back").click();
+  at.equal(await stored("description"), "Theirs", "also when the dialog is asked to close");
+  await describe(made, "Theirs again");
+  await button("Save").click();
+  await at.becomesEqual(
+    () => both("Theirs again").count(),
+    1,
+    "a text that changed once more is shown first too",
+  );
+  await button("Save").click();
+  await at.becomesEqual(
+    () => stored("description"),
+    "Mine",
+    "only a press after both were shown puts the text of the user in place",
+  );
+  await at.becomesEqual(() => mayClose(tab), true, "and frees the tab");
+
+  await field("Description").fill("Typed before a person was added");
+  await field(id).fill(await idOf(newcomer));
+  await button("Add to the group").click();
+  await at.becomesEqual(
+    async () => (await peopleIn(dialogOf(tab))).length,
+    3,
+    "the list has the person who was added",
+  );
+  await button("Save").click();
+  await at.becomesEqual(() => toldOf(tab).innerText(), changed, "the group has a newer version");
+  await dialogOf(tab)
+    .getByText(/^This group changed after you began to type/)
+    .waitFor();
+  await button("Save").click();
+  await at.becomesEqual(
+    () => stored("description"),
+    "Typed before a person was added",
+    "and the next press saves the text",
+  );
+
+  await field(id).fill(await idOf(newcomer));
+  const puts = sent("PUT");
+  await closeGroup(tab);
+  await discardOf(tab).waitFor();
+  await button("Discard it").click();
+  await gone();
+  await sleep(500);
+  at.equal(sent("PUT"), puts, "an id that is typed and discarded adds nobody");
+
+  const other = await at.device(1).open(admin);
+  await entryOf(other, "Inlets").click();
+  await openGroup(other, "Inlets");
+  const theirs = fieldsOf(other);
+  const asks = dialogOf(other).getByText(/^Leave the group Inlets\?/);
+  await theirs.field("Name").fill("Typed before leaving");
+  await theirs.button("Leave the group").click();
+  await discardOf(other).waitFor();
+  at.equal(await asks.count(), 0, "Leave asks about the typed text first");
+  await theirs.button("Go back").click();
+  at.equal(await theirs.field("Name").inputValue(), "Typed before leaving", "which stays");
+  await theirs.button("Leave the group").click();
+  await theirs.button("Discard it").click();
+  await asks.waitFor();
+  const roles = `select role from group_memberships where group_id = '${made.group}'`;
+  at.equal(
+    await server.sql(`${roles} and user_id = '${await idOf(admin)}'`),
+    "admin",
+    "nobody leaves before the user has answered",
+  );
+  await theirs.button("Cancel").click();
+
+  await openGroup(tab, "Inlets");
+  await field("Description").fill("Typed before the group was deleted");
+  await button("Delete the group").click();
+  await discardOf(tab).waitFor();
+  await button("Discard it").click();
+  await dialogOf(tab).getByLabel("I want to delete this group and its library").check();
+  await button("Delete for good").click();
+  await gone();
+  await sleep(500);
+  at.equal(await mayClose(tab), true, "a group that the user deleted holds no tab");
+}
+
+async function cancelled(at: Trial): Promise<void> {
+  const member = `${at.user}member`;
+  await server.addUser(member);
+  const every = { libraryEditing: "members", fileEditing: "members" } as const;
+  const made = await makeGroup(at.user, "Skerries", every);
+  await admit(made, member, "member");
+  const device = at.device(0);
+  const tab = await device.open(at.user);
+  await entryOf(tab, "Skerries").click();
+  const dialog = await openGroup(tab, "Skerries");
+  const { field, button, gone } = fieldsOf(tab);
+
+  await button("Delete the group").click();
+  await field("Description").focus();
+  await tab.keyboard.type("Typed under the question");
+  at.equal(await field("Description").inputValue(), "", "no text is typed under a question");
+  await dialog.getByLabel("I want to delete this group and its library").check();
+  await button("Cancel").click();
+  await field("Description").fill("Typed after the question");
+
+  await personIn(dialog, member).check();
+  await button("Remove from the group").click();
+  const behind = ["Save", "Yes", "Cancel"];
+  const reached = () =>
+    Promise.all(
+      behind.map((name) =>
+        button(name).evaluate((element) => {
+          element.focus();
+          return document.activeElement === element;
+        }),
+      ),
+    );
+  at.equal(await reached(), [true, true, true], "every button of the dialog is in reach");
+  await tab.keyboard.press("Escape");
+  await discardOf(tab).waitFor();
+  at.equal(
+    await reached(),
+    [false, false, false],
+    "and none of them behind the question about a text",
+  );
+  await button("Discard it").click();
+  await gone();
+
+  const make = device.way.hold(/^POST \/v1\/groups/);
+  await press(tab, "New group");
+  await field("Name").fill("Holms");
+  await button("Create").click();
+  await make.caught;
+  await button("Cancel").click();
+  await button("Discard it").click();
+  await gone();
+  await openGroup(tab, "Skerries");
+  await field("Description").fill("Typed beside a late answer");
+  make.release();
+  await entryOf(tab, "Holms").waitFor({ timeout: limits.sync });
+  await sleep(500);
+  at.equal(
+    await tab.evaluate(() =>
+      [...document.querySelectorAll<HTMLTextAreaElement>("dialog textarea")].map(
+        ({ value }) => value,
+      ),
+    ),
+    ["Typed beside a late answer"],
+    "the answer to a dialog that was closed closes no other dialog",
+  );
+  const left = `select count(*) from group_memberships where group_id = '${made.group}'`;
+  at.equal(await server.sql(left), "2", "no question that was cancelled did anything");
+}
+
+async function filled(at: Trial): Promise<void> {
+  const every = { libraryEditing: "members", fileEditing: "members" } as const;
+  const made = await makeGroup(at.user, "Sounds", every);
+  const device = at.device(0);
+  const tab = await device.open(at.user);
+  await entryOf(tab, "Sounds").click();
+  await openGroup(tab, "Sounds");
+  const { field, button } = fieldsOf(tab);
+  const stored = settingOf(made);
+  await field("Name").fill("Coves");
+  await describe(made, "Theirs");
+  await again(device, tab);
+  await at.becomesEqual(
+    () => field("Description").inputValue(),
+    "Theirs",
+    "a field that the user has not touched follows the group",
+    "sync",
+  );
+  await field("Description").fill("");
+  await button("Save").click();
+  const theirs = dialogOf(tab).getByText("The group has now: Theirs", { exact: true });
+  await at.becomesEqual(
+    () => theirs.count(),
+    1,
+    "after a refusal the dialog shows what the group has under the field that the user cleared",
+  );
+  at.equal(await field("Description").inputValue(), "", "and the field is as the user left it");
+  await at.picture(tab, "group-field-cleared");
+  at.equal(await stored("description"), "Theirs", "nothing is cleared before the user saw both");
+  await button("Save").click();
+  await at.becomesEqual(
+    async () => [await stored("name"), await stored("description")],
+    ["Coves", ""],
+    "the next Save sends the name and the empty description",
   );
 }
 
@@ -1109,6 +1453,28 @@ async function unanswered(at: Trial): Promise<void> {
   await create();
   await tab.getByRole("heading", { name: "Voes", exact: true }).waitFor({ timeout: limits.sync });
   at.equal([await many("Rias"), await many("Voes")], ["1", "1"], "the next press is a new one");
+
+  way.refuses = noList;
+  way.loses = /^POST \/v1\/groups$/;
+  await press(tab, "New group");
+  await field().fill("Tarns");
+  await create();
+  await at.becomesEqual(() => toldOf(tab).innerText(), again, "a fifth group got no answer");
+  way.loses = null;
+  await device.connect(tab, false);
+  await tab.getByText("You are offline").waitFor();
+  await field().fill("Meres");
+  await create();
+  way.refuses = null;
+  await device.connect(tab, true);
+  await entryOf(tab, "Tarns").waitFor({ timeout: limits.sync });
+  at.equal(
+    await tab.evaluate(
+      () => document.querySelector<HTMLInputElement>("dialog input:not([readonly])")?.value,
+    ),
+    "Meres",
+    "a name that could not be sent stays when the group of an earlier press arrives",
+  );
 }
 
 async function tooLarge(at: Trial): Promise<void> {
@@ -1140,7 +1506,8 @@ async function formerOwner(at: Trial): Promise<void> {
   const rules = { libraryEditing: "admins", fileEditing: "members" } as const;
   const made = await makeGroup(at.user, "Dunes", rules);
   await admit(made, member, "admin");
-  const tab = await at.device(0).open(at.user);
+  const device = at.device(0);
+  const tab = await device.open(at.user);
   await entryOf(tab, "Dunes").click();
   const dialog = await openGroup(tab, "Dunes");
   const button = (name: string) => dialog.getByRole("button", { name, exact: true });
@@ -1161,6 +1528,52 @@ async function formerOwner(at: Trial): Promise<void> {
     "an open question to delete the group goes with the ownership",
   );
   await at.focused(tab, "after the question went away");
+  await closeGroup(tab);
+
+  const typed = await makeGroup(at.user, "Spits", rules);
+  await admit(typed, member, "admin");
+  await again(device, tab);
+  await entryOf(tab, "Spits").waitFor({ timeout: limits.sync });
+  await entryOf(tab, "Spits").click();
+  await openGroup(tab, "Spits");
+  const { field, button: named, gone } = fieldsOf(tab);
+  const person = field("Account id of the person");
+  await person.fill("Typed as the owner");
+  const { group } = typed;
+  const over = { params: { id: group }, version: await versionOf(group), body };
+  await settled(call(typed.owner, "handOver", over));
+  await again(device, tab);
+  await at.becomesEqual(
+    async () => [await person.inputValue(), await person.isEditable(), await count(named("Save"))],
+    ["Typed as the owner", false, true],
+    "an id that was typed stays to be read when the ownership goes",
+  );
+  await field("Description").fill("Typed as an admin");
+  await admit({ ...typed, owner: await programOf(member) }, at.user, "member");
+  await again(device, tab);
+  await at.becomesEqual(
+    async () => [
+      await field("Description").inputValue(),
+      await field("Description").isEditable(),
+      await count(named("Save")),
+    ],
+    ["Typed as an admin", false, false],
+    "and so does a description when the role goes",
+  );
+  await at.picture(tab, "group-text-without-a-right");
+  await at.named(tab, "a typed text without the right to save it");
+  await closeGroup(tab);
+  await named("Go back").click();
+  at.equal(await person.inputValue(), "Typed as the owner", "Go back leads to what was typed");
+  await closeGroup(tab);
+  await named("Discard it").click();
+  await gone();
+  await openGroup(tab, "Spits");
+  at.equal(
+    [await count(person), await count(field("Description"))],
+    [false, false],
+    "the fields go with what was typed",
+  );
 }
 
 async function lost(at: Trial, end: (made: Made, member: string) => Promise<void>): Promise<void> {
@@ -1245,6 +1658,11 @@ async function offline(at: Trial): Promise<void> {
   await dialogOf(tab).getByRole("button", { name: "Create", exact: true }).click();
   await at.becomesEqual(() => toldOf(tab).innerText(), line, "a new group needs the server");
   await dialogOf(tab).getByRole("button", { name: "Cancel", exact: true }).click();
+  await discardOf(tab).waitFor();
+  at.equal(await mayClose(tab), false, "the name of a new group holds the tab");
+  await dialogOf(tab).getByRole("button", { name: "Discard it", exact: true }).click();
+  await dialogOf(tab).waitFor({ state: "detached" });
+  await at.becomesEqual(() => mayClose(tab), true, "a name that was discarded holds no tab");
 
   const dialog = await openGroup(tab, "Capes");
   const button = (name: string) => dialog.getByRole("button", { name, exact: true });
@@ -1273,10 +1691,12 @@ async function offline(at: Trial): Promise<void> {
     await at.becomesEqual(() => toldOf(tab).innerText(), line, `${name} says so`);
   }
   await button("Delete the group").click();
+  await button("Discard it").click();
   await dialog.getByLabel("I want to delete this group and its library").check();
   await button("Delete for good").click();
   await at.becomesEqual(() => toldOf(tab).innerText(), line, "the deletion says so");
   await button("Cancel").click();
+  await dialog.getByLabel("Name", { exact: true }).fill("Bays");
   const before = device.way.asked.length;
   await device.connect(tab, true);
   await synced(tab);
@@ -1321,6 +1741,9 @@ const scenarios: Record<Name, (at: Trial) => Promise<void>> = {
   "a rule and a role that change": changing,
   "a rule that opens the library": opening,
   "typing while a change is under way": typing,
+  "a dialog that is closed with a text": closedWithText,
+  "a question that is cancelled": cancelled,
+  "a field that somebody else filled": filled,
   "the people of a group": people,
   "a member who leaves": leaving,
   "a new group without an answer": unanswered,

@@ -7,6 +7,7 @@ import {
   account,
   disk,
   openTab,
+  pageWith,
   pass,
   reset,
   rowsOf,
@@ -28,6 +29,7 @@ vi.mock("./text.ts", () => ({ textOf: (file: Blob) => file.text() }));
 const none = { version: null } as Base;
 const paper = () => new File(["river"], "Paper.txt", { type: "text/plain" });
 const late = { saved: false, why: "deleted by order" };
+const clean: Parting = { tab: "", edits: [], files: [], others: {}, texts: {} };
 let tabs: Tab[] = [];
 
 beforeEach(() => {
@@ -565,7 +567,7 @@ describe("a sign-out", () => {
       async (_, setup) => {
         const { one, attaching, store, ask } = await storing(setup);
         const asked = await ask(one.client.losses());
-        expect(asked).toEqual({ ...theFile, others: {} });
+        expect(asked).toMatchObject({ ...theFile, others: {} });
         store();
         expect(await attaching).toEqual({ saved: true });
         expect(await ask(one.client.losses())).toEqual(asked);
@@ -584,8 +586,8 @@ describe("a sign-out", () => {
 
     test("asks again when the file came after the question", async () => {
       const { one, attaching, store, ask } = await storing();
-      const again = await ask(one.client.signOut({ edits: [], files: [], others: {} }));
-      expect(again).toEqual({ ...theFile, others: {} });
+      const again = await ask(one.client.signOut(clean));
+      expect(again).toMatchObject({ ...theFile, others: {} });
       expect(disk.erased).toEqual([]);
       expect(await ask(one.client.signOut(again as Parting))).toBe("done");
       store();
@@ -662,6 +664,23 @@ describe("a sign-out", () => {
     expect(guest()).toMatchObject({ session: "live", waiting: 1 });
   });
 
+  test("asks about a text that another tab of the copy got while the copy was marked", async () => {
+    const one = await ready();
+    const two = await ready({ who: { account } });
+    const asked = await one.client.losses();
+    const marked = Promise.withResolvers<void>();
+    disk.marking = marked.promise;
+    const leaving = one.client.signOut(asked);
+    await settled();
+    pageWith(two).type("too long");
+    await settled();
+    marked.resolve();
+    const again = (await leaving) as Parting;
+    expect(again.texts[two.id]).toMatchObject({ open: 1 });
+    expect(disk.accounts.get(account)?.going).toBe(null);
+    expect(disk.erased).toEqual([]);
+  }, 60_000);
+
   test.each(["signing out", "deleted by order"] as const)(
     "that was cut short before it was decided leaves the account whole: %s",
     async (going) => {
@@ -696,7 +715,7 @@ describe("a sign-out", () => {
     const asleep = Promise.withResolvers<void>();
     void navigator.locks.request(`xotero:${account}:asleep`, () => asleep.promise);
     let answer: unknown;
-    void one.client.signOut({ edits: [], files: [], others: {} }).then((said) => {
+    void one.client.signOut(clean).then((said) => {
       answer = said;
     });
     await settled();
@@ -806,7 +825,7 @@ describe("without the box", () => {
       const asked = await one.client.losses();
       expect(asked).toMatchObject({ edits: [], files: [] });
       expect(Object.values(asked.others)).toEqual(
-        [await two.client.losses()].map(({ others: _, ...mine }) => mine),
+        [await two.client.losses()].map(({ edits, files }) => ({ edits, files })),
       );
 
       await two.client.edit(homeId, create(two.client.newRecord(homeId), "After the question"));
@@ -840,9 +859,9 @@ describe("without the box", () => {
     const again = (await one.client.signOut(asked)) as Parting;
     await pass(3_000);
     expect(states.map((state) => state())).toMatchObject([
-      { session: "live" },
-      { session: "live", waiting: 1, files: 1 },
-      { session: "live", waiting: 1 },
+      { session: "live", stayed: false },
+      { session: "live", waiting: 1, files: 1, stayed: false },
+      { session: "live", waiting: 1, stayed: false },
     ]);
     expect(Object.keys(again.others)).toHaveLength(2);
     expect(await one.client.signOut(again)).toBe("done");
@@ -864,7 +883,39 @@ describe("without the box", () => {
     expect(await leaving).toBe("done");
     await until(() => states[1]?.()?.session === "none");
     await pass(3_000);
-    expect(states[0]?.()).toMatchObject({ session: "live", waiting: 1 });
+    expect(states[0]?.()).toMatchObject({ session: "live", waiting: 1, stayed: true });
+  }, 60_000);
+
+  test("a tab that gets a text after the last question stays open with it and says so", async () => {
+    const one = await ready();
+    const two = await ready({ who: other() });
+    const three = await ready({ who: other() });
+    const states = [one, two, three].map(stateOf);
+    await until(() => states.every((state) => state() !== undefined));
+    const marked = Promise.withResolvers<void>();
+    disk.marking = marked.promise;
+    const leaving = one.client.losses().then((losses) => one.client.signOut(losses));
+    await settled();
+    pageWith(two).type("too long");
+    marked.resolve();
+    expect(await leaving).toBe("done");
+    await until(() => states[2]?.()?.session === "none");
+    await pass(3_000);
+    expect(states[1]?.()).toMatchObject({ session: "live", stayed: true });
+    expect(states[0]?.()).toMatchObject({ session: "none" });
+    expect(disk.erased).toEqual([account]);
+  }, 60_000);
+
+  test("a tab whose text the user accepted leaves with the others", async () => {
+    const one = await ready();
+    const two = await ready({ who: other() });
+    const guest = stateOf(two);
+    await until(() => guest() !== undefined);
+    pageWith(two).type("too long");
+    const asked = await one.client.losses();
+    expect(asked.texts[two.id]).toMatchObject({ open: 1 });
+    expect(await one.client.signOut(asked)).toBe("done");
+    await until(() => guest()?.session === "none");
   }, 60_000);
 
   test("a sign-out leaves the stored copy of the account and its session", async () => {

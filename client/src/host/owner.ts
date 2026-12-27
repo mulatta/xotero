@@ -29,7 +29,22 @@ import { project } from "../core/view.ts";
 import { type AccountDir, isFull, type Place, take } from "./disk.ts";
 import { localOf, openFiles } from "./file.ts";
 import { openExit } from "./leave.ts";
-import { lockOf, nothing, type Others, type Parting, parting } from "./parting.ts";
+import {
+  type Asked,
+  askAll,
+  type Held,
+  lockOf,
+  nothing,
+  type OfPage,
+  type OfPages,
+  PATIENCE,
+  type Parting,
+  pagesOf,
+  parting,
+  type Question as Counted,
+  type Texts,
+  textsIn,
+} from "./parting.ts";
 import { openRemote } from "./remote.ts";
 import { openRoom } from "./room.ts";
 import { accountOf, openSessions } from "./session.ts";
@@ -203,6 +218,8 @@ export type Message = { readonly tab: string; readonly build: Build } & (
   | { readonly is: "owner"; readonly at: At }
   | { readonly is: "wanted" }
   | { readonly is: "gone"; readonly life: Life; readonly why: Going }
+  | OfPages
+  | OfPage
 );
 
 type Body = Message extends infer M
@@ -233,6 +250,7 @@ export type Order =
 export type Word =
   | {
       readonly is: "ready";
+      readonly account: AccountDir;
       readonly channel: string;
       readonly stored: boolean;
       readonly build: Build;
@@ -265,7 +283,12 @@ export interface Setting {
   readonly isStored: boolean;
   readonly post: Post;
   around(): Around;
-  readonly others: { ask(): Promise<Others>; leave(accepted: Others): void };
+  readonly others: {
+    ask(): Promise<Asked>;
+    pages(): Promise<Counted<Held>>;
+    end(press: string, accepted: Texts): void;
+    isWithdrawn(press: string): boolean;
+  };
 }
 
 export interface Owner {
@@ -276,7 +299,7 @@ export interface Owner {
   look(): void;
   release(): void;
   losses(): Losses;
-  leave(accepted: Losses): void;
+  leave(press: string, accepted: Losses, texts: Texts): Promise<boolean>;
 }
 
 export interface Store {
@@ -370,6 +393,7 @@ function own(place: Place, setting: Setting): Owner {
       online,
       tooOld: sessions.isTooOld,
       diskFull: room.isFull,
+      stayed: exit.stayed,
     };
     return db.look((look) => answer<Question>(look, question, orders, found)) as Answer<Q>;
   };
@@ -461,7 +485,11 @@ function own(place: Place, setting: Setting): Owner {
   const beats = setInterval(() => void beat().catch(complain), BEAT);
   void beat().catch(complain);
 
-  const answered = async (id: string, ask: Ask): Promise<Replies[Ask["do"]] | undefined> => {
+  const answered = async (
+    id: string,
+    ask: Ask,
+    tab: string,
+  ): Promise<Replies[Ask["do"]] | undefined> => {
     switch (ask.do) {
       case "ask": {
         if (last !== null && ask.after === count && !concerns(ask.question, last)) {
@@ -502,9 +530,9 @@ function own(place: Place, setting: Setting): Owner {
         );
         return null;
       case "losses":
-        return exit.lossesOfAll();
+        return exit.lossesOfAll(tab);
       case "leave":
-        return exit.signOut(ask.accepted);
+        return exit.signOut(ask.accepted, tab, id);
       case "login":
         return sessions.loggedIn(ask);
     }
@@ -535,7 +563,7 @@ function own(place: Place, setting: Setting): Owner {
           )
         : ask.do === "attach" && isChosen(look, id),
     );
-  const hear = async ({ id, life, ask, build: from }: Extract<Message, { is: "asked" }>) => {
+  const hear = async ({ id, life, ask, tab, build: from }: Extract<Message, { is: "asked" }>) => {
     if (exit.released && exit.leaving === null) {
       return;
     }
@@ -570,7 +598,7 @@ function own(place: Place, setting: Setting): Owner {
       }
     };
     try {
-      const reply = await answered(id, ask);
+      const reply = await answered(id, ask, tab);
       if (reply !== undefined) {
         give({ is: "answered", id, life: db.life, reply });
       }
@@ -613,7 +641,7 @@ function own(place: Place, setting: Setting): Owner {
     },
     release: exit.release,
     losses: exit.losses,
-    leave: exit.leave,
+    leave: exit.follow,
   };
 }
 
@@ -641,7 +669,7 @@ function standIn(post: Post, build: Build): Owner {
     look: () => {},
     release,
     losses: () => nothing,
-    leave: () => {},
+    leave: async () => false,
   };
 }
 
@@ -675,10 +703,23 @@ export function start(port: Port): void {
     const channel = new BroadcastChannel(isStored ? `xotero:${account}` : lockOf(account, tab));
     const post: Post = (body) => channel.postMessage({ ...body, tab, build } as Message);
     const guest = () => (isStored ? null : owner);
+    const pages = pagesOf(channel.name, post);
+    const here = () => pages.count(PATIENCE / 2);
     const parted = parting(account, tab, {
       losses: () => guest()?.losses() ?? null,
-      leave: (accepted) => guest()?.leave(accepted),
+      texts: async () => {
+        const asked = await here();
+        asked.close();
+        return textsIn(asked);
+      },
+      leave: async (...said) => (await guest()?.leave(...said)) ?? false,
     });
+    const others = {
+      ask: () => askAll(pages, parted),
+      pages: here,
+      isWithdrawn: pages.isWithdrawn,
+      end: pages.leave,
+    };
     const setting = {
       origin,
       build,
@@ -686,7 +727,7 @@ export function start(port: Port): void {
       isStored,
       post,
       around: () => around,
-      others: parted,
+      others,
     };
     let makes = "tokens" in who;
     let joining: string | null = null;
@@ -696,7 +737,9 @@ export function start(port: Port): void {
       } else if (message.is === "answered" && message.id === joining) {
         makes = false;
       }
-      if (message.build.name !== build.name) {
+      if (message.is === "counted" || message.is === "withdrawn") {
+        pages.hear(message.tab, message);
+      } else if (message.build.name !== build.name) {
         if (isNewer(message.build, build)) {
           port.postMessage({ is: "old" });
           close();
@@ -762,7 +805,7 @@ export function start(port: Port): void {
 
     channel.onmessage = hear;
     channel.onmessageerror = () => console.error("a message to the owner cannot be read");
-    port.postMessage({ is: "ready", channel: channel.name, stored: isStored, build });
+    port.postMessage({ is: "ready", account, channel: channel.name, stored: isStored, build });
     want = () => {
       if (around.visible && owner === null && !isClosed) {
         post({ is: "wanted" });

@@ -35,7 +35,8 @@ const rowOf = (role: Role) =>
     rights: rightsOf({ ...listed, role }),
   }) as LibraryRow;
 const row = rowOf("owner");
-const client = { watch: () => live() } as unknown as Client;
+const newClient = () => ({ watch: () => live() }) as unknown as Client;
+const client = newClient();
 const nothing = () => {};
 
 describe.each([
@@ -97,7 +98,7 @@ describe("the dialog for a new group", () => {
   const shown = (kept: Creation | null) =>
     renderToStaticMarkup(
       <NewGroup
-        {...{ client, state: stateWith({}), kept }}
+        {...{ client: newClient(), state: stateWith({}), kept }}
         rows={[]}
         onMade={nothing}
         onClose={nothing}

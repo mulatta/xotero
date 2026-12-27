@@ -3,7 +3,7 @@ import type { StateAnswer } from "../core/read/state.ts";
 import { type Accounts, accounts, fromLogin, hasCopy, leaving, toLogin } from "../host/accounts.ts";
 import type { AccountDir } from "../host/disk.ts";
 import { type Client, type Live, open } from "../host/tab.ts";
-import { calmed } from "../ui/press.ts";
+import { calmed, endPress } from "../ui/press.ts";
 import type { Work } from "../ui/format.ts";
 import { type Settings, settings } from "./settings.ts";
 
@@ -21,6 +21,7 @@ export type News =
 interface Outside {
   readonly news: News | null;
   readonly isLeft?: boolean;
+  readonly staying?: Live<number>;
 }
 
 export type Place =
@@ -113,13 +114,18 @@ export function frame(): Frame {
     go({ at: "shut", isReplaced, reason: String(failure) });
   const orShut = (work: Promise<void>): Promise<void> => work.catch((failure) => shut(failure));
 
-  const rest = async (news: News | null, known?: Accounts): Promise<void> => {
+  const rest = async (
+    news: News | null,
+    known?: Accounts,
+    staying?: Live<number>,
+  ): Promise<void> => {
     const { here, deleted } = known ?? (await found(api()));
     const said = news ?? (deleted ? { is: "deleted", lost: noLoss } : null);
+    const outside: Outside = staying === undefined ? { news: said } : { news: said, staying };
     go(
       here.length > 0
-        ? { at: "choose", news: said, here }
-        : { at: "sign in", news: said, canStore: await canStore() },
+        ? { at: "choose", ...outside, here }
+        : { at: "sign in", ...outside, canStore: await canStore() },
     );
     void watchLeft(here).catch(console.error);
   };
@@ -152,7 +158,9 @@ export function frame(): Frame {
     }
     keep({});
     const { waiting, undecided, files, session, stored } = answer;
+    const { client } = place;
     const home = homeOf(place.libraries);
+    endPress();
     go({ at: "starting" });
     const end = async () => {
       const known = await found(api());
@@ -163,6 +171,7 @@ export function frame(): Frame {
           ? { is: "deleted", lost: { changes: waiting + undecided, files } }
           : { is: stored ? "signed out" : signedOut },
         known,
+        client.staying(),
       );
     };
     void orShut(end());

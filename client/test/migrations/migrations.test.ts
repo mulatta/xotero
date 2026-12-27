@@ -101,7 +101,8 @@ describe("the step after the present schema", () => {
     const seen = (to: readonly string[]) => {
       const db = openDb(last(), project, to);
       const around = { stored: true, persistent: true, online: true, tooOld: false };
-      const now = { ...around, diskFull: false, now: 1_797_674_460_072 as DeviceMs };
+      const here = { ...around, diskFull: false, stayed: false };
+      const now = { ...here, now: 1_797_674_460_072 as DeviceMs };
       return db.look((look) => ({
         kept: answer(look, { ask: "kept" }, new Map(), now).edits.map(
           ({ server: _, entry: __, ...edit }) => edit,

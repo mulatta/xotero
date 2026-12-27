@@ -7,6 +7,7 @@ import type { Frame } from "./place.ts";
 import type { Updates } from "./update.ts";
 
 const frame = {} as unknown as Frame;
+const live = <T,>(now: T) => ({ get: () => now, subscribe: () => () => {} });
 
 test("a client that is not set up says what is missing", () => {
   const said = (why: "missing" | "not reached") =>
@@ -45,8 +46,25 @@ test("a copy that could not be deleted is not called deleted", () => {
   expect(said("refused", true)).toContain("still on this device");
 });
 
+test("the sign-in after a sign-out names the tabs that stayed", () => {
+  const said = (staying: number) =>
+    renderToStaticMarkup(
+      <SignIn
+        place={{
+          at: "sign in",
+          news: { is: "signed out" },
+          canStore: true,
+          staying: live(staying),
+        }}
+        frame={frame}
+      />,
+    );
+  expect(said(0)).not.toContain("stayed open");
+  expect(said(1)).toContain("1 other tab stayed open");
+  expect(said(2)).toContain("2 other tabs stayed open");
+});
+
 test("a page before the libraries offers an update, and says when it does not start", () => {
-  const live = <T,>(now: T) => ({ get: () => now, subscribe: () => () => {} });
   const said = (stage: Stage) =>
     renderToStaticMarkup(
       <App

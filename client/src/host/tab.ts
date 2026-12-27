@@ -39,7 +39,16 @@ import type {
   Which,
   Word,
 } from "./owner.ts";
-import type { Parting } from "./parting.ts";
+import {
+  answering,
+  type Held,
+  mayLeave,
+  type OfPage,
+  type Parting,
+  pageLock,
+  staying,
+  type TextsOfPage,
+} from "./parting.ts";
 import type { Translated, Translation } from "./translation.ts";
 
 export type {
@@ -79,8 +88,10 @@ export interface Client {
   login(tokens: Tokens): Promise<Replies["login"]>;
   dismiss(kept: Kept): Promise<NotDone | null>;
   losses(): Promise<Parting>;
-  signOut(accepted: Parting): Promise<"done" | Parting>;
+  signOut(accepted: Parting, stop?: AbortSignal): Promise<"done" | Parting>;
+  typed(texts: TextsOfPage): () => void;
   ended(): Refused | null;
+  staying(): Live<number>;
   close(): void;
 }
 
@@ -121,6 +132,7 @@ const nothingLeft: StateAnswer = {
   online: true,
   tooOld: false,
   diskFull: false,
+  stayed: false,
   session: "none",
   clockWrong: false,
   waiting: 0,
@@ -158,6 +170,7 @@ export async function open(
   const order = (given: Order) => worker.postMessage(given);
   const ready = Promise.withResolvers<Extract<Word, { is: "ready" }>>();
   const ended = Promise.withResolvers<void>();
+  const closed = Promise.withResolvers<void>();
   const pending = new Map<string, Pending>();
   const watched = new Set<Watched>();
   let line: { readonly channel: BroadcastChannel; readonly build: Build } | null = null;
@@ -167,6 +180,15 @@ export async function open(
   let stored = true;
   const saves = new Set<Promise<unknown>>();
   let calls = 0;
+  let texts: TextsOfPage | null = null;
+  const held = (): Held => texts?.held() ?? { open: 0, mark: 0 };
+  const say = (said: OfPage) => {
+    if (line !== null) {
+      line.channel.postMessage({ ...said, tab, build: line.build } satisfies Message);
+    }
+  };
+  const answers = answering(held, say);
+  let isKept = false;
 
   const failAll = (failure: Error, ...but: Ask["do"][]) => {
     for (const { what, fail } of [...pending.values()]) {
@@ -178,6 +200,7 @@ export async function open(
   const close = (failure: Error = new Error("the client is closed")) => {
     ready.reject(failure);
     ended.resolve();
+    closed.resolve();
     failAll(failure);
     clearInterval(repeats);
     window.removeEventListener("visibilitychange", look);
@@ -188,9 +211,10 @@ export async function open(
     line = null;
     order({ do: "close" });
   };
-  const finish = (why: Refused) => {
+  const finish = (why: Refused, accepted?: Held | null) => {
     if (over === null) {
       over = new Over(why);
+      isKept = (why === "signing out" || why === "another copy") && !mayLeave(held(), accepted);
       for (const one of watched) {
         showEnd(one, over);
       }
@@ -214,6 +238,7 @@ export async function open(
     what: D,
     asked: Asks[D],
     isOnce = false,
+    stop: AbortSignal | null = null,
   ): Promise<Replies[D]> => {
     if (over !== null || line === null) {
       return Promise.reject(over ?? new Error("the client is closed"));
@@ -232,12 +257,21 @@ export async function open(
       send,
       settle: (reply) => {
         pending.delete(id);
+        if (what === "leave") {
+          say({ is: "withdrawn", id });
+        }
         resolve(reply as Replies[D]);
       },
       fail: (failure) => {
         pending.delete(id);
         reject(failure);
       },
+    });
+    stop?.addEventListener("abort", () => {
+      if (over === null && pending.delete(id)) {
+        say({ is: "withdrawn", id });
+        reject(stop.reason);
+      }
     });
     send();
     return promise;
@@ -272,7 +306,7 @@ export async function open(
     }
     const known = one.answer as StateAnswer | undefined;
     if (why !== "another build") {
-      const session = why === "deleted by order" ? "deleted" : "none";
+      const session = isKept ? "ended" : why === "deleted by order" ? "deleted" : "none";
       show(one, { ...(known ?? { ...nothingLeft, stored }), session });
     } else if (known !== undefined) {
       show(one, { ...known, tooOld: true });
@@ -388,7 +422,13 @@ export async function open(
       if (message.life === life) {
         end(message.why);
       }
-    } else if (message.is !== "asked" && message.is !== "wanted") {
+    } else if (message.is === "counting") {
+      void count(message.id);
+    } else if (message.is === "leaving") {
+      const accepted = message.texts[tab];
+      partings.part(message.id, !mayLeave(held(), accepted));
+      finish("signing out", accepted);
+    } else if (message.is === "answered" || message.is === "refused" || message.is === "failed") {
       const asked = pending.get(message.id);
       if (asked === undefined) {
         return;
@@ -403,6 +443,10 @@ export async function open(
         asked.fail(new Over(message.why));
       }
     }
+  };
+  const count = async (id: string) => {
+    await texts?.save();
+    answers.count(id);
   };
   const fail = (why: string) => {
     if (life === null) {
@@ -434,9 +478,11 @@ export async function open(
 
   const found = await ready.promise;
   stored = found.stored;
+  const partings = staying(found.account);
   line = { channel: new BroadcastChannel(found.channel), build: found.build };
   line.channel.onmessage = hear;
   line.channel.onmessageerror = () => console.error("a message of the owner cannot be read");
+  void navigator.locks.request(pageLock(found.channel, tab), () => closed.promise);
   const login = (tokens: Tokens, isChecked: boolean) =>
     request("login", { tokens, at: Date.now() as DeviceMs, isChecked });
   const askLibraries = async () => {
@@ -451,6 +497,7 @@ export async function open(
     rows = await askLibraries();
   } catch (failure) {
     close();
+    partings.close();
     throw failure;
   }
   if (stored) {
@@ -592,16 +639,31 @@ export async function open(
       await settled();
       return request("losses", {});
     },
-    signOut: async (accepted) => {
+    signOut: async (accepted, stop) => {
       await settled();
-      return request("leave", { accepted }).catch((failure) => {
+      stop?.throwIfAborted();
+      return request("leave", { accepted }, false, stop).catch((failure) => {
         if (failure instanceof Over && failure.why !== "another build") {
           return "done";
         }
         throw failure;
       });
     },
+    typed: (given) => {
+      texts = given;
+      const stop = given.subscribe(answers.changed);
+      return () => {
+        stop();
+        if (texts === given) {
+          texts = null;
+        }
+      };
+    },
     ended: () => over?.why ?? null,
-    close: () => close(),
+    staying: () => partings.others,
+    close: () => {
+      close();
+      partings.close();
+    },
   };
 }

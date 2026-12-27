@@ -131,6 +131,7 @@ function device() {
           online: true,
           tooOld: false,
           diskFull: false,
+          stayed: false,
         }),
       })).is,
     create: (n: number) => {

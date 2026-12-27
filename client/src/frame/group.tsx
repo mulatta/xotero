@@ -4,6 +4,7 @@ import {
   type RefObject,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -22,17 +23,25 @@ import type { StateAnswer } from "../core/read/state.ts";
 import type { Team } from "../core/rights.ts";
 import type { Client, GroupAsk, GroupDone } from "../host/tab.ts";
 import { useKeptFocus } from "../library/focus.ts";
+import { useIsOpen } from "../library/waiting.ts";
 import { Button } from "../ui/button.tsx";
-import { Dialog } from "../ui/dialog.tsx";
+import { Dialog, type Guard, useGuard } from "../ui/dialog.tsx";
+import { useForm } from "../ui/form.ts";
 import { useAnswer } from "../ui/live.ts";
+import { textsOf } from "../ui/typing.ts";
 import { MemberList, useMembers } from "./group-members.tsx";
 import {
   changeOf,
+  comparedWith,
   type Draft,
+  isBehind,
   nameOf,
   personOf,
+  type Setting,
+  type Settings,
   saidOf,
-  unsaved,
+  theirs,
+  typedIn,
   userOf,
   wrongIn,
 } from "./groups.ts";
@@ -116,9 +125,6 @@ function YourId({ client }: { client: Client }) {
   );
 }
 
-const closeIt = ({ currentTarget }: { currentTarget: Element }) =>
-  currentTarget.closest("dialog")?.close();
-
 const newId = () => crypto.randomUUID() as string as GroupId;
 
 export function NewGroup({
@@ -139,15 +145,31 @@ export function NewGroup({
   const said = texts.groups;
   const form = useId();
   const [id, setId] = useState(() => kept?.group ?? newId());
-  const [name, setName] = useState(kept?.name ?? "");
+  const typed = textsOf(client, "new group");
+  const written = useForm(typed, "name", kept?.name ?? "");
+  const name = written.value;
+  const [asked, setAsked] = useState(kept?.name ?? null);
   const first = kept === null ? null : said.create.again;
   const { told, setTold, isBusy, unreached, send } = useServer(client, state, first);
+  const guard = useGuard(typed, isBusy, onClose);
   const made = rows.find(({ group, state }) => group === id && state !== "lost")?.library;
+  const isOpen = useIsOpen();
+  const enter = (library: LibraryId) => {
+    written.cancel();
+    if (isOpen.current) {
+      onMade(library);
+    }
+  };
   useEffect(() => {
     if (made !== undefined && !isBusy) {
-      onMade(made);
+      if (written.value.trim() === asked) {
+        enter(made);
+      } else {
+        setTold(said.why["made before"]);
+        setId(newId());
+      }
     }
-  }, [made, isBusy, onMade]);
+  }, [made, isBusy]);
   const create = async (event: FormEvent) => {
     event.preventDefault();
     const wrong = wrongIn({ name });
@@ -155,9 +177,12 @@ export function NewGroup({
       setTold(wrong);
       return;
     }
+    if (!isBusy && unreached === null) {
+      setAsked(name.trim());
+    }
     const done = await send({ do: "create", group: id, name: name.trim() });
     if (done?.done && done.made !== null) {
-      onMade(done.made);
+      enter(done.made);
     } else if (done?.done === false && done.why === "made before") {
       setId(newId());
     }
@@ -166,9 +191,10 @@ export function NewGroup({
     <Dialog
       title={said.create.title}
       onClose={onClose}
+      guard={guard}
       actions={
         <>
-          <Button variant="outline" onClick={closeIt}>
+          <Button variant="outline" onClick={() => void guard.close()}>
             {said.cancel}
           </Button>
           <Button type="submit" form={form} aria-disabled={isBusy}>
@@ -185,7 +211,8 @@ export function NewGroup({
               id={id}
               value={name}
               dir="auto"
-              onChange={({ target }) => setName(target.value)}
+              readOnly={isBusy}
+              onChange={({ target }) => written.change(target.value)}
             />
           )}
         </Labelled>
@@ -202,6 +229,8 @@ type Question =
   | { readonly what: "leave"; readonly user: UserId }
   | { readonly what: "delete" };
 
+const placeOf = ({ library }: LibraryRow) => `group ${library}`;
+
 interface Shown {
   client: Client;
   row: LibraryRow;
@@ -210,19 +239,26 @@ interface Shown {
 }
 
 export function GroupDialog(shown: Shown) {
-  const { row, onClose } = shown;
+  const { client, row, state, onClose } = shown;
   const said = texts.groups;
+  const server = useServer(client, state);
+  const guard = useGuard(textsOf(client, placeOf(row)), server.isBusy, onClose);
   return (
     <Dialog
       title={said.title(nameOf(row))}
       onClose={onClose}
+      guard={guard}
       actions={
-        <Button variant="outline" onClick={closeIt}>
+        <Button variant="outline" onClick={() => void guard.close()}>
           {said.close}
         </Button>
       }
     >
-      {row.team === null ? <p>{said.waiting}</p> : <Details {...shown} team={row.team} />}
+      {row.team === null ? (
+        <p>{said.waiting}</p>
+      ) : (
+        <Details {...shown} team={row.team} server={server} guard={guard} />
+      )}
     </Dialog>
   );
 }
@@ -247,15 +283,19 @@ function Waiting({
   );
 }
 
+const mayHaveMoved = new Set<string>(["changed", "not reached", "unanswered"]);
+
 const isRole = (role: string): role is MemberRole => role === "member" || role === "admin";
 
 function RoleChoice({
   label,
   role,
+  isLocked,
   onChoose,
 }: {
   label: string;
   role: MemberRole;
+  isLocked: boolean;
   onChoose: (role: MemberRole) => void;
 }) {
   const { roles } = texts.sidebar;
@@ -265,6 +305,7 @@ function RoleChoice({
         <select
           id={id}
           value={role}
+          disabled={isLocked}
           onChange={({ target: { value } }) => isRole(value) && onChoose(value)}
         >
           <option value="member">{roles.member}</option>
@@ -275,25 +316,58 @@ function RoleChoice({
   );
 }
 
-function Details({ client, row, state, onClose, team }: Shown & { team: Team }) {
+function Theirs({ now, setting }: { now: Settings; setting: Setting }) {
+  const { [setting]: value } = now;
+  const said = texts.groups;
+  if (value === undefined) {
+    return null;
+  }
+  const isRule = setting === "libraryEditing" || setting === "fileEditing";
+  const words = isRule ? said.rules[value as FileEditing] : value;
+  return (
+    <p className="quiet">
+      {said.theirs} <bdi>{words || said.empty}</bdi>
+    </p>
+  );
+}
+
+function Details({
+  client,
+  row,
+  state,
+  onClose,
+  team,
+  server: { told, setTold, isBusy, unreached, send },
+  guard,
+}: Shown & { team: Team; server: ReturnType<typeof useServer>; guard: Guard }) {
   const said = texts.groups;
   const { rights } = row;
   const account = useAnswer(client, { ask: "account" }) ?? null;
-  const [draft, setDraft] = useState<Draft>({});
-  const [newcomer, setNewcomer] = useState("");
   const [role, setRole] = useState<MemberRole>("member");
   const [picked, setPicked] = useState<UserId | null>(null);
   const [newRole, setNewRole] = useState<MemberRole | null>(null);
   const [question, setQuestion] = useState<Question | null>(null);
   const [isSure, setIsSure] = useState(false);
+  const isLocked = isBusy || question !== null;
+  const isOpen = useIsOpen();
   const asker = useRef<HTMLElement | null>(null);
   const place = useRef<HTMLDivElement>(null);
   const line = useRef<HTMLParagraphElement>(null);
   useKeptFocus(place, line);
-  const { told, setTold, isBusy, unreached, send } = useServer(client, state);
   const members = useMembers(client, team, unreached === null);
   const { group, version } = team;
-  const shown = { ...team, ...draft };
+  const typed = textsOf(client, placeOf(row));
+  const settings = useForm<Draft | null>(typed, "settings", null);
+  const invited = useForm(typed, "person", "");
+  const [draft, newcomer] = [settings.value, invited.value];
+  useLayoutEffect(() => {
+    if (isBehind(draft, team)) {
+      settings.change(comparedWith(draft, team));
+    }
+  }, [settings, draft, team]);
+  const shown = { ...team, ...draft?.now };
+  const now = theirs(draft);
+  const write = (change: Settings) => settings.change(typedIn(settings.value, team, change));
   const person = members.list?.find(({ userID }) => userID === picked);
   const personRole = person !== undefined && isRole(person.role) ? person.role : null;
   const canLeave = rights.role === "admin" || rights.role === "member";
@@ -309,14 +383,28 @@ function Details({ client, row, state, onClose, team }: Shown & { team: Team }) 
 
   const save = async (event: FormEvent) => {
     event.preventDefault();
-    const change = changeOf(team, draft);
-    const wrong = wrongIn(draft);
-    if (wrong !== null || change === null) {
-      setTold(wrong ?? said.same);
+    if (isBusy) {
       return;
     }
-    if ((await send({ do: "change", group, version, change }))?.done) {
-      setDraft((now) => unsaved(now, draft));
+    const change = draft && changeOf(draft);
+    if (draft === null || change === null) {
+      settings.cancel();
+      setTold(said.same);
+      return;
+    }
+    const wrong = wrongIn(change);
+    if (wrong !== null) {
+      setTold(wrong);
+      return;
+    }
+    const done = await send({ do: "change", group, version: draft.version, change });
+    if (done === null || settings.value !== draft) {
+      return;
+    }
+    if (done.done) {
+      settings.cancel();
+    } else if (mayHaveMoved.has(done.why)) {
+      settings.change({ ...draft, at: "sent" });
     }
   };
   const add = async (event: FormEvent) => {
@@ -325,7 +413,7 @@ function Details({ client, row, state, onClose, team }: Shown & { team: Team }) 
     if (user === null) {
       setTold(said.wrong.user);
     } else if ((await send({ do: "member", group, version, user, role }))?.done) {
-      setNewcomer((now) => (now === newcomer ? "" : now));
+      invited.cancel();
     }
   };
   const changeRole = async (user: UserId) => {
@@ -341,6 +429,11 @@ function Details({ client, row, state, onClose, team }: Shown & { team: Team }) 
     setTold(null);
     setQuestion(asked);
   };
+  const askLast = async (asked: Question, button: HTMLElement) => {
+    if (await guard.mayDiscard()) {
+      ask(asked, button);
+    }
+  };
   const giveUp = () => {
     setQuestion(null);
     asker.current?.focus();
@@ -351,7 +444,7 @@ function Details({ client, row, state, onClose, team }: Shown & { team: Team }) 
         asked.what === "delete"
           ? ({ do: "delete", group, version } as const)
           : ({ do: "leave", group, version, user: asked.user } as const);
-      if ((await send(change))?.done) {
+      if ((await send(change))?.done && isOpen.current) {
         onClose();
       }
     } else {
@@ -382,18 +475,21 @@ function Details({ client, row, state, onClose, team }: Shown & { team: Team }) 
       )}
       <YourId client={client} />
       <Part title={said.settings}>
-        {rights.settings ? (
+        {rights.settings || draft !== null ? (
           <form className="ask" onSubmit={(event) => void save(event)}>
+            {draft?.at === "compared" && <p className="told">{said.compared}</p>}
             <Labelled label={said.name}>
               {(id) => (
                 <input
                   id={id}
                   value={shown.name}
                   dir="auto"
-                  onChange={({ target }) => setDraft({ ...draft, name: target.value })}
+                  readOnly={isLocked || !rights.settings}
+                  onChange={({ target }) => write({ name: target.value })}
                 />
               )}
             </Labelled>
+            <Theirs now={now} setting="name" />
             <Labelled label={said.description}>
               {(id) => (
                 <textarea
@@ -401,17 +497,20 @@ function Details({ client, row, state, onClose, team }: Shown & { team: Team }) 
                   rows={2}
                   value={shown.description}
                   dir="auto"
-                  onChange={({ target }) => setDraft({ ...draft, description: target.value })}
+                  readOnly={isLocked || !rights.settings}
+                  onChange={({ target }) => write({ description: target.value })}
                 />
               )}
             </Labelled>
+            <Theirs now={now} setting="description" />
             <Labelled label={said.libraryEditing}>
               {(id) => (
                 <select
                   id={id}
                   value={shown.libraryEditing}
+                  disabled={isLocked || !rights.settings}
                   onChange={({ target }) =>
-                    setDraft({ ...draft, libraryEditing: target.value as LibraryEditing })
+                    write({ libraryEditing: target.value as LibraryEditing })
                   }
                 >
                   <option value="members">{said.rules.members}</option>
@@ -419,14 +518,14 @@ function Details({ client, row, state, onClose, team }: Shown & { team: Team }) 
                 </select>
               )}
             </Labelled>
+            <Theirs now={now} setting="libraryEditing" />
             <Labelled label={said.fileEditing}>
               {(id) => (
                 <select
                   id={id}
                   value={shown.fileEditing}
-                  onChange={({ target }) =>
-                    setDraft({ ...draft, fileEditing: target.value as FileEditing })
-                  }
+                  disabled={isLocked || !rights.settings}
+                  onChange={({ target }) => write({ fileEditing: target.value as FileEditing })}
                 >
                   <option value="members">{said.rules.members}</option>
                   <option value="admins">{said.rules.admins}</option>
@@ -434,11 +533,16 @@ function Details({ client, row, state, onClose, team }: Shown & { team: Team }) 
                 </select>
               )}
             </Labelled>
-            <div className="group-actions">
-              <Button type="submit" aria-disabled={isBusy}>
-                {said.save}
-              </Button>
-            </div>
+            <Theirs now={now} setting="fileEditing" />
+            {rights.settings ? (
+              <div className="group-actions">
+                <Button type="submit" aria-disabled={isBusy}>
+                  {said.save}
+                </Button>
+              </div>
+            ) : (
+              <p className="quiet">{said.notYours}</p>
+            )}
           </form>
         ) : (
           <>
@@ -481,6 +585,7 @@ function Details({ client, row, state, onClose, team }: Shown & { team: Team }) 
             <RoleChoice
               label={said.roleOf(personOf(person.displayName))}
               role={newRole ?? personRole}
+              isLocked={isLocked}
               onChoose={setNewRole}
             />
             <div className="group-actions">
@@ -503,7 +608,7 @@ function Details({ client, row, state, onClose, team }: Shown & { team: Team }) 
           </>
         )}
       </Part>
-      {rights.members && (
+      {(rights.members || newcomer !== "") && (
         <Part title={said.addTitle}>
           <form className="ask" onSubmit={(event) => void add(event)}>
             <p className="quiet">{said.addAbout}</p>
@@ -515,16 +620,24 @@ function Details({ client, row, state, onClose, team }: Shown & { team: Team }) 
                   value={newcomer}
                   spellCheck={false}
                   autoComplete="off"
-                  onChange={({ target }) => setNewcomer(target.value)}
+                  readOnly={isLocked || !rights.members}
+                  onChange={({ target }) => invited.change(target.value)}
                 />
               )}
             </Labelled>
-            <RoleChoice label={said.memberRole} role={role} onChoose={setRole} />
-            <div className="group-actions">
-              <Button type="submit" aria-disabled={isBusy}>
-                {said.add}
-              </Button>
-            </div>
+            <RoleChoice
+              label={said.memberRole}
+              role={role}
+              isLocked={isLocked || !rights.members}
+              onChoose={setRole}
+            />
+            {rights.members && (
+              <div className="group-actions">
+                <Button type="submit" aria-disabled={isBusy}>
+                  {said.add}
+                </Button>
+              </div>
+            )}
           </form>
         </Part>
       )}
@@ -534,7 +647,7 @@ function Details({ client, row, state, onClose, team }: Shown & { team: Team }) 
             <Button
               variant="outline"
               onClick={({ currentTarget }) =>
-                account !== null && ask({ what: "leave", user: account }, currentTarget)
+                account !== null && void askLast({ what: "leave", user: account }, currentTarget)
               }
             >
               {said.leave}
@@ -549,7 +662,7 @@ function Details({ client, row, state, onClose, team }: Shown & { team: Team }) 
           <div className="group-actions">
             <Button
               variant="outline"
-              onClick={({ currentTarget }) => ask({ what: "delete" }, currentTarget)}
+              onClick={({ currentTarget }) => void askLast({ what: "delete" }, currentTarget)}
             >
               {said.delete}
             </Button>

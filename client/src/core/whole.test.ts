@@ -83,6 +83,7 @@ function world() {
           online: true,
           tooOld: false,
           diskFull: false,
+          stayed: false,
         }),
       })).is;
     const knew = new WeakMap<Asked, Build | null>();

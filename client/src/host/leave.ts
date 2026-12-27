@@ -10,7 +10,7 @@ import {
 } from "../core/session.ts";
 import { type AccountDir, erase, type Place } from "./disk.ts";
 import type { Post, Setting, Store } from "./owner.ts";
-import { nothing, type Parting } from "./parting.ts";
+import { hasNew, mayLeave, nothing, type Parting, type Texts, textsIn } from "./parting.ts";
 import type { Room } from "./room.ts";
 import type { Sessions } from "./session.ts";
 
@@ -34,7 +34,7 @@ interface Around {
 export type Exit = ReturnType<typeof openExit>;
 
 export function openExit(
-  { db, isDone, tell }: Store,
+  { db, isDone, tell, tellState }: Store,
   { place, account, isStored, stop, quit, room, sessions, others, post, storing, stopBeat }: Around,
 ) {
   const { noteFull, complain } = room;
@@ -42,6 +42,7 @@ export function openExit(
   const ended = Promise.withResolvers<"released" | Going>();
   let leaving: Going | null = null;
   let released = false;
+  let stayed = false;
 
   const release = () => {
     if (isDone()) {
@@ -114,32 +115,63 @@ export function openExit(
     }
   };
   const own = () => db.look((look) => losses(look, storing()));
-  const lossesOfAll = async (): Promise<Parting | undefined> => {
-    const theirs = await others.ask();
-    return isDone() ? undefined : { ...own(), others: theirs };
+  const lossesOfAll = async (tab: string): Promise<Parting | undefined> => {
+    const asked = await others.ask();
+    asked.close();
+    return isDone() ? undefined : { tab, ...own(), others: asked.others, texts: asked.texts() };
   };
-  const signOut = async ({ others: theirs, ...mine }: Parting): Promise<Parting | undefined> => {
-    const left = await others.ask();
-    if (isDone()) {
+  const signOut = async (
+    { others: theirs, texts, edits, files }: Parting,
+    tab: string,
+    press: string,
+  ): Promise<Parting | undefined> => {
+    const mine = { edits, files };
+    const asked = await others.ask();
+    const now = (): Parting => ({ tab, ...own(), others: asked.others, texts: asked.texts() });
+    const isMore = () =>
+      hasMore(own(), mine) ||
+      hasNew(asked.texts(), texts) ||
+      Object.entries(asked.others).some(([one, its]) => hasMore(its, theirs[one] ?? nothing));
+    try {
+      if (!isDone()) {
+        await mark("signing out");
+      }
+      if (isDone()) {
+        return undefined;
+      }
+      if (others.isWithdrawn(press) || isMore() || leaves(mine) !== null) {
+        await mark(null);
+        return now();
+      }
+      asked.leave(press, theirs);
+      void depart("signing out");
       return undefined;
+    } finally {
+      asked.close();
     }
-    const held = own();
-    const isNew = Object.entries(left).some(([tab, its]) => hasMore(its, theirs[tab] ?? nothing));
-    if (isNew || hasMore(held, mine)) {
-      return { ...held, others: left };
-    }
-    await mark("signing out");
+  };
+  const follow = async (press: string, accepted: Losses, texts: Texts): Promise<boolean> => {
     if (isDone()) {
-      return undefined;
+      return false;
     }
-    const now = leaves(mine);
-    if (now !== null) {
-      await mark(null);
-      return { ...now, others: left };
+    const asked = await others.pages();
+    asked.close();
+    if (isDone()) {
+      return false;
     }
-    others.leave(theirs);
-    void depart("signing out");
-    return undefined;
+    const isFree = Object.entries(textsIn(asked)).every(
+      ([tab, held]) => held !== null && mayLeave(held, texts[tab]),
+    );
+    if (isFree && leaves(accepted) === null) {
+      others.end(press, texts);
+      void depart("signing out");
+      return false;
+    }
+    if (!stayed) {
+      stayed = true;
+      tellState();
+    }
+    return true;
   };
   const resume = () => {
     const isEmpty = db.look(session).state === "none";
@@ -158,6 +190,9 @@ export function openExit(
     get released() {
       return released;
     },
+    get stayed() {
+      return stayed;
+    },
     ended: ended.promise,
     resume,
     release,
@@ -165,10 +200,6 @@ export function openExit(
     lossesOfAll,
     signOut,
     losses: () => (isDone() ? nothing : own()),
-    leave: (accepted: Losses) => {
-      if (!isDone() && leaves(accepted) === null) {
-        void depart("signing out");
-      }
-    },
+    follow,
   };
 }

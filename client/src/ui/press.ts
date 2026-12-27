@@ -40,7 +40,7 @@ export function calmed<T extends object>(client: T): T {
   return Object.fromEntries(Object.entries(client).map(held)) as T;
 }
 
-function end(): void {
+export function endPress(): void {
   isPressed = false;
   const changes = [...waiting];
   waiting.clear();
@@ -58,14 +58,14 @@ export function watchPresses(page: EventTarget): void {
       if (isMain && (event.target as Element).closest(PRESSED) !== null) {
         isPressed = true;
       } else {
-        end();
+        endPress();
       }
     },
     true,
   );
   const release = () => {
     clearTimeout(ending);
-    ending = setTimeout(end);
+    ending = setTimeout(endPress);
   };
   page.addEventListener("pointerup", release, true);
   page.addEventListener("pointercancel", release, true);

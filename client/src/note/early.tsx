@@ -19,10 +19,11 @@ const [open, closed] = [shown(true), shown(false)];
 
 export class Early {
   #now = nothing;
+  #sent: readonly Taken[] = [];
   readonly #changed = new Set<() => void>();
   readonly refused = null;
 
-  readonly get = () => (this.#now.text === "" ? closed : open);
+  readonly get = () => (this.value === "" ? closed : open);
   readonly subscribe = (changed: () => void): (() => void) => {
     this.#changed.add(changed);
     return () => this.#changed.delete(changed);
@@ -33,7 +34,7 @@ export class Early {
   }
 
   get value(): string {
-    return this.#now.text;
+    return [...this.#sent, this.#now].map(({ text }) => text).join("");
   }
 
   put(some: Partial<Taken>): void {
@@ -46,6 +47,16 @@ export class Early {
     return taken;
   }
 
+  async send(store: (text: string) => Promise<boolean>): Promise<void> {
+    const taken = this.#now;
+    this.#go(nothing, [...this.#sent, taken]);
+    const isStored = await store(taken.text);
+    this.#go(
+      isStored ? this.#now : { ...this.#now, text: taken.text + this.text },
+      this.#sent.filter((one) => one !== taken),
+    );
+  }
+
   save(): Promise<void> {
     return Promise.resolve();
   }
@@ -54,10 +65,11 @@ export class Early {
     this.#go(nothing);
   }
 
-  #go(next: Taken): void {
-    const before = this.get();
+  #go(next: Taken, sent = this.#sent): void {
+    const before = this.value;
     this.#now = next;
-    if (this.get() !== before) {
+    this.#sent = sent;
+    if (this.value !== before) {
       for (const each of this.#changed) {
         each();
       }

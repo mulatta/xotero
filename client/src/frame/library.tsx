@@ -107,11 +107,15 @@ export function Library({
     return null;
   }
 
+  const over = client.ended();
+  const isReplaced = over === "another build";
+  const isKept = over !== null && !isReplaced && state.session === "ended";
   const situation: Situation = {
     state,
     update,
     hadTimeToPersist,
-    isReplaced: client.ended() === "another build",
+    isReplaced,
+    isKept,
   };
   const act: Record<Action, () => unknown> = {
     "sign in": async () => {
@@ -191,9 +195,11 @@ export function Library({
                 </Button>
               </>
             )}
-            <Button variant="ghost" onClick={() => setIsLeaving(true)}>
-              {sidebar.signOut}
-            </Button>
+            {!isKept && (
+              <Button variant="ghost" onClick={() => setIsLeaving(true)}>
+                {sidebar.signOut}
+              </Button>
+            )}
           </div>
         </footer>
       </aside>

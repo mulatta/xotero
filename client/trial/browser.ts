@@ -34,6 +34,7 @@ export interface Locator {
   count(): Promise<number>;
   innerText(): Promise<string>;
   inputValue(): Promise<string>;
+  isEditable(): Promise<boolean>;
   getAttribute(name: string): Promise<string | null>;
   allInnerTexts(): Promise<string[]>;
   evaluate<R, A = undefined>(work: (element: HTMLElement, given: A) => R, given?: A): Promise<R>;

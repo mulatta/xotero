@@ -56,6 +56,10 @@ const names = [
   "a file in the reader",
   "a press while the page changes",
   "a text that is not saved",
+  "a text in a tab that slept through a sign-out",
+  "a name that is typed beside a late answer",
+  "a note whose save has no answer",
+  "typing while another tab signs out",
 
   "parts that were never opened",
   "files that a device does not keep",
@@ -2268,6 +2272,162 @@ async function slowPress(at: Trial): Promise<void> {
   await tab.getByText("The browser may delete the copy on this device").waitFor();
 }
 
+async function sleeper(device: Device): Promise<Tab> {
+  await device.context.addInitScript(() => {
+    if ("wakeUp" in window) {
+      return;
+    }
+    const { BroadcastChannel: Channel } = window;
+    const missed: (() => void)[] = [];
+    Object.assign(window, {
+      isAsleep: false,
+      wakeUp: () => {
+        Object.assign(window, { isAsleep: false });
+        for (const hear of missed.splice(0)) {
+          hear();
+        }
+      },
+      BroadcastChannel: class extends Channel {
+        override set onmessage(hear: ((event: MessageEvent) => unknown) | null) {
+          super.onmessage = (event) => {
+            if ((window as unknown as { isAsleep: boolean }).isAsleep) {
+              missed.push(() => hear?.call(this, event));
+            } else {
+              hear?.call(this, event);
+            }
+          };
+        }
+      },
+    });
+  });
+  return device.newTab();
+}
+
+const fallAsleep = (tab: Tab) => tab.evaluate(() => Object.assign(window, { isAsleep: true }));
+const wakeUp = (tab: Tab) =>
+  tab.evaluate(() => (window as unknown as { wakeUp: () => void }).wakeUp());
+
+const inputsOf = (tab: Tab) =>
+  tab.evaluate(() =>
+    [...document.querySelectorAll<HTMLInputElement>("dialog input")].map(({ value }) => value),
+  );
+
+async function lateAnswer(at: Trial): Promise<void> {
+  const owner = `${at.user}owner`;
+  await server.addUser(owner);
+  await group(owner, at.user, { libraryEditing: "members", fileEditing: "none" });
+  const device = at.device(0);
+  await synced(await device.open(at.user));
+  const tab = await sleeper(device);
+  await isOpen(tab);
+  const mine = tab.getByRole("button", { name: /^My library/ });
+  const theirs = tab.getByRole("button", { name: /^Group of the trial/ });
+  const name = tab.getByRole("dialog").getByLabel("Name");
+  for (const [where, library] of [
+    ["the same library", mine],
+    ["another library", theirs],
+  ] as const) {
+    await mine.click();
+    await press(tab, "New collection");
+    await name.fill(`Sent before ${where}`);
+    await fallAsleep(tab);
+    await tab.getByRole("button", { name: "Create", exact: true }).click();
+    await press(tab, "Cancel");
+    await press(tab, "Discard it");
+    await library.click();
+    await press(tab, "New collection");
+    await name.fill("Typed meanwhile");
+    const sent = `select count(*) from cells where value = '"Sent before ${where}"'`;
+    await until("the name at the server", async () => (await server.sql(sent)) === "1", "sync");
+    await wakeUp(tab);
+    await sleep(1_000);
+    at.equal(
+      await inputsOf(tab),
+      ["Typed meanwhile"],
+      `a late answer leaves a dialog alone that was opened since in ${where}`,
+    );
+    at.equal(await mayClose(tab), false, `and what is typed there counts, in ${where}`);
+    await press(tab, "Cancel");
+    await press(tab, "Discard it");
+  }
+}
+
+async function lateText(at: Trial): Promise<void> {
+  const { send } = await program(at.user);
+  await send(...books("Alpha"));
+  const device = at.device(0);
+  const one = await device.open(at.user);
+  await synced(one);
+  const [two, three] = [await sleeper(device), await sleeper(device)];
+  for (const tab of [two, three]) {
+    await isOpen(tab);
+    await select(tab, "Alpha");
+  }
+  const guest = await sleeper(device);
+  await isOpen(guest);
+  await press(guest, "Switch account");
+  await device.signIn(guest, at.user, false);
+  await select(guest, "Alpha");
+  const long = "x".repeat(70_000);
+  for (const tab of [three, guest]) {
+    await write(tab, "Extra", long);
+    await paneOf(tab)
+      .getByText(/^This is too long\./)
+      .waitFor();
+    await fallAsleep(tab);
+  }
+  await press(one, "Sign out");
+  const question = one.getByRole("dialog", { name: "Sign out?" });
+  const silent =
+    "2 other tabs did not answer. They may hold text that is not saved, and may stay signed in.";
+  await question.getByText(silent).waitFor();
+  await question.getByRole("button", { name: "Sign out", exact: true }).click();
+  await question.getByRole("button", { name: "Signing out", exact: true }).waitFor();
+  await question.getByRole("button", { name: "Cancel", exact: true }).click();
+  await question.waitFor({ state: "detached" });
+  await sleep(4_000);
+  await synced(one);
+  at.equal(
+    await one.getByRole("button", { name: "Sign out", exact: true }).count(),
+    1,
+    "a sign-out that is cancelled while it waits for a tab is not carried out",
+  );
+  await press(one, "Sign out");
+  await question.getByText(silent).waitFor();
+  const logout = device.way.hold(/^POST .*logout$/);
+  await question.getByRole("button", { name: "Sign out", exact: true }).click();
+  await logout.caught;
+  await sleep(6_000);
+  logout.release();
+  const toldIn = (tab: Tab) => tab.getByRole("alert").innerText();
+  for (const tab of [one, two]) {
+    await tab.getByRole("heading", { name: "Sign in to xotero" }).waitFor();
+    await at.becomes(
+      () => toldIn(tab),
+      (told) => told.includes("1 other tab stayed open"),
+      "the sign-in names the tab without the box that stayed, however long the sign-out takes",
+    );
+  }
+  await wakeUp(three);
+  await at.becomes(
+    () => toldIn(one),
+    (told) => told.includes("2 other tabs stayed open"),
+    "and one that says later that it stays",
+  );
+  await at.picture(one, "sign-in-with-tabs-that-stayed");
+  await three.getByRole("heading", { name: "You signed out in another tab" }).waitFor();
+  at.equal(
+    await paneOf(three).getByLabel("Extra", { exact: true }).inputValue(),
+    long,
+    "a tab that nobody could count keeps its page and its text, and says why",
+  );
+  at.equal(await mayClose(three), false, "and holds the tab");
+  await at.picture(three, "text-kept-after-sign-out");
+  await at.named(three, "a page that kept a text after the sign-out");
+  await wakeUp(guest);
+  await guest.getByRole("heading", { name: "This tab is still signed in" }).waitFor();
+}
+
 async function notSaved(at: Trial): Promise<void> {
   const owner = `${at.user}owner`;
   await server.addUser(owner);
@@ -2304,6 +2464,65 @@ async function notSaved(at: Trial): Promise<void> {
   await extra.press("Escape");
   await until("the stored value", async () => (await extra.inputValue()) === "");
   await at.becomesEqual(() => mayClose(tab), true, "a tab with nothing to lose may close");
+
+  const second = await device.newTab();
+  await isOpen(second);
+  await select(second, "Beta");
+  await write(second, "Extra", "x".repeat(70_000));
+  await paneOf(second).getByText(tooLong).waitFor();
+  await paneOf(second).getByLabel("Date", { exact: true }).fill("1999");
+  const dated = () => server.sql(`select count(*) from cells where value = '"1999"'`);
+  await sleep(1_500);
+  at.equal(await dated(), "0", "a field that the user has not left is not saved yet");
+  await press(tab, "Sign out");
+  const elsewhere = tab.getByRole("dialog", { name: /^Sign out and lose/ });
+  await elsewhere.getByText("1 text in other tabs that could not be saved").waitFor();
+  await at.picture(tab, "sign-out-with-a-text-elsewhere");
+  await press(tab, "Cancel");
+  await until(
+    "the date that the other tab saved for the question",
+    async () => (await dated()) === "1",
+    "sync",
+  );
+  await press(second, "New collection");
+  await second.getByRole("dialog").getByLabel("Name").fill("Typed and not created");
+  await press(tab, "Sign out");
+  await at.becomesEqual(
+    () => elsewhere.getByText("2 texts in other tabs that could not be saved").count(),
+    1,
+    "the question counts a name that is typed in a dialog of another tab",
+  );
+  const third = await sleeper(device);
+  await isOpen(third);
+  await select(third, "Alpha");
+  await write(third, "Extra", "z".repeat(70_000));
+  await paneOf(third).getByText(tooLong).waitFor();
+  await press(tab, "Cancel");
+  await press(tab, "Sign out");
+  await elsewhere.getByText("3 texts in other tabs that could not be saved").waitFor();
+  await press(second, "Cancel");
+  await press(second, "Discard it");
+  await press(second, "New collection");
+  await second.getByRole("dialog").getByLabel("Name").fill("In the place of the other");
+  await press(tab, "Delete and sign out");
+  await elsewhere.getByText(/^Something was added since the question\./).waitFor();
+  await elsewhere.getByText("3 texts in other tabs that could not be saved").waitFor();
+  at.equal(
+    await second.getByRole("dialog").getByLabel("Name").inputValue(),
+    "In the place of the other",
+    "a text in the place of one that the user accepted is asked about again",
+  );
+  await press(tab, "Cancel");
+  await second.close();
+  await third.close();
+  await synced(tab);
+  await press(tab, "Sign out");
+  await at.becomes(
+    () => tab.getByRole("dialog").innerText(),
+    (said) => said.includes("Everything is on the server."),
+    "a tab that was closed is not asked about",
+  );
+  await press(tab, "Cancel");
 
   const tag = pane.getByLabel("Add a tag");
   await tag.focus();
@@ -2342,6 +2561,11 @@ async function notSaved(at: Trial): Promise<void> {
   await name.fill("Coasts");
   at.equal(await mayClose(tab), false, "a name in a dialog keeps the tab open");
   await press(tab, "Cancel");
+  await tab.getByRole("alertdialog", { name: /^What you typed here is not saved\./ }).waitFor();
+  await press(tab, "Go back");
+  at.equal(await name.inputValue(), "Coasts", "the dialog asks before it drops the name");
+  await name.press("Escape");
+  await press(tab, "Discard it");
   await at.becomesEqual(() => mayClose(tab), true, "a name that is given up holds nothing");
 
   const isAtServer = async (text: string) =>
@@ -2393,6 +2617,77 @@ async function notSaved(at: Trial): Promise<void> {
     "2001",
     "so is a field that was left",
   );
+}
+
+async function unansweredSave(at: Trial): Promise<void> {
+  const editor = Promise.withResolvers<void>();
+  at.site.slow = (path) => (/\/assets\/note-/.test(path) ? editor.promise : null);
+  const { send } = await program(at.user);
+  const note = newId<RecordId>();
+  await send(...books("Alpha"), {
+    type: "note.create",
+    note,
+    parent: null,
+    values: { text: `<p>${brook}</p>` },
+  });
+  const device = at.device(0);
+  const one = await device.open(at.user);
+  await synced(one);
+  await device.context.addInitScript(() => {
+    const { postMessage } = BroadcastChannel.prototype;
+    BroadcastChannel.prototype.postMessage = function (message) {
+      const isSave = message.is === "asked" && message.ask.do === "edit";
+      if (!isSave || !("holdsSaves" in window)) {
+        postMessage.call(this, message);
+      }
+    };
+  });
+  const two = await device.newTab();
+  await isOpen(two);
+  await two.evaluate(() => Object.assign(window, { holdsSaves: true }));
+  await lineOf(two, brook).click();
+  await earlyOf(two).locator("textarea").fill("Typed and left");
+  await lineOf(two, "Alpha").click();
+  await earlyOf(two).waitFor({ state: "detached" });
+  await press(one, "Sign out");
+  const question = one.getByRole("dialog", { name: /^Sign out/ });
+  await at.becomesEqual(
+    () => question.getByText("1 text in other tabs that could not be saved").count(),
+    1,
+    "the question counts a paragraph that was left and whose save has no answer yet",
+  );
+  await press(one, "Cancel");
+  await two.evaluate(() => Reflect.deleteProperty(window, "holdsSaves"));
+  await atServer("Typed and left");
+  await synced(one);
+  await press(one, "Sign out");
+  await question.getByText("Everything is on the server.").waitFor();
+  editor.resolve();
+}
+
+async function typingAtTheEnd(at: Trial): Promise<void> {
+  const device = at.device(0);
+  const one = await device.open(at.user);
+  await synced(one);
+  const two = await device.newTab();
+  await isOpen(two);
+  await press(two, "New collection");
+  const name = two.getByRole("dialog").getByLabel("Name");
+  await holdDown(two, name);
+  await press(one, "Sign out");
+  const question = one.getByRole("dialog", { name: "Sign out?" });
+  await question.getByText("Everything is on the server.").waitFor();
+  await question.getByRole("button", { name: "Sign out", exact: true }).click();
+  await one.getByRole("heading", { name: "Sign in to xotero" }).waitFor();
+  await two.keyboard.type("Typed after the decision");
+  await at.becomesEqual(
+    () => inputsOf(two),
+    [],
+    "a page that has decided to leave takes no input, also while the mouse is down",
+  );
+  await two.mouse.move(640, 5);
+  await two.mouse.up();
+  await two.getByRole("heading", { name: "Sign in to xotero" }).waitFor();
 }
 
 const parts = /\/assets\/(note|reader)-[^/]*\.js$/;
@@ -2809,6 +3104,10 @@ const scenarios: Partial<Record<Name, (at: Trial) => Promise<void>>> = {
   "a file in the reader": inReader,
   "a press while the page changes": slowPress,
   "a text that is not saved": notSaved,
+  "a text in a tab that slept through a sign-out": lateText,
+  "a name that is typed beside a late answer": lateAnswer,
+  "a note whose save has no answer": unansweredSave,
+  "typing while another tab signs out": typingAtTheEnd,
   "parts that were never opened": neverOpened,
   "files that a device does not keep": notKept,
   // Only Chromium lets a trial set the space of a site.

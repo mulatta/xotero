@@ -61,17 +61,15 @@ function Written({ answer, cell, pictures }: WrittenProps) {
   );
 
   const leave = async () => {
-    const { text } = early.take();
-    const { nodes, removed } = clean(text === "" ? "" : (cell.value ?? ""));
-    if (removed.size > 0) {
-      early.put({ text });
-    } else if (text !== "") {
+    await early.send(async (text) => {
+      const { nodes, removed } = clean(text === "" ? "" : (cell.value ?? ""));
+      if (text === "" || removed.size > 0) {
+        return text === "";
+      }
       const whole = htmlOf([...nodes, ...paragraphsOf(text)]);
       const stored = await saveText({ client, library: row.library }, record, whole, cell.base, []);
-      if ("why" in stored) {
-        early.put({ text: text + early.text });
-      }
-    }
+      return !("why" in stored);
+    });
     typed.close(key);
   };
   const leaving = useRef(leave);

@@ -9,7 +9,17 @@ const NAME_BYTES = 255;
 const DESCRIPTION_CHARACTERS = 1024;
 const PERSON_CHARACTERS = 100;
 
-export type Draft = Pick<GroupChange, "name" | "description" | "libraryEditing" | "fileEditing">;
+const settings = ["name", "description", "libraryEditing", "fileEditing"] as const;
+
+export type Setting = (typeof settings)[number];
+export type Settings = Pick<GroupChange, Setting>;
+
+export interface Draft {
+  readonly version: number;
+  readonly seen: Settings;
+  readonly now: Settings;
+  readonly at: "typed" | "sent" | "compared";
+}
 
 export function nameOf({ kind, library, team }: LibraryRow): string {
   if (kind === "personal") {
@@ -37,24 +47,38 @@ export function aboutOf({ kind, state, shown, loading, rights }: LibraryRow): st
   return role === null ? readOnly : `${role}, ${readOnly.toLowerCase()}`;
 }
 
-export function changeOf(team: Team, draft: Draft): GroupChange | null {
-  const wanted: Draft = {
-    ...draft,
-    ...(draft.name === undefined ? {} : { name: draft.name.trim() }),
-  };
-  const changed = Object.entries(wanted).filter(
-    ([key, value]) => value !== undefined && value !== team[key as keyof Draft],
-  );
-  return changed.length === 0 ? null : Object.fromEntries(changed);
+function changed(draft: Draft): Draft | null {
+  const { seen, now } = draft;
+  const differing = settings.filter((each) => each in now && now[each] !== seen[each]);
+  const only = (from: Settings): Settings =>
+    Object.fromEntries(differing.map((each) => [each, from[each]]));
+  return differing.length > 0 ? { ...draft, seen: only(seen), now: only(now) } : null;
 }
 
-export function unsaved(now: Draft, sent: Draft): Draft {
-  return Object.fromEntries(
-    Object.entries(now).filter(([key, value]) => value !== sent[key as keyof Draft]),
-  );
+export const typedIn = (draft: Draft | null, team: Team, typed: Settings): Draft | null =>
+  changed({
+    version: draft?.version ?? team.version,
+    at: draft?.at ?? "typed",
+    seen: { ...team, ...draft?.seen },
+    now: { ...draft?.now, ...typed },
+  });
+
+export function changeOf(draft: Draft): GroupChange | null {
+  const { name } = draft.now;
+  const now = name === undefined ? draft.now : { ...draft.now, name: name.trim() };
+  return changed({ ...draft, now })?.now ?? null;
 }
 
-export function wrongIn({ name, description }: Draft): string | null {
+export const isBehind = (draft: Draft | null, team: Team): draft is Draft =>
+  draft?.at === "sent" && team.version > draft.version;
+
+export const comparedWith = ({ now }: Draft, team: Team): Draft | null =>
+  changed({ version: team.version, at: "compared", seen: team, now });
+
+export const theirs = (draft: Draft | null): Settings =>
+  draft?.at === "compared" ? draft.seen : {};
+
+export function wrongIn({ name, description }: Settings): string | null {
   const { wrong } = texts.groups;
   if (name !== undefined && (name.trim() === "" || name.includes("\0"))) {
     return wrong.name;

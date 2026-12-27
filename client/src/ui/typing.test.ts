@@ -6,6 +6,8 @@ import type { Base } from "../core/command.ts";
 import { people } from "../library/creators.tsx";
 import { noteText } from "../library/note.tsx";
 import { comment } from "../reader/list.tsx";
+import type { TextsOfPage } from "../host/parting.ts";
+import { Form } from "./form.ts";
 import { shared } from "./texts.ts";
 import {
   field,
@@ -16,8 +18,9 @@ import {
   type Refused,
   type Stored,
   Texts,
+  heldTexts,
+  saveTexts,
   textsOf,
-  unsavedTexts,
   Typing,
   watchTexts,
 } from "./typing.ts";
@@ -569,14 +572,72 @@ test("the texts of an account are saved, and those that are not are counted", as
   const good = type("home", "title", { base: base(9) });
   type("home", "extra", { why: "too long" });
   type("group", "extra", { why: "too long" });
-  expect(await unsavedTexts(client)).toBe(2);
+  expect(heldTexts(client).open).toBe(3);
+  await saveTexts(client);
+  expect(heldTexts(client).open).toBe(2);
   expect(good.get().isOpen).toBe(false);
-  expect(await unsavedTexts({})).toBe(0);
+  expect(heldTexts({})).toEqual({ open: 0, mark: 0 });
+});
+
+describe("the mark of the texts of an account", () => {
+  const open = (answer: () => Promise<Stored>) => {
+    const client = {};
+    const typing = textsOf(client, "home").of(
+      "title",
+      () => new Typing(field, cell("Old", 0), answer),
+    );
+    const mark = () => heldTexts(client).mark;
+    return { client, typing, mark };
+  };
+  const refuses = async (): Promise<Stored> => ({ why: "too long" });
+
+  test("changes when a text is typed, typed on, taken back or put in the place of another", () => {
+    const { client, typing, mark } = open(refuses);
+    const name = textsOf(client, "a dialog").of("name", () => new Form(""));
+    const marks = [mark()];
+    for (const change of [
+      () => typing.change("New"),
+      () => typing.change("Newer"),
+      () => name.change("Coasts"),
+      () => typing.cancel(),
+      () => typing.change("New"),
+      () => name.cancel(),
+    ]) {
+      change();
+      marks.push(mark());
+    }
+    expect(new Set(marks).size).toBe(marks.length);
+  });
+
+  test("changes when a text is saved, and not when a save is refused", async () => {
+    const answers: Stored[] = [{ why: "too long" }, { why: "too long" }, { base: base(9) }];
+    const { client, typing, mark } = open(async () => answers.shift() ?? { why: "" });
+    typing.change("New");
+    const typed = mark();
+    await saveTexts(client);
+    await saveTexts(client);
+    expect(mark()).toBe(typed);
+    await saveTexts(client);
+    expect(heldTexts(client).open).toBe(0);
+    expect(mark()).not.toBe(typed);
+  });
+
+  test("stays when nothing that was typed changes", () => {
+    const { typing, mark } = open(refuses);
+    typing.see(cell("Theirs", 5));
+    typing.cancel();
+    expect(mark()).toBe(0);
+    typing.change("New");
+    const typed = mark();
+    typing.see(cell("Again theirs", 6));
+    expect(mark()).toBe(typed);
+  });
 });
 
 describe("the end of a tab", () => {
+  const alone = { typed: () => () => {} };
   const page = () => {
-    const [client, tab] = [{}, new EventTarget()];
+    const [client, tab] = [{ ...alone }, new EventTarget()];
     const stored = vi.fn(async (): Promise<Stored> => ({ why: "too long" }));
     const typing = textsOf(client, "home").of(
       "title",
@@ -601,7 +662,7 @@ describe("the end of a tab", () => {
   });
 
   test("saves what is typed while the browser asks, and not when a script does", async () => {
-    const client = {};
+    const client = { ...alone };
     const stored = vi.fn(async (): Promise<Stored> => ({ base: base(9) }));
     const typing = textsOf(client, "home").of(
       "title",
@@ -633,5 +694,38 @@ describe("the end of a tab", () => {
     tell(event);
     await tick();
     expect(stored).toHaveBeenCalledTimes(times);
+  });
+
+  test("another tab that signs out hears how many texts are not saved, and each change", async () => {
+    let texts: TextsOfPage | null = null;
+    const client = {
+      typed: (given: TextsOfPage) => {
+        texts = given;
+        return () => {
+          texts = null;
+        };
+      },
+    };
+    const type = (key: string, answer: Stored) => {
+      const typing = textsOf(client, "home").of(
+        key,
+        () => new Typing(field, cell("Old", 0), async () => answer),
+      );
+      typing.change("New");
+      return typing;
+    };
+    const good = type("title", { base: base(9) });
+    const bad = type("extra", { why: "too long" });
+    const stop = watchTexts(client, new EventTarget());
+    const given = texts as TextsOfPage | null;
+    await given?.save();
+    expect(given?.held().open).toBe(1);
+    expect(good.get().isOpen).toBe(false);
+    const changed = vi.fn();
+    given?.subscribe(changed);
+    bad.change("Newer");
+    expect(changed).toHaveBeenCalledTimes(1);
+    stop();
+    expect(texts).toBe(null);
   });
 });

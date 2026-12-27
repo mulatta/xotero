@@ -5,7 +5,8 @@ import type { StateAnswer } from "../core/read/state.ts";
 import type { Accounts, Login } from "../host/accounts.ts";
 import type { AccountDir } from "../host/disk.ts";
 import type { Client } from "../host/tab.ts";
-import { type Frame, frame } from "./place.ts";
+import { calm, watchPresses } from "../ui/press.ts";
+import { type Frame, frame, type Place } from "./place.ts";
 
 const { host } = vi.hoisted(() => ({
   host: {
@@ -27,7 +28,8 @@ let kept: unknown;
 let storage: () => Promise<unknown>;
 let state: ReturnType<typeof live<StateAnswer>>;
 let ended: ReturnType<Client["ended"]>;
-let client: Pick<Client, "watch" | "ended" | "close">;
+let staying: ReturnType<typeof live<number>>;
+let client: Pick<Client, "watch" | "ended" | "close" | "staying">;
 
 const device = (found: Partial<Accounts>, login: Login | null = null) => {
   host.accounts.mockResolvedValue({ here: [], deleted: false, ...found });
@@ -38,6 +40,7 @@ const device = (found: Partial<Accounts>, login: Login | null = null) => {
 beforeEach(() => {
   kept = null;
   ended = null;
+  staying = live(0);
   storage = async () => ({});
   state = live(stateWith({}));
   const libraries = live([{ kind: "personal", library: two }]);
@@ -45,6 +48,7 @@ beforeEach(() => {
     watch: ((question: { ask: string }) =>
       question.ask === "state" ? state : libraries) as unknown as Client["watch"],
     ended: () => ended,
+    staying: () => staying,
     close: vi.fn(),
   };
   host.open.mockImplementation(async () => client);
@@ -287,6 +291,36 @@ describe("the end of an open account", () => {
       news: { is: "signed out of the tab" },
     });
     expect(kept).toEqual({});
+  });
+
+  test("by a sign-out shows the sign-in at once and counts the tabs that say later that they stay", async () => {
+    const shown = (await ending({ session: "none" })) as Extract<Place, { at: "sign in" }>;
+    expect(shown.staying?.get()).toBe(0);
+    staying.set(2);
+    expect(shown.staying?.get()).toBe(2);
+  });
+
+  test("by a sign-out does not wait for the end of a press", async () => {
+    device({ here: [one] });
+    const shown = await begun();
+    const screen = calm(shown.place);
+    screen.subscribe(() => {});
+    const field = Object.assign(new EventTarget(), { closest: () => ({}) });
+    watchPresses(field);
+    field.dispatchEvent(Object.assign(new Event("pointerdown"), { button: 0 }));
+    expect(screen.get()).toMatchObject({ at: "open" });
+    device({});
+    state.set(stateWith({ session: "none" }));
+    expect(screen.get()).toMatchObject({ at: "starting" });
+    await vi.waitFor(() => expect(screen.get()).toMatchObject({ at: "sign in" }));
+  });
+
+  test("does not come for a page that keeps a text after the sign-out", async () => {
+    device({ here: [one] });
+    const { place } = await begun();
+    ended = "signing out";
+    state.set(stateWith({ session: "ended" }));
+    expect(place.get()).toMatchObject({ at: "open" });
   });
 
   test("by a sign-out without the box names the stored copy of the account that stays", async () => {

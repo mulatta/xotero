@@ -19,6 +19,7 @@ export type Stage = "none" | "looking" | "ready" | "taking" | "late";
 export interface Situation {
   readonly state: StateAnswer;
   readonly isReplaced: boolean;
+  readonly isKept: boolean;
   readonly hadTimeToPersist: boolean;
   readonly update: Stage;
 }
@@ -31,6 +32,7 @@ const said = texts.notices;
 type Rule = (situation: Situation) => Notice | null;
 
 const rules: readonly Rule[] = [
+  ({ isKept }) => (isKept ? { id: "kept", tone: "danger", ...said.kept, action: "reload" } : null),
   ({ isReplaced }) =>
     isReplaced ? { id: "replaced", tone: "danger", ...said.replaced, action: "reload" } : null,
   ({ state, isReplaced, update }) => {
@@ -48,8 +50,8 @@ const rules: readonly Rule[] = [
   },
   ({ state: { diskFull } }) =>
     diskFull ? { id: "disk full", tone: "danger", ...said.diskFull } : null,
-  ({ state }) => {
-    if (state.session !== "ended") {
+  ({ state, isKept }) => {
+    if (state.session !== "ended" || isKept) {
       return null;
     }
     const waiting = waitingOf(state);
@@ -59,6 +61,8 @@ const rules: readonly Rule[] = [
       ? { ...about, title: waits(waiting), text: state.stored ? stays : lost }
       : { ...about, title, text: state.stored ? text : "" };
   },
+  ({ state: { stayed, session } }) =>
+    stayed && session === "live" ? { id: "stayed", tone: "warning", ...said.stayed } : null,
   ({ state: { oldest } }) =>
     oldest?.soon
       ? {
@@ -96,10 +100,12 @@ const rules: readonly Rule[] = [
           canHide: true,
         }
       : null,
-  ({ state: { stored } }) =>
-    stored ? null : { id: "online only", tone: "plain", ...said.onlineOnly, canHide: true },
-  ({ state: { stored, persistent }, hadTimeToPersist }) =>
-    stored && !persistent && hadTimeToPersist
+  ({ state: { stored }, isKept }) =>
+    stored || isKept
+      ? null
+      : { id: "online only", tone: "plain", ...said.onlineOnly, canHide: true },
+  ({ state: { stored, persistent }, hadTimeToPersist, isKept }) =>
+    stored && !persistent && hadTimeToPersist && !isKept
       ? { id: "unprotected", tone: "plain", ...said.unprotected, canHide: true }
       : null,
 ];
@@ -124,21 +130,22 @@ export interface Summary {
   readonly text: string;
 }
 
-export function summaryOf({ state, isReplaced }: Situation, isLoading: boolean): Summary {
+export function summaryOf({ state, isReplaced, isKept }: Situation, isLoading: boolean): Summary {
   const { tooOld, diskFull, session, online } = state;
   const waiting = waitingOf(state);
   const waits = isSome(waiting) ? texts.sync.waiting(waiting) : null;
-  const stop = isReplaced
-    ? texts.sync.replaced
-    : tooOld
-      ? texts.sync.tooOld
-      : diskFull
-        ? texts.sync.full
-        : session !== "live"
-          ? texts.sync.ended
-          : online
-            ? null
-            : texts.sync.offline;
+  const stop =
+    isReplaced || isKept
+      ? texts.sync.replaced
+      : tooOld
+        ? texts.sync.tooOld
+        : diskFull
+          ? texts.sync.full
+          : session !== "live"
+            ? texts.sync.ended
+            : online
+              ? null
+              : texts.sync.offline;
   if (stop !== null) {
     return { tone: "stopped", text: waits === null ? stop : `${stop}. ${waits}` };
   }

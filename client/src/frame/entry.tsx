@@ -1,13 +1,22 @@
 import { useState } from "react";
 import type { AccountDir } from "../host/disk.ts";
+import type { Live } from "../host/tab.ts";
 import { Button } from "../ui/button.tsx";
+import { useLive } from "../ui/live.ts";
 import { shared } from "../ui/texts.ts";
-import type { Frame, News, Place } from "./place.ts";
+import type { Frame, Place } from "./place.ts";
 import { texts } from "./texts.ts";
 
 type At<K extends Place["at"]> = Extract<Place, { at: K }>;
 
-function Told({ news, isLeft = false }: { news: News | null; isLeft?: boolean | undefined }) {
+const nobody: Live<number> = { get: () => 0, subscribe: () => () => {} };
+
+function Told({
+  place: { news, isLeft = false, staying: others = nobody },
+}: {
+  place: At<"sign in"> | At<"choose">;
+}) {
+  const staying = useLive(others) ?? 0;
   if (news === null && !isLeft) {
     return null;
   }
@@ -16,7 +25,7 @@ function Told({ news, isLeft = false }: { news: News | null; isLeft?: boolean | 
   return (
     <p className="told" role="alert">
       {news !== null && !(isLeft && isDeleted) && texts.news[news.is]} {isLeft && texts.news.left}{" "}
-      {lost && texts.news.lost(lost)}
+      {lost && texts.news.lost(lost)} {staying > 0 && texts.news.staying(staying)}
     </p>
   );
 }
@@ -90,7 +99,7 @@ export function SignIn({ place, frame }: { place: At<"sign in">; frame: Frame })
   return (
     <main className="entry">
       <h1>{title}</h1>
-      <Told news={place.news} isLeft={place.isLeft} />
+      <Told place={place} />
       <p>{text}</p>
       {place.canStore ? <Box /> : <p className="box">{noCopy}</p>}
       <SignInButton frame={frame} text={button} />
@@ -103,7 +112,7 @@ export function Choose({ place, frame }: { place: At<"choose">; frame: Frame }) 
   return (
     <main className="entry">
       <h1>{title}</h1>
-      <Told news={place.news} isLeft={place.isLeft} />
+      <Told place={place} />
       <p>{text}</p>
       <ul className="accounts">
         {place.here.map((account: AccountDir) => (

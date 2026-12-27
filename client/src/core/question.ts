@@ -10,6 +10,7 @@ export interface Around {
   readonly online: boolean;
   readonly tooOld: boolean;
   readonly diskFull: boolean;
+  readonly stayed: boolean;
 }
 
 export type Orders = Map<string, Int32Array>;

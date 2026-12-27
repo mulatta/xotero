@@ -10,9 +10,11 @@ import type { ItemType, RecordId } from "../api/generated.ts";
 import type { FamilyRow } from "../core/read/family.ts";
 import type { CollectionRow } from "../core/scope.ts";
 import { Button } from "../ui/button.tsx";
-import { Dialog } from "../ui/dialog.tsx";
+import { Dialog, useGuard } from "../ui/dialog.tsx";
+import { type Form, useForm } from "../ui/form.ts";
 import { useAnswer } from "../ui/live.ts";
 import { shared } from "../ui/texts.ts";
+import { textsOf } from "../ui/typing.ts";
 import { useLast } from "./ask.ts";
 import { useDesk } from "./desk.ts";
 import { type Changed, countOf, familyOf, goesInParts, inTrash, purge } from "./edits.ts";
@@ -21,16 +23,21 @@ import { addressOf, plain } from "./plain.ts";
 import { stepOf } from "./selection.ts";
 import { texts } from "./texts.ts";
 import type { TextField } from "./types.ts";
-import { useStay } from "./waiting.ts";
+import { useIsOpen } from "./waiting.ts";
 
 type Done = string | null | undefined;
+
+const nothing: Pick<Form<unknown>, "isOpen" | "cancel"> = { isOpen: false, cancel: () => {} };
+
+const useWritten = <V,>(first: V, isTyped?: (value: V) => boolean) =>
+  useForm(textsOf(useDesk().client, "dialog"), useId(), first, isTyped);
 
 function FormDialog({
   title,
   confirm,
   isDanger = false,
   isReady = true,
-  isTyped = false,
+  written = nothing,
   onConfirm,
   children,
 }: {
@@ -38,25 +45,35 @@ function FormDialog({
   confirm: string;
   isDanger?: boolean;
   isReady?: boolean;
-  isTyped?: boolean;
+  written?: typeof nothing;
   onConfirm: () => Promise<Done> | Done;
-  children: ReactNode;
+  children: ReactNode | ((isBusy: boolean) => ReactNode);
 }) {
   const { close } = useDesk();
+  const isOpen = useIsOpen();
   const form = useId();
   const [why, setWhy] = useState<string | null>(null);
   const [isBusy, setIsBusy] = useState(false);
-  useStay(isTyped);
+  const guard = useGuard(written, isBusy, close);
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (!isReady || isBusy) {
       return;
     }
     setIsBusy(true);
-    const answer = (await onConfirm()) ?? null;
+    let answer: Done;
+    try {
+      answer = await onConfirm();
+    } catch (failure) {
+      console.error(failure);
+      answer = shared.unsaved.failed;
+    }
     setIsBusy(false);
-    if (answer === null) {
-      close();
+    if (answer == null) {
+      written.cancel();
+      if (isOpen.current) {
+        close();
+      }
     } else {
       setWhy(answer);
     }
@@ -65,9 +82,10 @@ function FormDialog({
     <Dialog
       title={title}
       onClose={close}
+      guard={guard}
       actions={
         <>
-          <Button variant="outline" onClick={close}>
+          <Button variant="outline" onClick={() => void guard.close()}>
             {texts.ask.cancel}
           </Button>
           <Button
@@ -83,7 +101,7 @@ function FormDialog({
       }
     >
       <form id={form} className="ask" onSubmit={(event) => void submit(event)}>
-        {children}
+        {typeof children === "function" ? children(isBusy) : children}
         {why !== null && (
           <p className="why" role="alert">
             {why}
@@ -105,22 +123,31 @@ export function NameDialog({
   name?: string;
   onName: (name: string) => Promise<Done>;
 }) {
-  const [name, setName] = useState(first);
+  const written = useWritten(first);
+  const name = written.value;
   return (
     <FormDialog
       title={title}
       confirm={confirm}
       isReady={name.trim() !== ""}
-      isTyped={name !== first}
+      written={written}
       onConfirm={() => onName(name.trim())}
     >
-      <label className="ask-field">
-        {texts.ask.name}
-        <input value={name} onChange={({ target }) => setName(target.value)} />
-      </label>
+      {(isBusy) => (
+        <label className="ask-field">
+          {texts.ask.name}
+          <input
+            value={name}
+            readOnly={isBusy}
+            onChange={({ target }) => written.change(target.value)}
+          />
+        </label>
+      )}
     </FormDialog>
   );
 }
+
+const noLink = { url: "", words: "" };
 
 export function LinkDialog({
   onAdd,
@@ -128,8 +155,9 @@ export function LinkDialog({
   onAdd: (link: { url: string; title: string }) => Promise<Done>;
 }) {
   const { title, address, name, wrong } = texts.ask.link;
-  const [url, setUrl] = useState("");
-  const [words, setWords] = useState("");
+  const written = useWritten(noLink, ({ url, words }) => url + words !== "");
+  const { url, words } = written.value;
+  const write = (more: Partial<typeof noLink>) => written.change({ ...written.value, ...more });
   const add = async () => {
     const found = addressOf(url);
     return found === null ? wrong : onAdd({ url: url.trim(), title: words.trim() });
@@ -139,17 +167,30 @@ export function LinkDialog({
       title={title}
       confirm={texts.ask.add}
       isReady={url.trim() !== ""}
-      isTyped={url !== "" || words !== ""}
+      written={written}
       onConfirm={add}
     >
-      <label className="ask-field">
-        {address}
-        <input inputMode="url" value={url} onChange={({ target }) => setUrl(target.value)} />
-      </label>
-      <label className="ask-field">
-        {name}
-        <input value={words} onChange={({ target }) => setWords(target.value)} />
-      </label>
+      {(isBusy) => (
+        <>
+          <label className="ask-field">
+            {address}
+            <input
+              inputMode="url"
+              value={url}
+              readOnly={isBusy}
+              onChange={({ target }) => write({ url: target.value })}
+            />
+          </label>
+          <label className="ask-field">
+            {name}
+            <input
+              value={words}
+              readOnly={isBusy}
+              onChange={({ target }) => write({ words: target.value })}
+            />
+          </label>
+        </>
+      )}
     </FormDialog>
   );
 }

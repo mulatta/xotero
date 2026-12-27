@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useSyncExternalStore } from "react
 import type { CommandId } from "../api/generated.ts";
 import type { Cell } from "../core/cells.ts";
 import type { Base } from "../core/command.ts";
+import type { Client } from "../host/tab.ts";
 import { shared } from "./texts.ts";
 
 export type Here<V> = Extract<Cell<V>, { text: "here" }>;
@@ -223,12 +224,20 @@ export class Typing<V, C = V> {
   }
 }
 
-type Any = Pick<Typing<unknown>, "get" | "subscribe" | "save" | "cancel" | "value" | "refused">;
+export type Text = Pick<
+  Typing<unknown>,
+  "get" | "subscribe" | "save" | "cancel" | "value" | "refused"
+>;
 
 export class Texts {
-  readonly #all = new Map<string, Any>();
+  readonly #raise: () => void;
+  readonly #all = new Map<string, Text>();
   #refused: ReadonlyMap<string, Refused<unknown>> = new Map();
   readonly #changed = new Set<() => void>();
+
+  constructor(raise: () => void = () => {}) {
+    this.#raise = raise;
+  }
 
   readonly refused = (): ReadonlyMap<string, Refused<unknown>> => this.#refused;
   readonly subscribe = (changed: () => void): (() => void) => {
@@ -244,16 +253,23 @@ export class Texts {
     return this.open > 0;
   }
 
-  of<T extends Any>(key: string, make: () => T): T {
+  of<T extends Text>(key: string, make: () => T): T {
     const known = this.#all.get(key) as T | undefined;
     if (known !== undefined) {
       return known;
     }
     const made = make();
     this.#all.set(key, made);
+    let held: { readonly value: unknown } | null = null;
     made.subscribe(() => {
-      if (made.get().isOpen) {
+      const now = made.get().isOpen ? { value: made.value } : null;
+      if (now !== null) {
         this.#all.set(key, made);
+      }
+      const isSame = now?.value === held?.value && (now === null) === (held === null);
+      held = now;
+      if (!isSame) {
+        this.#raise();
       }
       this.#tell();
     });
@@ -295,34 +311,50 @@ export class Texts {
   }
 }
 
-const places = new WeakMap<object, Map<string, Texts>>();
+interface Held {
+  readonly places: Map<string, Texts>;
+  readonly changed: Set<() => void>;
+  mark: number;
+}
+
+const all = new WeakMap<object, Held>();
+
+function heldBy(client: object): Held {
+  const held = all.get(client) ?? { places: new Map(), changed: new Set(), mark: 0 };
+  all.set(client, held);
+  return held;
+}
 
 export function textsOf(client: object, place: string): Texts {
-  const known = places.get(client) ?? new Map<string, Texts>();
-  places.set(client, known);
-  const texts = known.get(place) ?? new Texts();
-  known.set(place, texts);
+  const held = heldBy(client);
+  const raise = () => {
+    held.mark += 1;
+    for (const each of held.changed) {
+      each();
+    }
+  };
+  const texts = held.places.get(place) ?? new Texts(raise);
+  held.places.set(place, texts);
   return texts;
 }
 
-const allOf = (client: object): Texts[] => [...(places.get(client)?.values() ?? [])];
+const allOf = (client: object): Texts[] => [...heldBy(client).places.values()];
 
-export async function unsavedTexts(client: object): Promise<number> {
-  const all = allOf(client);
-  await Promise.all(all.map((texts) => texts.save()));
-  return all.reduce((sum, { open }) => sum + open, 0);
+export async function saveTexts(client: object): Promise<void> {
+  await Promise.all(allOf(client).map((texts) => texts.save()));
 }
+
+export const heldTexts = (client: object) => ({
+  open: allOf(client).reduce((sum, { open }) => sum + open, 0),
+  mark: heldBy(client).mark,
+});
 
 type Page = Pick<EventTarget, "addEventListener" | "removeEventListener">;
 
-export function watchTexts(client: object, page: Page): () => void {
-  const save = () => {
-    for (const texts of allOf(client)) {
-      void texts.save();
-    }
-  };
+export function watchTexts(client: Pick<Client, "typed">, page: Page): () => void {
+  const save = () => void saveTexts(client);
   const stay = (event: Event) => {
-    if (allOf(client).some(({ isOpen }) => isOpen)) {
+    if (heldTexts(client).open > 0) {
       event.preventDefault();
       if (event.isTrusted) {
         save();
@@ -337,7 +369,17 @@ export function watchTexts(client: object, page: Page): () => void {
   page.addEventListener("beforeunload", stay);
   page.addEventListener("pagehide", save);
   page.addEventListener("visibilitychange", hide, true);
+  const { changed } = heldBy(client);
+  const forget = client.typed({
+    save: () => saveTexts(client),
+    held: () => heldTexts(client),
+    subscribe: (each) => {
+      changed.add(each);
+      return () => changed.delete(each);
+    },
+  });
   return () => {
+    forget();
     page.removeEventListener("beforeunload", stay);
     page.removeEventListener("pagehide", save);
     page.removeEventListener("visibilitychange", hide, true);
@@ -364,7 +406,7 @@ export function useTyping<V, C>(
   return typing;
 }
 
-export function useText<V, C>(typing: Typing<V, C>): V {
+export function useText<V>(typing: Pick<Typing<V>, "value" | "subscribe">): V {
   const get = () => typing.value;
   return useSyncExternalStore(typing.subscribe, get, get);
 }

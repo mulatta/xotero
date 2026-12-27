@@ -104,7 +104,7 @@ const allowed: Record<string, readonly string[]> = {
   "host/desk": ["host/paper", "host/ranges"],
   "host/book": ["host/late", "host/trusted"],
   "host/late": [],
-  "host/tab": ["core/ids", "core/time", "host/builds"],
+  "host/tab": ["core/ids", "core/time", "host/builds", "host/parting"],
   "host/accounts": ["api/call", "host/copies", "host/tab"],
   "sw/sw": [],
   "sw/words": [],

@@ -17,6 +17,7 @@ const situation = (
 ): Situation => ({
   state: stateWith(state),
   isReplaced: false,
+  isKept: false,
   hadTimeToPersist: true,
   update: "none",
   ...more,
@@ -120,6 +121,31 @@ describe("a notice", () => {
 
   test("says that the disk is full", () => {
     expect(only({ diskFull: true })).toMatchObject({ title: "The disk is full", tone: "danger" });
+  });
+
+  test("says that the tab stayed signed in when another tab signed out", () => {
+    expect(only({ stayed: true })).toMatchObject({
+      title: "This tab is still signed in",
+      tone: "warning",
+    });
+  });
+
+  test("does not call a tab signed in whose session has ended since", () => {
+    expect(only({ stayed: true, session: "ended" })?.title).toBe("You are signed out");
+  });
+
+  test("says why the page is still there after a sign-out that took the copy, and nothing else", () => {
+    const kept = { session: "ended", stayed: true, persistent: false } as const;
+    expect(titles({ ...kept, stored: false }, { isKept: true })).toHaveLength(1);
+    expect(only(kept, { isKept: true })).toMatchObject({
+      title: "You signed out in another tab",
+      text: expect.stringContaining("holds text that the question there did not count"),
+      action: "reload",
+    });
+    expect(summaryOf(situation({ session: "ended" }, { isKept: true }), false)).toEqual({
+      tone: "stopped",
+      text: "Stopped in this tab",
+    });
   });
 
   test("says that the browser may delete the copy, once it had time to agree", () => {

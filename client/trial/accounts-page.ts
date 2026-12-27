@@ -33,6 +33,33 @@ async function names(folder: FileSystemDirectoryHandle, path = ""): Promise<stri
   return found;
 }
 
+const texts = {
+  open: 0,
+  mark: 0,
+  isSilent: false,
+  afterAnswer: null as number | null,
+  changed: new Set<() => void>(),
+};
+
+function setOpen(open: number): void {
+  texts.open = open;
+  texts.mark += 1;
+  for (const each of texts.changed) {
+    each();
+  }
+}
+
+const held = () => {
+  const { afterAnswer, open, mark } = texts;
+  if (afterAnswer !== null) {
+    texts.afterAnswer = null;
+    queueMicrotask(() => setOpen(afterAnswer));
+  }
+  return { open, mark };
+};
+
+let decision = Promise.withResolvers<void>();
+
 const device = {
   async begin(origin: string, choose?: AccountDir): Promise<Begun> {
     const login = await fromLogin(origin);
@@ -59,6 +86,34 @@ const device = {
   state: () => last,
   losses: () => opened().losses(),
   signOut: (accepted: Asked) => opened().signOut(accepted),
+  staying: () => opened().staying().get(),
+  open: () => texts.open,
+  holdDecision(): Promise<void> {
+    decision = Promise.withResolvers();
+    return new Promise((held) => {
+      void navigator.locks.request("the decision", () => {
+        held();
+        return decision.promise;
+      });
+    });
+  },
+  releaseDecision: () => decision.resolve(),
+  typed(open: number | "no answer", isAfterAnswer = false): void {
+    texts.isSilent = open === "no answer";
+    opened().typed({
+      save: () => (texts.isSilent ? new Promise(() => {}) : Promise.resolve()),
+      held,
+      subscribe: (changed) => {
+        texts.changed.add(changed);
+        return () => texts.changed.delete(changed);
+      },
+    });
+    if (isAfterAnswer && open !== "no answer") {
+      texts.afterAnswer = open;
+    } else {
+      setOpen(open === "no answer" ? 0 : open);
+    }
+  },
   dismiss: (edits: Asked["edits"], files: LocalUpload[]) => opened().dismiss({ edits, files }),
   async storage(): Promise<string[]> {
     const root = await navigator.storage.getDirectory().catch(() => null);

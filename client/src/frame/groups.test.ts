@@ -6,11 +6,16 @@ import type { GroupDone } from "../host/tab.ts";
 import {
   aboutOf,
   changeOf,
+  comparedWith,
+  type Draft,
   goneOf,
+  isBehind,
   nameOf,
   personOf,
+  type Settings,
   saidOf,
-  unsaved,
+  theirs,
+  typedIn,
   userOf,
   wrongIn,
 } from "./groups.ts";
@@ -87,24 +92,83 @@ describe("what the list says about a library", () => {
 });
 
 describe("a change of the settings", () => {
+  const typed = (more: Settings, on = team()) => typedIn(null, on, more) as Draft;
+  const sent = (draft: Draft | null) => ({ ...draft, at: "sent" }) as Draft;
+  const sentIn = (draft: Draft | null) => draft && changeOf(draft);
+
   test("holds only what differs from the group", () => {
-    const same = { name: "Rivers", description: "What flows", libraryEditing: "members" } as const;
-    expect(changeOf(team(), same)).toBeNull();
-    expect(changeOf(team(), {})).toBeNull();
-    expect(changeOf(team(), { ...same, name: " Lakes ", fileEditing: "none" })).toEqual({
-      name: "Lakes",
+    const change = (more: Settings) => sentIn(typed(more));
+    expect(change({})).toBeNull();
+    expect(change({ name: "Rivers", description: "What flows" })).toBeNull();
+    expect(change({ name: " Lakes ", description: "What flows" })).toEqual({ name: "Lakes" });
+    expect(change({ description: "" })).toEqual({ description: "" });
+    expect(change({ libraryEditing: "members", fileEditing: "none" })).toEqual({
       fileEditing: "none",
     });
-    expect(changeOf(team(), { description: "" })).toEqual({ description: "" });
   });
 
-  test("leaves what was typed after it was sent", () => {
-    const sent = { name: "Lakes", description: "What flows" };
-    expect(unsaved(sent, sent)).toEqual({});
-    expect(unsaved({ ...sent, description: "", fileEditing: "none" }, sent)).toEqual({
-      description: "",
-      fileEditing: "none",
-    });
+  test("is typed only while a field differs from what the user saw", () => {
+    const lakes = typed({ name: "Lakes" });
+    expect(lakes).toMatchObject({ now: { name: "Lakes" } });
+    expect(typedIn(lakes, team(), { name: "Rivers" })).toBeNull();
+    expect(typed({ name: "Rivers " })).not.toBeNull();
+  });
+
+  test("stands on the group that the user saw at the first key, whatever arrives", () => {
+    const newer = team({ version: 5, description: "Theirs" });
+    const mine = typedIn(typed({ description: "Mi" }), newer, { description: "Mine" });
+    expect(mine).toMatchObject({ version: 4, now: { description: "Mine" } });
+    expect(isBehind(mine, newer)).toBe(false);
+    expect(theirs(mine)).toEqual({});
+  });
+
+  test("begins again on the newest group after the field was typed back", () => {
+    const back = typedIn(typed({ name: "Lakes" }), team(), { name: "Rivers" });
+    const again = typedIn(back, team({ version: 5 }), { name: "Ponds" });
+    expect(again).toMatchObject({ version: 5, now: { name: "Ponds" }, at: "typed" });
+  });
+
+  test("keeps a field that the user cleared after somebody else had filled it", () => {
+    const empty = team({ description: "" });
+    const newer = team({ version: 5, description: "Theirs" });
+    const cleared = typedIn(typed({ name: "Lakes" }, empty), newer, { description: "" });
+    expect(sentIn(cleared)).toEqual({ name: "Lakes", description: "" });
+    const both = comparedWith(sent(cleared), newer);
+    expect(sentIn(both)).toEqual({ name: "Lakes", description: "" });
+    expect(theirs(both)).toEqual({ name: "Rivers", description: "Theirs" });
+  });
+
+  test("leaves out a field that the user filled again with what somebody else had put there", () => {
+    const newer = team({ version: 5, description: "Theirs" });
+    const cleared = typedIn(typed({ name: "Lakes" }), newer, { description: "" });
+    const back = typedIn(cleared, newer, { description: "Theirs" });
+    expect(sentIn(back)).toEqual({ name: "Lakes" });
+  });
+
+  test("goes onto a newer version only after a press of Save that the server did not take", () => {
+    const newer = team({ version: 5, description: "Theirs", name: "Streams" });
+    const mine = sent(typed({ description: "Mine", libraryEditing: "admins" }));
+    expect(isBehind(mine, team())).toBe(false);
+    expect(isBehind(mine, newer)).toBe(true);
+    const both = comparedWith(mine, newer);
+    expect(both).toMatchObject({ version: 5 });
+    expect(sentIn(both)).toEqual({ description: "Mine", libraryEditing: "admins" });
+    expect(theirs(both)).toEqual({ description: "Theirs", libraryEditing: "members" });
+    expect(isBehind(both, team({ version: 6 }))).toBe(false);
+  });
+
+  test("leaves alone what somebody else changed and the user typed back", () => {
+    const newer = team({ version: 5, name: "Streams" });
+    const back = typedIn(typed({ name: "Lakes", description: "Mine" }), newer, { name: "Rivers" });
+    const both = comparedWith(sent(back), newer);
+    expect(sentIn(both)).toEqual({ description: "Mine" });
+  });
+
+  test("is over when the newer group has the same text", () => {
+    const newer = team({ version: 5, description: "Mine" });
+    const both = comparedWith(sent(typed({ description: "Mine" })), newer);
+    expect(both).toBeNull();
+    expect(theirs(both)).toEqual({});
   });
 
   test("is refused on the device when the server would not take it", () => {

@@ -57,6 +57,8 @@ export const texts = {
       "You are signed out. The stored copy of this account stays on this device. To delete it, open it and sign out there.",
     deleted:
       "The copy on this device was deleted. That was ordered on the account page, or the account is disabled.",
+    staying: (n: number) =>
+      `${count(n, "other tab")} stayed open with work that the question did not count. Look there before you close ${n === 1 ? "it" : "them"}.`,
     left: "You are signed out, but a copy of your libraries is still on this device. xotero tries again to delete it while this page is open. Close the other tabs of xotero. If this text stays, delete the data of this site in the settings of the browser.",
     lost: (lost: Work) =>
       `${work(lost)} had not reached the server and ${verb(lost, "is", "are")} lost.`,
@@ -113,6 +115,10 @@ export const texts = {
     },
     save: "Save",
     same: "Nothing differs from what the group has.",
+    compared:
+      "This group changed after you began to type. The fields have what you typed. Save puts it in place of what the group has now.",
+    theirs: "The group has now:",
+    empty: "nothing",
     notYours: "Only the owner and the admins of a group change its name and its rules.",
     members: "Members",
     noMembers: "The list of the members has not arrived.",
@@ -342,6 +348,14 @@ export const texts = {
         "They stay on this device. To send them, sign in with the same account and tick “Remember this device”.",
       lost: "They are only in this tab. The sign-in loads this page again, and they are lost then.",
     },
+    kept: {
+      title: "You signed out in another tab",
+      text: "This tab can no longer save anything. It stayed open because it holds text that the question there did not count. Copy that text before you reload or close the tab.",
+    },
+    stayed: {
+      title: "This tab is still signed in",
+      text: "You signed out in another tab. This tab holds work that the question there did not count, so it stayed. Sign out here when you no longer need that work.",
+    },
     onlineOnly: {
       title: "This device is not remembered",
       text: "Nothing is stored here. A change is saved when the server has answered. The browser warns you if you close the tab before that.",
@@ -406,6 +420,9 @@ export const texts = {
     changes: (n: number) => `${count(n, "change")} that the server did not take`,
     files: (n: number) => `${count(n, "file")} that did not reach the server`,
     texts: (n: number) => `${count(n, "text")} that could not be saved`,
+    textsElsewhere: (n: number) => `${count(n, "text")} in other tabs that could not be saved`,
+    silent: (n: number) =>
+      `${count(n, "other tab")} did not answer. ${n === 1 ? "It" : "They"} may hold text that is not saved, and may stay signed in.`,
     others: (lost: Work) => `${work(lost)} in other tabs`,
     final: "Signing out deletes this work for good, together with the copy on this device.",
     finalOnline: "Signing out deletes this work for good.",

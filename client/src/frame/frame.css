@@ -181,6 +181,24 @@ button {
   margin-top: 1.5rem;
 }
 
+.dialog > [inert] {
+  opacity: 0.5;
+}
+
+.dialog-discard {
+  position: sticky;
+  bottom: 0;
+  background: var(--background);
+  margin-top: 1.5rem;
+  padding: 0.75rem;
+  border: 1px solid var(--warning-border);
+  border-radius: var(--radius);
+}
+
+.dialog-discard .dialog-actions {
+  margin-top: 0.75rem;
+}
+
 .heading {
   display: flex;
   flex-wrap: wrap;

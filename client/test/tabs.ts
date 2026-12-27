@@ -309,6 +309,7 @@ export const air = {
 };
 
 export interface Tab {
+  readonly id: string;
   readonly client: Client;
   readonly words: Word[];
   readonly document: EventTarget;
@@ -358,6 +359,7 @@ export async function openTab({
   const { open } = await import("../src/host/tab.ts");
   const words: Word[] = [];
   let send: (order: Order) => void = () => {};
+  let id = "";
   class FakeWorker {
     onmessage: ((event: { data: Word }) => void) | null = null;
     onerror = null;
@@ -376,6 +378,7 @@ export async function openTab({
       send = (order) => this.postMessage(order);
     }
     postMessage(order: Order) {
+      id = order.do === "start" ? order.start.tab : id;
       const given =
         order.do === "start" && build !== undefined
           ? { ...order, start: { ...order.start, page: build } }
@@ -409,6 +412,7 @@ export async function openTab({
   }
   await settled();
   return {
+    id,
     client,
     words,
     document: page.document,
@@ -426,6 +430,34 @@ export async function openTab({
       at(page, () => page.window.dispatchEvent(new Event(now ? "online" : "offline")));
     },
   };
+}
+
+export function pageWith({ client }: Pick<Tab, "client">) {
+  const texts = new Set<string>();
+  const changed = new Set<() => void>();
+  let mark = 0;
+  const change = (work: () => void) => {
+    work();
+    mark += 1;
+    for (const each of changed) {
+      each();
+    }
+  };
+  const page = {
+    texts,
+    save: async () => {},
+    type: (text: string) => change(() => texts.add(text)),
+    drop: (text: string) => change(() => texts.delete(text)),
+  };
+  client.typed({
+    save: () => page.save(),
+    held: () => ({ open: texts.size, mark }),
+    subscribe: (each) => {
+      changed.add(each);
+      return () => changed.delete(each);
+    },
+  });
+  return page;
 }
 
 const { BroadcastChannel: Channel } = globalThis;
@@ -475,7 +507,7 @@ export function reset(): void {
     class extends Channel {
       constructor(name: string) {
         super(name);
-        if (!name.endsWith(":parting")) {
+        if (!name.endsWith(":sign-out")) {
           air.channels.push(this);
         }
       }
