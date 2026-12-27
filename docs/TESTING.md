@@ -345,7 +345,7 @@ file. For the other checks:
 | a unit test of the client | `client` |
 | the source of the client | `client`, `client-trial`, every trial, `demo` and `nixos-client` |
 | `tickets.qnt`, `uploads.qnt` or `uploads_test.qnt` | [the check of the model](#upload-and-write-checks) and `integration` |
-| `sync.qnt` | the five checks `quint-sync-*` and `integration` |
+| `sync.qnt` | the six checks `quint-sync-*` and `integration` |
 | `sync_test.qnt` | `quint-sync-tests` and `integration` |
 | `sync_variants.qnt` | `quint-sync-variants` |
 | one module of `sync_instances.qnt` | the check of its group |
@@ -431,6 +431,38 @@ The test files under `integration/tests/` cover these API areas:
   lookup of a library or the request itself, which gets `503`, a login session
   that sends commands, a preflight and a refusal from another origin with their
   CORS headers, and `epoch` and `head` in `GET /v1/libraries`
+- `retag.rs`: [the rename of a tag](API.md#renaming-a-tag) and the move of its colour. Both
+  cells under one number, one version and one entry of the feed, a rename that is refused whole
+  when either cell fits no base, one that writes cells which already hold its values, two
+  renames of one tag to two names, a repeat and an ID with other names, the rules for the names,
+  the item and the keys, the trash and a purge, `early` and `expired`, the count of a request
+  and the room of an item, and 1,001 renames over two pages. Four tests hold the form of a
+  command. A key of another command that holds `null` refuses the whole request, and the valid
+  command beside it writes nothing. Two names are one name only when their decoded texts have
+  the same bytes, so an escaped letter is the same name, and another case or another Unicode
+  form is not. A rename that breaks a rule of its form is `early` behind an `early` command
+  that it names, and `invalid` without one. Sent again 90 days later, it is `expired` and no
+  longer `invalid`. A colour moves onto a name that has another colour
+  only with the version of that cell, and then writes over it. The file plays the orders in
+  which a pair of `item.tag` lost both names: a rename that never arrives or whose answer is
+  lost, a rename back, a delayed rename, and another account that takes the new name off before
+  and after. It sends four commands of two accounts in each of their 24 orders, in three cases,
+  with every command sent again after each step. Each removal of the other account gets the
+  answer that `item.tag` gives for the cell as it is when the removal arrives: a write under
+  its own ID, `conflict`, or `applied` with the number and the version of the cell. Each of the
+  two cases with a removal meets all three. It plays the three cases again with a backup
+  at one step and a restore at a later one, which are the SQL copies of `support/play.rs` and
+  no dump. After the restore that test compares the head and the cells of the item with the
+  backup. Then it sends the commands from before the backup and expects their first answers,
+  and plays the whole order again with the answers of the first time. It fails for a case in
+  which no restore took a write back. Four more tests try to break the rule: two accounts that
+  merge two names in opposite directions, a rename that changes no value, the pages between a
+  rename and a rename of the new name, and a page between a rename and a later command on its
+  old name. In the third the second page holds 1,000 other entries, and a copy has no name of
+  the item until the third page. In the fourth a copy holds both names. One test sends an edit
+  after a move of a colour in the place of the move, which loses a colour, and on the move,
+  which keeps both.
+  `permissions.rs` sends both commands in every cell of the row that changes records
 - `changes.rs`: a full page that ends at a whole number, a creation with many
   cells at the limit of a page, a page that stops at its bytes, a cell that
   changed twice, a page that is read from one snapshot, and the text of a
@@ -669,7 +701,7 @@ the model can switch one rule off. `rules.rs` holds a table with every field.
 A rule of the server names the integration tests that are there to fail when
 the server drops the rule. A rule of the client names tests of
 `client/src/core` in the same way, by their file, their group and their title. The
-table has 23 rules of the server and 31 of the client.
+table has 25 rules of the server and 31 of the client.
 
 Two things hold `numberUnderLock` in the server: the lock on the row of the
 library, and the turn that a request takes before it opens a transaction.
@@ -698,6 +730,52 @@ outbox, a cursor and a copy each, and the requests, the answers and the
 texts of notes that are on their way. So a test can deliver a request twice,
 lose an answer, deliver answers out of order and put a command aside, as a
 trace does.
+
+The client of `Play` follows [the rule for a lost answer](API.md#a-lost-answer).
+`Play::shown` is what it shows for a cell: the last edit that waits, then an
+applied value with a number above the one of its copy, then its copy. A page
+that proves a rename brings the cell that it carries with its number, and a
+later command that proves it names no number of it. So the other cell of the
+rename shows the copy, and an edit of that cell names the version that is
+shown. The server then answers `conflict`, or `applied` with the number and
+the version of the cell when the cell holds the value already.
+
+- `rename_refused_whole` loses the answer that refuses the rename, and the
+  repeat on the same day gets the stored `conflict`. The outbox is empty, and
+  `Play::refused` holds one rename with both names. In a third case a page
+  brings a cell for the new name before the user saves a dialog that showed
+  none, and the rename sends `to_base` `null` and is refused. In a fourth
+  case the other account takes the old name off and puts it back before the
+  page, and the rename still sends the version of the old name that the
+  dialog showed and is refused.
+- A page proves a rename by either cell: `rename_proved_by_new_name`, with
+  2,000 entries between the two cells. The old name shows the copy, and a
+  removal of it on that version is a conflict.
+- A removal that wrote on the rename proves it. In `rename_proved_by_removal`
+  a removal of the old name on the copy finds it off already, and in
+  `rename_proved_after_both_cells_changed` it is a conflict, and the first
+  page brings the younger value of another client. A command that is proved
+  proves the command that it wrote on: `rename_proved_through_removal`.
+- `equal_edit_on_the_copy` puts the old name on, on the copy, while the
+  answer that proves the rename is on its way, and the edit finds the value
+  of another client. In `answer_after_whole_page` that answer comes after the
+  copy is whole. In `later_edit_in_the_answer` it names the higher number of
+  another edit, and a page held with `Play::read_feed` and `Play::take_page`
+  arrives after it. That trace runs with and without the other edit.
+- An applied rename proves no command that it names, which
+  `rename_proves_no_base` holds, and `rename_back_hides_applied` shows what
+  that costs. A removal that names the rename is a conflict when another
+  client put the name on again, although the rename was applied:
+  `rename_unproved_when_new_name_changed`. When another client took the name
+  off, the removal is applied with the number and the version of that
+  removal, and it writes nothing: `name_taken_off`. A rename back on older
+  versions whose values both cells hold writes both cells under its own ID
+  and a new number: `rename_proves_no_base`.
+- `early` is no refusal and `expired` after `applied` changes nothing:
+  `rename_early_then_late`.
+- No edit takes the place of an unsent rename: `rename_is_not_replaced`. A
+  rename that names a command put aside, as `base` or as `to_base`, goes aside
+  with it: `rename_held_behind_new_name`.
 
 Three rules of the table say that a purge takes a record with every record
 below it, or nothing.
@@ -773,16 +851,19 @@ same request with 9,999, 10,000 and 10,001 cells counted for the library, and
 holds that no count is asked for the library.
 
 A second table in `rules.rs` lists every `run` of `spec/sync_test.qnt` with
-the tests that replay it. `secondTabTest` is left to the client, because
-it has no step of the server. A test fails when the spec gains a trace that
-the table lacks.
+the tests that replay it. `secondTabTest`, `renameOnBaseAsideTest` and
+`renameFromSecondTabTest` are left to the client, because they have no step
+of the server. The client sends no rename yet, so no test of the client
+holds the two traces of a rename. A test fails when the spec gains a trace
+that the table lacks.
 
 A trace of `traces.rs` has a twin in `client/test/server.test.ts`. The twin sends its commands to
 the [model server of the client tests](#the-client-without-a-browser) and expects the answers of
 the real server. The title of a twin is the name of its trace, or the names of several traces that
 one test covers. The list `WITHOUT_A_TWIN` in `rules.rs` holds the traces that need no twin, each
-with its reason. `replace` is the only one: the client takes an edit back before it sends it, so
-the server gets a single edit.
+with its reason. `replace` needs none: the client takes an edit back before it sends it, so
+the server gets a single edit. The 21 traces of the rename of a tag have none yet, because the
+model server decides no rename until the client sends one.
 
 `every_trace_has_a_twin_on_the_model_server_or_a_reason` compares the names in both files. It fails
 when a trace has neither a twin nor a reason, and when a twin has no trace. It does not catch a
@@ -2185,7 +2266,7 @@ only a failing exit status. The [upload model](../spec/uploads.qnt) keeps
 19 such faulty variants, one for each rule of the design, and the check
 requires the named violation from each.
 
-[`quint.nix`](../nix/checks/quint.nix) has one check for the upload model, one for the ticket model, and five for the sync model:
+[`quint.nix`](../nix/checks/quint.nix) has one check for the upload model, one for the ticket model, and six for the sync model:
 
 | Check | Reads | Does |
 | --- | --- | --- |
@@ -2195,6 +2276,7 @@ requires the named violation from each.
 | `quint-sync-edits` | `sync.qnt`, its modules of `sync_instances.qnt` | the instances with edits alone |
 | `quint-sync-restores` | the same | the instances with a restore or a ticket, and the one with every use |
 | `quint-sync-families` | the same | the instances with children and with the text of notes |
+| `quint-sync-renames` | the same | the three instances with the rename of a tag |
 | `quint-sync-variants` | `sync.qnt`, `sync_variants.qnt` | the variants of the sync model |
 
 A new module of `sync_instances.qnt` needs a line in the group of `quint.nix` that it belongs to. The
@@ -2209,10 +2291,45 @@ A group has three lists, and a module can be in more than one.
   options of `quint verify`. `--temporal=converges` adds the property that the copies become equal.
   `--init=restored` begins the search of `syncPagesAfterRestore` at its action `restored`, the state right
   after a restore, and not at `init`. The trace `reachesRestoredTest` of that module shows that the model
-  reaches this state.
+  reaches this state. `--init=forgotten` and `reachesForgottenTest` do the same for `syncRenameForgotten`.
 
 [ADR 1002](adr/1002-commands-and-change-feed.md#verification) names the 26 instances that are searched and
-the ten that are only sampled.
+the ten that are only sampled. `syncRename`, the instance with the rename of a tag, is searched too, in a
+check of its own, so that its search adds to no other check. It has one edit for each client.
+`syncRenameExpires` has two for each and lets a command expire, and the same check samples it with 5,000
+runs. A search of two edits for the second client alone did not end. No sampled run reaches a rename that
+a later command proves, so `syncRenameForgotten` is searched from the state behind which that happens: the
+server has forgotten a rename that it applied, a removal of the new name waits on that rename, and the
+second client has one edit.
+
+Two invariants of the rename are in the list of every instance. `nameStays` says that no decision leaves
+an item that had one of the two names without both. The one exception is a command that sets one cell and
+names the version that the cell has, when that version is the one of the last rename or a later one.
+`renameStamps` says that an applied rename leaves both cells with its ID, its values and one number. The
+server of the model notes a failure of either at the decision and keeps it, so a later command that writes
+over a cell hides nothing. The variants `syncRenameTorn` and `syncRenameKeepsEqual` each break both, and
+`quint-sync-variants` finds the four violations by sampling. `rename_half_test` drops the rule of the second
+variant and holds two orders whose last state shows no fault: an edit that writes over the one cell that the
+rename wrote, and a rename that is applied and writes nothing. The witness `renameWroteEqual` is noted at
+the decision too.
+
+The client of the model follows [the rule for a lost answer](API.md#a-lost-answer), and the traces of
+`rename_test` and `rename_outbox_test` hold it. A page proves a waiting or an expired rename by either cell,
+and it gives the number of the cell that it carries. A later command that sets one cell, names the rename as
+its base and has written proves the rename too, and it names no number of it. An applied rename proves no
+command that it names. So the client shows its copy for the other cell, which can be older than the rename. A
+command keeps what its user saw, `saw`, apart from the versions that it sends, `base` and for a rename
+`toBase`. The server of the model reads the versions that are sent, and `noLostUpdate` reads `saw`.
+`renameFromOldDialogTest` saves a dialog that showed no new name after a page brought one, and the rename is
+refused. A client that sent the version of that page breaks `noLostUpdate` in that trace.
+`renameFromOldDialogOldNameTest` does the same for the old name, which another client took off and put back,
+and a client that sent the version of the page for the old name breaks `noLostUpdate` there.
+`renameRefusalLostTest` holds that a stored refusal ends the wait of a rename whose answer was lost.
+`ownWritesStay` holds the client to a value whose answer named its number. On a cell older than an applied
+rename, `noLostUpdate`, `nameStays` and `nothingDropped` hold instead, and the traces that show such a cell
+end with an edit of it in a conflict or in an equal value. No edit takes the place of an unsent rename. A
+rename goes aside with a command that it names for either cell, and the device refuses a rename that names,
+for either cell, a command which was put aside or another version than an unsent edit of that cell.
 
 ### Release verification
 
@@ -2288,6 +2405,7 @@ The flake registers these checks on x86_64-linux:
 - `checks.x86_64-linux.nixos-translation`
 - `checks.x86_64-linux.quint-sync-edits`
 - `checks.x86_64-linux.quint-sync-families`
+- `checks.x86_64-linux.quint-sync-renames`
 - `checks.x86_64-linux.quint-sync-restores`
 - `checks.x86_64-linux.quint-sync-tests`
 - `checks.x86_64-linux.quint-sync-variants`

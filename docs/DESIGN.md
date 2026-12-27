@@ -301,7 +301,8 @@ rows whose field is `parent` and finds the children of a record.
   or was used before for another command.
 - `fingerprint` is the first 16 bytes of a SHA-256 over the type of the
   command, its record, its field and its value, without the base. It tells a
-  command ID that was used before for another cell or value.
+  command ID that was used before for another cell or value. For a rename of
+  a tag it covers both names and the colour, and neither base.
 - In both tables the columns of fixed width come first, so a row has no
   padding between them.
 - `cells` and `outcomes` reference `library` with `ON DELETE CASCADE`.
@@ -336,9 +337,16 @@ earlier one. `into_writes` returns the rows to write.
    most 16 MiB for this route.
 2. The handler parses the body. A request that is not of this API ends with
    400. More than 100 commands, or more than 20,000 commands, entries and
-   creators together, end the parse with 413. A command that can be read and
-   breaks a rule stays in the list with the rule, and its outcome will be
-   `invalid`.
+   creators together, end the parse with 413. A rename of a tag counts as
+   two commands there, one for each cell. The parser keeps a key that holds
+   `null` apart from a key that is absent, so a key that the type of the
+   command does not take ends the parse with 400 whatever it holds. A
+   command that can be read and breaks a rule stays in the list with the
+   rule, and its outcome will be `invalid`. Beside the rule the list keeps
+   the versions and the records that the keys of such a command name.
+   `decide` compares them with the `early` commands before it in the
+   request, so the answer `early` comes before `invalid`, in
+   [the order of the API](API.md#how-a-command-is-decided).
 3. The request takes the turn of its library, as a group change does, and
    opens a transaction. Requests for commands of one library wait for each
    other here, before they hold a connection of the database.
@@ -367,7 +375,8 @@ earlier one. `into_writes` returns the rows to write.
    cells of each record that gets a command without a base, the cell `purged`
    of the record above each record that gets a file, a `url`, an annotation
    or a new parent, the parents above each new parent, and all cells of the
-   records of step 7. Only a command without a base can add a cell. For its
+   records of step 7. Only a command without a base can add a cell, and a
+   rename has two bases, of which either can be `null`. For its
    record the second statement also reads the cell `trashed`, and the count
    stops one past the limit of a record. The count reads the primary key and
    returns one row for each record, so a request of 100 commands reads at
@@ -429,6 +438,18 @@ The rule is one of a record. `write` checks it only when the home of the
 cell is a record. A colour of a tag has the library as its home, so it is
 never refused for the number, and `wanted` asks for no count under the ID
 of the library.
+
+[A rename of a tag](API.md#renaming-a-tag) is a command on two cells of one
+record, `Body::Rename` with two `Change`s. `Seen::fit` judges one cell
+against the base and the value of a command, and `write` and `rename` both
+ask it, so a cell of a rename is judged as the cell of `item.tag` or
+`tag.color` is. `rename` returns `conflict` at the first cell that does not
+fit, before it writes. It then counts the cells that do not exist yet
+against the room of the record, takes one number and puts both cells with
+the ID of the command. A cell that already held its value is put too. That
+gives it the version of the rename, so a removal that names the version
+from before no longer fits. Both rows have one number and one record, and
+`feed.rs` makes one entry of them without knowing the command.
 
 ### Time of a library
 

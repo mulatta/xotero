@@ -515,3 +515,14 @@ Decisions below that are not listed as replaced stay in force.
 - A device copies every library that the account can read, as Zotero does by default. No
   choice of libraries is supported. [ADR 1007](adr/1007-web-and-desktop-client.md) has what
   that costs.
+
+#### Decided on 2026-12-28
+
+- A rename of a tag on an item is one command, `item.retag`, and the move of its colour is one
+  command, `tag.recolor`. The server applies each to both cells or to neither.
+  [API.md](API.md#renaming-a-tag) has the rule. The owner chose this over two other ways.
+  - A condition on the removal, which takes the old name off only while the new one is on. It
+    leaves a late removal of the new name: a device that saw both names takes the new one off,
+    its request arrives after the rename, and the item has neither.
+  - More rules on the device, which holds the removal back until it knows more. The device can
+    only guess what the server and the other devices did since its last page.
