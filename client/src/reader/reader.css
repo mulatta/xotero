@@ -10,6 +10,7 @@
   max-height: none;
   margin: 0;
   padding: 0;
+  overflow-y: auto;
   border: 0;
   background: var(--background);
   color: var(--foreground);
@@ -221,7 +222,7 @@
 .reader-body {
   display: flex;
   flex: 1;
-  min-height: 0;
+  min-height: 4rem;
 }
 
 .pages {
@@ -438,7 +439,6 @@
   flex-direction: column;
   width: 14rem;
   border-right: 1px solid var(--border);
-  overflow: hidden;
 }
 
 .reader-list h2 {
@@ -701,9 +701,10 @@
 @media (max-width: 45rem) {
   .reader-body {
     position: relative;
+    flex-direction: column;
+    min-height: 7rem;
   }
 
-  .reader-list,
   .reader-side {
     position: absolute;
     inset-block: 0;
@@ -712,6 +713,9 @@
   }
 
   .reader-list {
-    right: 0;
+    width: auto;
+    height: 38%;
+    border-top: 1px solid var(--border);
+    border-left: 0;
   }
 }

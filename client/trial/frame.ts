@@ -1293,9 +1293,11 @@ async function screensSay(at: Scenario): Promise<void> {
   await at.loaded(tab);
   await at.kept(tab);
   const unprotected = "The browser may delete the copy on this device";
-  await at.notice(tab, unprotected);
-  await press(tab, `Hide: ${unprotected}`);
-  await tab.getByRole("heading", { name: unprotected }).waitFor({ state: "hidden" });
+  await tab.locator(`.sidebar [title="${unprotected}"]`).waitFor();
+  await press(tab, "This device");
+  await tab.getByRole("dialog", { name: "This device" }).getByText(unprotected).waitFor();
+  await at.picture(tab, "a-copy-that-the-browser-may-delete");
+  await press(tab, "Close");
 
   at.way.cut = /\/commands$/;
   const { item } = await at.use(tab, "create", "refused 0");

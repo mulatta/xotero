@@ -2,12 +2,13 @@ import { expect, test } from "vitest";
 import type { StoredFile } from "../api/generated.ts";
 import type { Base } from "../core/command.ts";
 import { whereOf } from "./file.tsx";
-import { addressOf, plain } from "./plain.ts";
+import { addressOf, plain, whole } from "./plain.ts";
 
 test("a text from somebody else is one short line that turns nothing round", () => {
   expect(plain("invoice‮fdp.exe")).toBe("invoicefdp.exe");
   expect(plain("  a\n\tb ")).toBe("a b");
   expect(plain("x".repeat(5_000))).toHaveLength(500);
+  expect(whole(`${"x".repeat(5_000)}\u202ey  z`)).toBe(`${"x".repeat(5_000)}y z`);
   expect(plain("서울 family 👩‍👩‍👧")).toBe("서울 family 👩‍👩‍👧");
 });
 

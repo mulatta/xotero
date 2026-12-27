@@ -7,7 +7,7 @@ import type { StateAnswer } from "../core/read/state.ts";
 import { rightsOf, type Team } from "../core/rights.ts";
 import type { Client } from "../host/tab.ts";
 import { Library } from "./library.tsx";
-import { expectsList, noticesOf, type Situation, summaryOf } from "./notices.ts";
+import { expectsList, isUnprotected, noticesOf, type Situation, summaryOf } from "./notices.ts";
 import type { Frame } from "./place.ts";
 import type { Updates } from "./update.ts";
 
@@ -148,10 +148,15 @@ describe("a notice", () => {
     });
   });
 
-  test("says that the browser may delete the copy, once it had time to agree", () => {
-    const title = "The browser may delete the copy on this device";
-    expect(titles({ persistent: false })).toEqual([title]);
-    expect(titles({ persistent: false }, { hadTimeToPersist: false })).toEqual([]);
+  test("is not there for a copy that the browser may delete, because the side marks the device", () => {
+    expect(titles({ persistent: false })).toEqual([]);
+    expect(isUnprotected(situation({ persistent: false }))).toBe(true);
+    expect(isUnprotected(situation({ persistent: false }, { hadTimeToPersist: false }))).toBe(
+      false,
+    );
+    expect(isUnprotected(situation({ persistent: false }, { isKept: true }))).toBe(false);
+    expect(isUnprotected(situation({ persistent: false, stored: false }))).toBe(false);
+    expect(isUnprotected(situation({}))).toBe(false);
   });
 
   test("says when the oldest change expires", () => {

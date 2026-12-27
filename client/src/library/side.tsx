@@ -14,7 +14,7 @@ import { NameDialog, PickCollection } from "./dialogs.tsx";
 import { belowOf, createCollection, store, trash, whyOf } from "./edits.ts";
 import { useKeptFocus } from "./focus.ts";
 import { DRAGGED } from "./list.tsx";
-import { plain } from "./plain.ts";
+import { plain, whole } from "./plain.ts";
 import { stepOf } from "./selection.ts";
 import { texts } from "./texts.ts";
 
@@ -366,7 +366,9 @@ function Collections({
                 }}
               />
               <span className="kind kind-collection" aria-hidden="true" />
-              <bdi className="side-name">{name}</bdi>
+              <bdi className="side-name" title={whole(row.name) || texts.list.untitled}>
+                {name}
+              </bdi>
               {library.rights.records && (
                 <button
                   type="button"
@@ -524,7 +526,9 @@ function Tags({
                 }}
               >
                 <Swatch colour={colourOf(row)} />
-                <bdi className="side-name">{name}</bdi>
+                <bdi className="side-name" title={whole(tag)}>
+                  {name}
+                </bdi>
                 <span className="about">{items.toLocaleString("en")}</span>
               </button>
               {library.rights.records && (
@@ -533,7 +537,7 @@ function Tags({
                   className="icon-button side-more"
                   tabIndex={-1}
                   aria-label={side.colour(name)}
-                  title={side.colour(name)}
+                  title={side.colour(whole(tag))}
                   onClick={({ currentTarget }) => showColours(row, currentTarget)}
                 >
                   ⋯

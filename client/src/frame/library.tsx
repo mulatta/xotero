@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { LibraryId, RecordId } from "../api/generated.ts";
 import type { LibraryRow } from "../core/read/libraries.ts";
 import { useKeptFocus } from "../library/focus.ts";
@@ -15,6 +15,7 @@ import { aboutOf, type Gone, goneOf, nameOf } from "./groups.ts";
 import {
   type Action,
   expectsList,
+  isUnprotected,
   isWhole,
   noticesOf,
   type Situation,
@@ -96,6 +97,7 @@ export function Library({
   const title = useRef<HTMLHeadingElement>(null);
   useKeptFocus(whole, title);
   const [signingIn, setSigningIn] = useState<"asking" | "not reached" | "refused" | null>(null);
+  const risk = useId();
   useEffect(() => watchTexts(client, window), [client]);
   const isTooOld = state?.tooOld === true && client.ended() === null;
   useEffect(() => {
@@ -127,6 +129,7 @@ export function Library({
     reload: () => location.reload(),
     look: () => void updates.look(state.stored),
   };
+  const mayLoseCopy = isUnprotected(situation);
   const isLoading = rows.some(({ loading }) => loading !== null);
   const summary = summaryOf(situation, isLoading);
   const isDeciding = picked === "decide";
@@ -137,46 +140,48 @@ export function Library({
   return (
     <div className="frame" ref={whole}>
       <aside className="sidebar">
-        <p className="brand">{name}</p>
-        <nav aria-label={sidebar.libraries}>
-          <h2>{sidebar.libraries}</h2>
-          <ul>
-            {rows.map((each) => {
-              const about = aboutOf(each);
-              return (
-                <li key={each.library}>
-                  <button
-                    type="button"
-                    className="entry-button"
-                    aria-current={!isDeciding && each === row ? "page" : undefined}
-                    onClick={() => setPicked(each.library)}
-                  >
-                    <span>{nameOf(each)}</span>
-                    {about !== null && <span className="about">{about}</span>}
-                  </button>
-                  {!isDeciding && each === row && <div ref={setSide} />}
-                </li>
-              );
-            })}
-          </ul>
-          {rows.length === 0 && <p className="quiet">{sidebar.empty}</p>}
-          {rows.length > 0 && (
-            <Button variant="ghost" className="new-group" onClick={() => setGroup("new")}>
-              {sidebar.newGroup}
-            </Button>
-          )}
-          {(state.undecided > 0 || isDeciding) && (
-            <button
-              type="button"
-              className="entry-button"
-              aria-current={isDeciding ? "page" : undefined}
-              onClick={() => decide()}
-            >
-              <span>{sidebar.decide}</span>
-              <span className="badge">{state.undecided}</span>
-            </button>
-          )}
-        </nav>
+        <div className="places">
+          <p className="brand">{name}</p>
+          <nav aria-label={sidebar.libraries}>
+            <h2>{sidebar.libraries}</h2>
+            <ul>
+              {rows.map((each) => {
+                const about = aboutOf(each);
+                return (
+                  <li key={each.library}>
+                    <button
+                      type="button"
+                      className="entry-button"
+                      aria-current={!isDeciding && each === row ? "page" : undefined}
+                      onClick={() => setPicked(each.library)}
+                    >
+                      <span>{nameOf(each)}</span>
+                      {about !== null && <span className="about">{about}</span>}
+                    </button>
+                    {!isDeciding && each === row && <div ref={setSide} />}
+                  </li>
+                );
+              })}
+            </ul>
+            {rows.length === 0 && <p className="quiet">{sidebar.empty}</p>}
+            {rows.length > 0 && (
+              <Button variant="ghost" className="new-group" onClick={() => setGroup("new")}>
+                {sidebar.newGroup}
+              </Button>
+            )}
+            {(state.undecided > 0 || isDeciding) && (
+              <button
+                type="button"
+                className="entry-button"
+                aria-current={isDeciding ? "page" : undefined}
+                onClick={() => decide()}
+              >
+                <span>{sidebar.decide}</span>
+                <span className="badge">{state.undecided}</span>
+              </button>
+            )}
+          </nav>
+        </div>
         <footer>
           <p className={`sync sync-${summary.tone}`} role="status" aria-label={sync.label}>
             {summary.text}
@@ -187,9 +192,27 @@ export function Library({
           <div className="sidebar-actions">
             {state.stored && (
               <>
-                <Button variant="ghost" onClick={() => setDevice((now) => opens(now))}>
+                <Button
+                  variant="ghost"
+                  aria-describedby={mayLoseCopy ? risk : undefined}
+                  onClick={() => setDevice(opens)}
+                >
                   {sidebar.device}
+                  {mayLoseCopy && (
+                    <span
+                      className="badge device-mark"
+                      aria-hidden="true"
+                      title={notices.unprotected.title}
+                    >
+                      !
+                    </span>
+                  )}
                 </Button>
+                {mayLoseCopy && (
+                  <span id={risk} hidden>
+                    {notices.unprotected.title}
+                  </span>
+                )}
                 <Button variant="ghost" onClick={frame.leaveAccount}>
                   {sidebar.switch}
                 </Button>
@@ -303,8 +326,9 @@ export function Library({
           key={device.opening}
           client={client}
           saved={state.keeping}
+          isUnprotected={mayLoseCopy}
           isFailed={device.isFailed}
-          onTold={(isFailed) => setDevice((now) => told(now, isFailed))}
+          onTold={(isFailed, isOpen) => setDevice((now) => told(now, isFailed, isOpen))}
           onClose={() => setDevice((now) => closes(now, device.opening))}
         />
       )}

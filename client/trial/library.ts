@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
@@ -28,7 +28,7 @@ import {
 } from "./devices.ts";
 import { limits, until } from "./limits.ts";
 import { buildClient } from "./site.ts";
-import { options, report, Stage, synced } from "./stage.ts";
+import { logIn, options, report, Stage, synced, toLogin } from "./stage.ts";
 
 declare global {
   interface Window {
@@ -37,6 +37,12 @@ declare global {
     keeps?: (name: string) => boolean;
     letGo?: (name: string) => void;
     lost?: string[];
+    watched?: {
+      readonly moved: Map<Element, string>;
+      readonly from: number;
+      looks: number;
+      isOver: boolean;
+    };
     ran?: string[];
     seen?: Set<string>;
   }
@@ -76,6 +82,7 @@ const names = [
   "a paragraph that comes back beside another",
   "a paragraph in a note with other parts",
   "typing while another tab signs out",
+  "a narrow window",
 
   "parts that were never opened",
   "files that a device does not keep",
@@ -125,6 +132,8 @@ async function shows(tab: Tab, ...titles: string[]): Promise<void> {
 }
 
 const create = (tab: Tab, type: string, title: string) => createBy(tab, type, title, press);
+
+const unprotected = "The browser may delete the copy on this device";
 
 const selectedOf = (tab: Tab) =>
   tab.locator('tr[aria-selected="true"] .line-title bdi').allInnerTexts();
@@ -262,6 +271,850 @@ async function pictures(at: Trial): Promise<void> {
   await press(tab, "New item or file");
   if (given.pictures !== undefined) {
     await tab.screenshot({ path: join(given.pictures, `8-menu-${stage.browser.name}.png`) });
+  }
+}
+
+const windows = [480, 721, 800, 1280] as const;
+const LEAST = 720;
+const MARGIN = 48;
+const FLOOR = 160;
+const SCROLLBAR = ".content { scrollbar-width: none; border-right: 17px solid transparent; }";
+const stops = "button, input, select, textarea, a[href], [role=treeitem], tr[data-record], h1, h2";
+
+async function shot(tab: Tab, name: string): Promise<void> {
+  if (given.pictures === undefined) {
+    return;
+  }
+  mkdirSync(given.pictures, { recursive: true });
+  const size = await tab.evaluate(() =>
+    innerHeight === 800 ? `${innerWidth}` : `${innerWidth}x${innerHeight}`,
+  );
+  for (const colorScheme of ["light", "dark"] as const) {
+    await tab.emulateMedia({ colorScheme });
+    await sleep(300);
+    const file = `narrow-${size}-${name}-${colorScheme}-${stage.browser.name}.png`;
+    await tab.screenshot({ path: join(given.pictures, file) });
+  }
+  await tab.emulateMedia({ colorScheme: "light" });
+}
+
+const watchPlaces = (tab: Tab, absent: string) =>
+  tab.evaluate(
+    ([stops, absent]) => {
+      const placeOf = (one: Element) => {
+        const { left, top } = one.getBoundingClientRect();
+        return `${Math.round(left)},${Math.round(top)}`;
+      };
+      const places = new Map(
+        [...document.querySelectorAll(stops)]
+          .filter((one) => one.checkVisibility())
+          .map((one) => [one, placeOf(one)]),
+      );
+      const watched = {
+        moved: new Map<Element, string>(),
+        from: performance.now(),
+        looks: 0,
+        isOver: false,
+      };
+      const parts = new Map(
+        [...places.keys()].map((one) => [one, one.closest("dialog") === null ? "page" : "dialog"]),
+      );
+      const look = () => {
+        watched.looks += 1;
+        const others = new Set(
+          [...document.querySelectorAll(stops)]
+            .filter((one) => !places.has(one) && one.checkVisibility())
+            .map((one) => `${one.tagName} ${placeOf(one)}`),
+        );
+        for (const [one, was] of places) {
+          const now = one.isConnected
+            ? placeOf(one)
+            : others.has(`${one.tagName} ${was}`)
+              ? was
+              : "no element of its kind in its place";
+          if (now !== was && !watched.moved.has(one)) {
+            const name = one.getAttribute("aria-label") ?? one.textContent ?? "";
+            const after = Math.round(performance.now() - watched.from);
+            watched.moved.set(
+              one,
+              `${parts.get(one)} ${one.tagName} ${name.slice(0, 30)}: ${was} to ${now} after ${after} ms`,
+            );
+          }
+        }
+        if (!watched.isOver) {
+          requestAnimationFrame(look);
+        }
+      };
+      requestAnimationFrame(look);
+      Object.assign(window, { watched });
+      return document.querySelector(absent) === null;
+    },
+    [stops, absent] as const,
+  );
+
+const looksOf = (tab: Tab) => tab.evaluate(() => window.watched?.looks ?? 0);
+
+const movedOf = (tab: Tab) =>
+  tab.evaluate(() => {
+    const { watched } = window;
+    if (watched === undefined) {
+      return ["nothing was watched"];
+    }
+    watched.isOver = true;
+    return [...watched.moved.values()];
+  });
+
+const inWindow = (shown: Locator) =>
+  shown.evaluate((element) => {
+    const { width, top, left, bottom, right } = element.getBoundingClientRect();
+    return (
+      width > 0 && top >= 0 && left >= 0 && bottom <= innerHeight + 1 && right <= innerWidth + 1
+    );
+  });
+
+const roomBelow = (shown: Locator) =>
+  shown.evaluate((element) => {
+    const { width, top, bottom } = element.getBoundingClientRect();
+    return width > 0 && top >= 0 ? Math.floor(innerHeight - bottom) : -1;
+  });
+
+const isCutWithoutTitle = (shown: Locator, whole: string) =>
+  shown.evaluate((element, whole) => {
+    const said = element.closest("[title]")?.getAttribute("title") ?? "";
+    return element.scrollWidth > element.clientWidth && said !== whole;
+  }, whole);
+
+const endOfEntryIsInView = (tab: Tab) =>
+  tab.evaluate(() => {
+    const pane = document.querySelector(".pane");
+    const last = [...(pane?.querySelectorAll("button, input, select, textarea") ?? [])]
+      .filter((one) => one.checkVisibility() && one.getBoundingClientRect().width > 0)
+      .at(-1);
+    if (pane === null || last === undefined) {
+      return false;
+    }
+    const [within, end] = [pane.getBoundingClientRect(), last.getBoundingClientRect()];
+    return end.top >= Math.max(within.top, 0) && end.bottom <= Math.min(within.bottom, innerHeight);
+  });
+
+const layoutOf = (tab: Tab) =>
+  tab.evaluate(() => {
+    const boxOf = (selector: string) =>
+      document.querySelector(selector)?.getBoundingClientRect() ?? new DOMRect();
+    const isOver = (one: string, other: string) => {
+      const [a, b] = [boxOf(one), boxOf(other)];
+      return (
+        Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 &&
+        Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1
+      );
+    };
+    const parts =
+      document.querySelector(".reader") === null
+        ? [".sidebar", ".library-list", ".pane"]
+        : [".reader-bar", ".pages", ".reader-list"];
+    const names = [...document.querySelectorAll<HTMLInputElement>(".creator input")];
+    const isAway = (one: string) => {
+      const { width, height, top, left, bottom, right } = boxOf(one);
+      const isShown =
+        document.querySelector(one)?.checkVisibility({
+          opacityProperty: true,
+          visibilityProperty: true,
+        }) === true;
+      const isInside =
+        top >= 0 && left >= 0 && bottom <= innerHeight + 1 && right <= innerWidth + 1;
+      return !isShown || width < 1 || height < 1 || !isInside;
+    };
+    return {
+      away: parts.filter(isAway),
+      title: Math.round((100 * boxOf("th.line-title").width) / boxOf("[role=grid]").width),
+      over: parts.flatMap((one, n) =>
+        parts
+          .slice(n + 1)
+          .filter((other) => isOver(one, other))
+          .map((other) => `${one} over ${other}`),
+      ),
+      wide: [
+        ...document.querySelectorAll<HTMLElement>(
+          "html, body, .frame, .sidebar, .pane, .library, .grid, .toolbar, .dialog, .menu, .reader-bar",
+        ),
+      ]
+        .filter(({ scrollWidth, clientWidth }) => scrollWidth > clientWidth + 1)
+        .map(({ className }) => className),
+      cut: names
+        .filter(
+          ({ value, scrollWidth, clientWidth }) => value.length < 13 && scrollWidth > clientWidth,
+        )
+        .map(({ value }) => value),
+      unmarked: names.filter((name) => getComputedStyle(name).textOverflow !== "ellipsis").length,
+    };
+  });
+
+const listInReach = (tab: Tab) =>
+  tab.evaluate(() => {
+    const grid = document.querySelector("[role=grid]")?.getBoundingClientRect();
+    const head = document.querySelector("[role=grid] thead")?.getBoundingClientRect();
+    if (grid === undefined || head === undefined) {
+      return { head: false, rows: [] };
+    }
+    const end = Math.min(grid.bottom, innerHeight) + 1;
+    const rows = [...document.querySelectorAll("tr[data-record]")].flatMap((row) => {
+      const { top, bottom, left, right } = row.getBoundingClientRect();
+      const [x, y] = [(left + right) / 2, (top + bottom) / 2];
+      const hit = document.elementFromPoint(x, y);
+      const isWhole = top >= Math.max(head.bottom, 0) - 1 && bottom <= end;
+      const title = row.querySelector(".line-title bdi")?.textContent ?? "";
+      return isWhole && hit !== null && row.contains(hit) ? [{ title, x, y }] : [];
+    });
+    return { head: head.top >= Math.max(grid.top, 0) - 1 && head.bottom <= end, rows };
+  });
+
+const controlsOf = (tab: Tab) =>
+  tab.evaluate(() =>
+    [...document.querySelectorAll("button, input, select, textarea, a[href]")]
+      .filter(
+        (one) =>
+          one.closest("tr[data-record]") === null &&
+          one.checkVisibility({ opacityProperty: true, visibilityProperty: true }),
+      )
+      .map((one) => {
+        const labels = "labels" in one ? [...(one.labels as NodeListOf<HTMLLabelElement>)] : [];
+        const label = labels.map(({ textContent }) => textContent).join(" ");
+        return `${one.tagName} ${one.getAttribute("aria-label") ?? (label || one.textContent)}`;
+      })
+      .toSorted(),
+  );
+
+const outOfReach = (tab: Tab) =>
+  tab.evaluate((stops) => {
+    const isHeld = (way: string) => way === "hidden" || way === "clip";
+    const isCut = (one: Element) => {
+      for (let around = one.parentElement; around !== null; around = around.parentElement) {
+        const { overflowX, overflowY } = getComputedStyle(around);
+        if (
+          (isHeld(overflowY) && around.scrollTop !== 0) ||
+          (isHeld(overflowX) && around.scrollLeft !== 0)
+        ) {
+          around.scrollTo(0, 0);
+          return true;
+        }
+      }
+      return false;
+    };
+    return [...document.querySelectorAll(stops)]
+      .filter((one) => one.checkVisibility({ opacityProperty: true, visibilityProperty: true }))
+      .filter((one) => {
+        one.scrollIntoView({ block: "end", inline: "nearest" });
+        const { left, right, top, bottom } = one.getBoundingClientRect();
+        const hit = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
+        return isCut(one) || hit === null || !one.contains(hit);
+      })
+      .map((one) => {
+        const name = one.getAttribute("aria-label") ?? one.textContent ?? "";
+        return `${one.tagName} ${name.slice(0, 30)}`;
+      });
+  }, stops);
+
+async function narrowWindow(at: Trial): Promise<void> {
+  const { send } = await program(at.user);
+  const [shelf, item] = [newId<RecordId>(), newId<RecordId>()];
+  const long = "A shelf for the rivers and coasts of the northern provinces, second series";
+  const title = `A book of the rivers and coasts of the northern provinces, second series`;
+  const alike = ["X", "Y"].map((end) => ({
+    name: `${"a".repeat(500)}\u202e${end}`,
+    tag: `${"b".repeat(200)}${end}`,
+    drawn: "a".repeat(500),
+    whole: `${"a".repeat(500)}${end}`,
+  }));
+  const tagged = newId<RecordId>();
+  const papers = Array.from({ length: 30 }, (_, n) => ({
+    item: newId<RecordId>(),
+    attachment: newId<RecordId>(),
+    title: `A paper about the estuary, number ${n + 1}`,
+  }));
+  const lastPaper = "A paper about the estuary, number 9";
+  const wide = Array.from({ length: 8 }, () => "W".repeat(28)).join(" ");
+  const owner = `${at.user}owner`;
+  await server.addUser(owner);
+  await group(owner, at.user, { libraryEditing: "members", fileEditing: "members" });
+  await (await program(owner, "group")).send(
+    { type: "collection.create", collection: newId(), parent: null, values: { name: wide } },
+    ...papers.flatMap(({ item, attachment, title }): Sent[] => [
+      { type: "item.create", item, values: { type: "article", title } },
+      {
+        type: "attachment.create",
+        attachment,
+        parent: item,
+        values: { title: "The page of the publisher", url: "https://example.org/paper" },
+      },
+    ]),
+  );
+  await send(
+    ...library(60),
+    { type: "collection.create", collection: shelf, parent: null, values: { name: long } },
+    {
+      type: "item.create",
+      item: tagged,
+      values: { type: "book", title: "Two tags that are alike" },
+    },
+    ...alike.flatMap(({ name, tag }): Sent[] => [
+      { type: "collection.create", collection: newId(), parent: null, values: { name } },
+      { type: "item.tag", item: tagged, tag, present: true, base: null },
+    ]),
+    {
+      type: "item.create",
+      item,
+      values: {
+        type: "book",
+        title,
+        date: "1999",
+        creators: [
+          { role: "author", family: "Quillfeather", given: "Rosalind" },
+          { role: "editor", family: "Fennimark", given: "Bartholomew" },
+          {
+            role: "author",
+            name: "The society for the rivers and coasts of the northern provinces",
+          },
+        ],
+      },
+    },
+    { type: "item.collect", item, collection: shelf, present: true, base: null },
+  );
+  const device = at.device(0);
+  await device.launch();
+  const tab = await device.newTab();
+  await toLogin(tab);
+  for (const width of windows) {
+    await tab.setViewportSize({ width, height: 800 });
+    const fits = await tab.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
+    at.equal(fits, true, `the sign-in fits a window of ${width}`);
+    await shot(tab, "0-sign-in");
+  }
+  await logIn(tab, at.user);
+  await isOpen(tab);
+  await synced(tab);
+  await select(tab, title);
+  const pane = paneOf(tab);
+  const marked = `.sidebar [title="${unprotected}"]`;
+  const mark = tab.locator(marked);
+  const setting = tab.getByRole("dialog", { name: "This device" });
+  await pane
+    .locator("input[type=file]")
+    .setInputFiles([paper("Rivers.pdf", "The word is estuary")]);
+  await pane.getByRole("button", { name: "Download Rivers.pdf" }).waitFor();
+  await synced(tab);
+
+  const said = await tab.evaluate(() =>
+    [...document.querySelectorAll(".sidebar .side-name")]
+      .filter(({ textContent }) => /^(a{500}|b{200})/.test(textContent ?? ""))
+      .map((name) => name.closest("[title]")?.getAttribute("title") ?? ""),
+  );
+  const wanted = [...alike.map(({ whole }) => whole), ...alike.map(({ tag }) => tag)];
+  at.holds(
+    JSON.stringify(said.toSorted()) === JSON.stringify(wanted.toSorted()),
+    "the pointer shows the whole name of two collections and two tags that begin alike",
+    said.map((name) => `${name.length} letters that end with ${name.slice(-3)}`),
+  );
+  const colours = await tab.evaluate(() =>
+    [...document.querySelectorAll(".sidebar .tag-row")]
+      .filter(({ textContent }) => /^b{200}/.test(textContent ?? ""))
+      .map((row) => row.querySelector(".side-more")?.getAttribute("title") ?? ""),
+  );
+  at.holds(
+    JSON.stringify(colours.toSorted()) ===
+      JSON.stringify(alike.map(({ tag }) => `Colour of ${tag}`).toSorted()),
+    "the pointer shows the whole name on the colour buttons of two tags that begin alike",
+    colours.map((name) => `${name.length} letters that end with ${name.slice(-3)}`),
+  );
+  for (const [n, { drawn, whole }] of alike.entries()) {
+    await shelfOf(tab, drawn).nth(n).click();
+    await at.becomes(
+      () => tab.locator(".toolbar h2").getAttribute("title"),
+      (title) => title === whole,
+      `the pointer shows the whole name above the list, for the collection that ends with ${whole.slice(-1)}`,
+      "look",
+    );
+  }
+  await press(tab, "All entries");
+  await searchOf(tab).fill("abc\u202edef");
+  await press(tab, "Search in files");
+  await at.becomes(
+    () => tab.locator(".toolbar h2").getAttribute("title"),
+    (title) => title === "0 entries with “abcdef” in a file",
+    "the pointer shows the words of a search in files without the character that turns the direction",
+    "look",
+  );
+  await press(tab, "Back to the list");
+  await searchOf(tab).fill("");
+
+  for (const width of windows) {
+    const about = `in a window of ${width}`;
+    await tab.setViewportSize({ width, height: 800 });
+    await until(`a start that the mark for the copy has not reached, ${about}`, async () => {
+      await tab.reload();
+      await isOpen(tab);
+      await synced(tab);
+      await calm(tab);
+      await lineOf(tab, title).waitFor();
+      await tab.locator(".not-offline").waitFor({ state: "detached" });
+      await shot(tab, "1-start");
+      await press(tab, "This device");
+      await setting.waitFor();
+      return watchPlaces(tab, marked);
+    });
+    await shot(tab, "1a-device-before-the-mark");
+    await at.becomes(
+      () => onScreen(mark),
+      (is) => is,
+      `the side marks the device whose copy the browser may delete, ${about}`,
+      "look",
+    );
+    const looks = await looksOf(tab);
+    await until(
+      "three looks at the places after the mark",
+      async () => (await looksOf(tab)) >= looks + 3,
+    );
+    const moved = await movedOf(tab);
+    at.equal(
+      moved.filter((one) => !one.startsWith("dialog ")),
+      [],
+      `nothing moves when the mark for the copy is due, ${about}`,
+    );
+    at.equal(
+      moved.filter((one) => one.startsWith("dialog ")),
+      [],
+      `no control of the open dialog of the device moves when the mark for the copy is due, ${about}`,
+    );
+    await shot(tab, "1b-device-after-the-mark");
+    await tab.keyboard.press("Escape");
+    await setting.waitFor({ state: "hidden" });
+    await shot(tab, "2-notice");
+
+    await lineOf(tab, title).click();
+    await at.becomes(
+      () => inWindow(pane.getByLabel("Title", { exact: true }).first()).catch(() => false),
+      (is) => is,
+      `the entry of a clicked row is in the window, ${about}`,
+      "look",
+    );
+    at.equal(
+      await inWindow(lineOf(tab, title)),
+      true,
+      `the clicked row stays in the window, ${about}`,
+    );
+    await select(tab, title);
+    const { title: share, away, ...seen } = await layoutOf(tab);
+    at.holds(share >= 40, `the title has at least 40% of the list, ${about}`, share);
+    at.equal(away, [], `the sidebar, the list and the entry are in the window, ${about}`);
+    at.equal(
+      seen,
+      { over: [], wide: [], cut: [], unmarked: 0 },
+      `no part covers another, none is too wide and no name is cut, ${about}`,
+    );
+    await shot(tab, "3-entry");
+
+    await pane.getByRole("button", { name: "Actions for creator 1" }).click();
+    at.equal(
+      await inWindow(tab.getByRole("menu")),
+      true,
+      `a menu at the edge is in the window, ${about}`,
+    );
+    await shot(tab, "4-menu");
+    await tab.keyboard.press("Escape");
+    await press(tab, "Add to collection");
+    at.equal(await inWindow(tab.getByRole("dialog")), true, `a dialog is in the window, ${about}`);
+    at.equal((await layoutOf(tab)).wide, [], `a dialog is not too wide, ${about}`);
+    await shot(tab, "5-dialog");
+    await tab.keyboard.press("Escape");
+
+    await press(tab, "This device");
+    await at.becomes(
+      () => setting.getByText(unprotected).count(),
+      (count) => count === 1,
+      `the dialog of the device says that the browser may delete the copy, ${about}`,
+      "look",
+    );
+    await shot(tab, "6-device");
+    await tab.keyboard.press("Escape");
+
+    await shelfOf(tab, long).click();
+    await lineOf(tab, title).waitFor();
+    at.equal(
+      [
+        await isCutWithoutTitle(shelfOf(tab, long).locator(".side-name"), long),
+        await isCutWithoutTitle(tab.locator(".toolbar h2"), long),
+      ],
+      [false, false],
+      `a long name of a collection can be read, ${about}`,
+    );
+    await shot(tab, "7-collection");
+
+    await select(tab, title);
+    await pane.getByRole("button", { name: "Open Rivers.pdf" }).click();
+    await read(tab, 0);
+    const reader = await layoutOf(tab);
+    at.equal(
+      reader.away,
+      [],
+      `the bar, the page and the list of annotations are in the window, ${about}`,
+    );
+    at.equal(
+      [reader.over, reader.wide],
+      [[], []],
+      `the list of annotations leaves the page free and the bar fits, ${about}`,
+    );
+    const tools = tab.locator(".reader-bar button");
+    const outside: boolean[] = [];
+    for (let n = 0; n < (await tools.count()); n += 1) {
+      outside.push(!(await inWindow(tools.nth(n))));
+    }
+    at.equal(
+      outside.filter((is) => is).length,
+      0,
+      `each tool of the reader is in the window, ${about}`,
+    );
+    await shot(tab, "8-reader");
+    const low = `in a window of ${width} by ${FLOOR}`;
+    await tab.setViewportSize({ width, height: FLOOR });
+    await tab.keyboard.press("Control+f");
+    await tab.getByRole("searchbox", { name: "Search in this file" }).fill("estuary");
+    await tab.locator(".hit-active").waitFor({ state: "attached" });
+    const lines = await tab.locator(".pages").evaluate((pages) => pages.clientHeight);
+    at.holds(
+      lines >= 48,
+      `with the search and the annotations open the pages keep the height of two lines, ${low}`,
+      lines,
+    );
+    const list = await tab.locator(".reader-list").evaluate((list) => ({
+      shown: list.checkVisibility({ opacityProperty: true, visibilityProperty: true }),
+      high: Math.floor(list.getBoundingClientRect().height),
+    }));
+    at.holds(
+      list.shown && list.high >= 32,
+      `with the search open the list of the annotations is shown and keeps 32 pixels, ${low}`,
+      list,
+    );
+    const top = await tab.locator(".reader-bar").evaluate((bar) => {
+      const { left, right, top } = bar.getBoundingClientRect();
+      return { x: (left + right) / 2, y: top + 10 };
+    });
+    await tab.mouse.move(top.x, top.y);
+    await at.becomes(
+      async () => {
+        const is = await tab.locator(".hit-active").evaluate((hit) => {
+          const { top, bottom, height } = hit.getBoundingClientRect();
+          const pages = document.querySelector(".pages")?.getBoundingClientRect() ?? new DOMRect();
+          return (
+            height > 0 &&
+            top >= Math.max(pages.top, 0) - 1 &&
+            bottom <= Math.min(pages.bottom, innerHeight) + 1
+          );
+        });
+        if (!is) {
+          await tab.mouse.wheel(0, 40);
+        }
+        return is;
+      },
+      (is) => is,
+      `the wheel brings the match of a search in the file into the window, ${low}`,
+      "look",
+    );
+    await shot(tab, "8b-reader-search");
+    const contents = tab.getByRole("button", { name: "Contents and pages" });
+    await contents.click();
+    const pages = tab.getByRole("button", { name: "Pages", exact: true });
+    await until(
+      "the tab of the pages",
+      async () => (await pages.getAttribute("aria-pressed")) === "true",
+    );
+    await tab.getByRole("button", { name: "Contents", exact: true }).click();
+    const side = tab.locator(".reader-side");
+    const none = side.getByText("This file has no table of contents.");
+    await none.waitFor();
+    const middle = await side.evaluate((side) => {
+      const { left, right, top, bottom } = side.getBoundingClientRect();
+      return { x: (left + right) / 2, y: (Math.max(top, 0) + Math.min(bottom, innerHeight)) / 2 };
+    });
+    await tab.mouse.move(middle.x, middle.y);
+    await at.becomes(
+      async () => {
+        const is = await none.evaluate((said) => {
+          const range = document.createRange();
+          range.selectNodeContents(said);
+          const end = [...range.getClientRects()].at(-1);
+          if (end === undefined || end.height === 0) {
+            return false;
+          }
+          for (let around: Element | null = said; around !== null; around = around.parentElement) {
+            const { top, bottom } = around.getBoundingClientRect();
+            const isClipped = getComputedStyle(around).overflowY !== "visible";
+            if (isClipped && (end.top < top - 1 || end.bottom > bottom + 1)) {
+              return false;
+            }
+          }
+          const hit = document.elementFromPoint(
+            end.left + end.width / 2,
+            (end.top + end.bottom) / 2,
+          );
+          return (
+            end.top >= -1 && end.bottom <= innerHeight + 1 && hit !== null && said.contains(hit)
+          );
+        });
+        if (!is) {
+          await tab.mouse.wheel(0, 40);
+        }
+        return is;
+      },
+      (is) => is,
+      `with the search open the wheel over the contents brings the last line of their message into the window, ${low}`,
+      "look",
+    );
+    await shot(tab, "8c-reader-contents");
+    await contents.click();
+    await tab.keyboard.press("Escape");
+    await tab.setViewportSize({ width, height: 800 });
+    await tab.getByRole("button", { name: "Close the file" }).click();
+    await tab.getByRole("dialog", { name: "Rivers.pdf" }).waitFor({ state: "hidden" });
+    await press(tab, "All entries");
+  }
+
+  const fullOf = (width: number, height: number) =>
+    `offline after a search in files with more results in a group, in a window of ${width} by ${height}`;
+  const fillAbove = async (width: number, height: number) => {
+    await tab.setViewportSize({ width, height });
+    await tab.evaluate(() => document.querySelector(".content")?.scrollTo(0, 0));
+    await searchOf(tab).fill("estuary");
+    device.way.edits = {
+      what: /\/search\?/,
+      edit: (answer) =>
+        JSON.stringify({
+          ...JSON.parse(answer),
+          attachments: papers.map(({ attachment }) => attachment),
+          more: true,
+        }),
+    };
+    await press(tab, "Search in files");
+    await tab.getByText("More files match than the server names. Add a word.").waitFor();
+    device.way.edits = null;
+    await device.connect(tab, false);
+    await tab.getByText("You are offline").waitFor();
+    await tab.locator('[role=grid][aria-busy="false"]').waitFor({ state: "attached" });
+    await mark.waitFor();
+    await until("no entry beside the results of a new search", async () => {
+      return (await pane.getByLabel("Type", { exact: true }).count()) === 0;
+    });
+  };
+  const clearAbove = async () => {
+    await device.connect(tab, true);
+    await tab.getByText("You are offline").waitFor({ state: "detached" });
+    await press(tab, "Back to the list");
+    await searchOf(tab).fill("");
+  };
+  const firstType = () => pane.getByLabel("Type", { exact: true }).first();
+  const firstField = () => inWindow(firstType()).catch(() => false);
+  const roomOf = () => roomBelow(firstType()).catch(() => -1);
+  const shown = new Map<string, string[]>();
+  const reachOf = async (about: string) => {
+    shown.set(about, await controlsOf(tab));
+    at.equal(
+      await outOfReach(tab),
+      [],
+      `scrolling brings each control to where a click reaches it, ${about}`,
+    );
+  };
+
+  await tab.evaluate((rule) => {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(rule);
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+  }, SCROLLBAR);
+  await tab.getByRole("button", { name: /^Group of the trial/ }).click();
+  await lineOf(tab, lastPaper).waitFor({ state: "attached" });
+  for (const width of windows) {
+    const about = fullOf(width, LEAST);
+    await fillAbove(width, LEAST);
+    const { head, rows } = await listInReach(tab);
+    at.holds(
+      head && rows.length > 0,
+      `the list keeps its head and a whole row that a click reaches, ${about}`,
+      { head, rows: rows.length },
+    );
+    const over = await tab.evaluate(() => {
+      const ends = [".library-list", ".library-list > *"].map((parts) =>
+        Math.max(
+          ...[...document.querySelectorAll(parts)].map((one) => one.getBoundingClientRect().bottom),
+        ),
+      );
+      return Math.round((ends[1] ?? 0) - (ends[0] ?? 0));
+    });
+    at.holds(over <= 1, `no part of the list runs over its lower edge, ${about}`, over);
+    await shot(tab, "9-full-1-start");
+    const [first] = rows;
+    if (first !== undefined) {
+      await tab.mouse.click(first.x, first.y);
+      await at.becomes(
+        roomOf,
+        (room) => room >= MARGIN,
+        `the first field of the entry ends at least ${MARGIN} pixels above the lower edge after one click on a result, ${about}`,
+        "look",
+      );
+      await shot(tab, "9-full-2-entry");
+      if (width === windows[0]) {
+        const titleOf = () => pane.getByLabel("Title", { exact: true }).first().inputValue();
+        const added = await titleOf();
+        await press(tab, "Add to collection");
+        await tab.getByRole("dialog").getByRole("option").first().click();
+        await press(tab, "Add");
+        const told = tab.locator(".status [role=status]");
+        await told.getByText("1 item added to").waitFor();
+        await tab.evaluate(() => {
+          document.querySelector(".content")?.scrollTo(0, 0);
+          document.querySelector(".grid")?.scrollTo(0, 0);
+        });
+        const { x, y, height, second } = await tab.evaluate(() => {
+          const [one, two] = document.querySelectorAll("tr[data-record]");
+          const { left, right, top, bottom } = one?.getBoundingClientRect() ?? new DOMRect();
+          const second = two?.querySelector(".line-title bdi")?.textContent ?? "";
+          return { x: (left + right) / 2, y: (top + bottom) / 2, height: bottom - top, second };
+        });
+        await tab.mouse.move(x, y);
+        await tab.mouse.wheel(0, height);
+        await until("the second result under the pointer", () =>
+          tab.evaluate(
+            ([x, y, second]) =>
+              document
+                .elementFromPoint(x, y)
+                ?.closest("tr[data-record]")
+                ?.querySelector(".line-title bdi")?.textContent === second,
+            [x, y, second] as const,
+          ),
+        );
+        await tab.mouse.click(x, y);
+        await at.becomes(
+          titleOf,
+          (shown) => shown === second && shown !== added,
+          `a click on the next result while the confirmation is there opens it, ${about}`,
+          "look",
+        );
+        at.equal(
+          {
+            room: (await roomOf()) >= MARGIN,
+            ...(await told.evaluate((element) => {
+              const texts = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+              const tops = new Set<number>();
+              for (let text = texts.nextNode(); text !== null; text = texts.nextNode()) {
+                const range = document.createRange();
+                range.selectNodeContents(text);
+                for (const { top } of range.getClientRects()) {
+                  tops.add(Math.round(top));
+                }
+              }
+              return {
+                lines: tops.size,
+                title: element.querySelector("[title]")?.getAttribute("title") ?? "",
+              };
+            })),
+          },
+          { room: true, lines: 1, title: `1 item added to ${wide}` },
+          `a click beside the confirmation of a collection with a long name leaves ${MARGIN} pixels below the first field of the entry, and the confirmation is one line with the whole name in its title, ${about}`,
+        );
+        await shot(tab, "9-full-2b-confirmation");
+        await tab.keyboard.press("ArrowUp");
+        await until("the first result again", async () => (await titleOf()) === added);
+        const remove = pane.getByRole("button", { name: `Remove from the collection ${wide}` });
+        await remove.click();
+        await remove.waitFor({ state: "detached" });
+        await tab.evaluate(() => document.querySelector(".content")?.scrollTo(0, 0));
+        await tab.mouse.move(x, y);
+      }
+      await at.becomes(
+        async () => {
+          await tab.mouse.wheel(0, 280);
+          const last = (await listInReach(tab)).rows.find(({ title }) => title === lastPaper);
+          if (last !== undefined) {
+            await tab.mouse.click(last.x, last.y);
+          }
+          return pane.getByLabel("Title", { exact: true }).first().inputValue();
+        },
+        (shown) => shown === lastPaper,
+        `the wheel over the list reaches the last result, and a click opens it, ${about}`,
+        "look",
+      );
+      await shot(tab, "9-full-3-last-result");
+    }
+    await reachOf(about);
+    await clearAbove();
+  }
+
+  for (const width of windows) {
+    const about = fullOf(width, FLOOR);
+    await fillAbove(width, FLOOR);
+    await shot(tab, "9-full-1-start");
+    const { x, y } = await tab.evaluate(() => {
+      const { top, left, right } =
+        document.querySelector(".content")?.getBoundingClientRect() ?? new DOMRect();
+      return { x: (left + right) / 2, y: top + 15 };
+    });
+    await tab.mouse.move(x, y);
+    await at.becomes(
+      async () => {
+        const { head, rows } = await listInReach(tab);
+        if (head && rows[0] !== undefined) {
+          await tab.mouse.click(rows[0].x, rows[0].y);
+          return true;
+        }
+        await tab.mouse.wheel(0, 60);
+        return false;
+      },
+      (is) => is,
+      `the wheel brings the head of the list and a whole row to where a click reaches it, ${about}`,
+      "look",
+    );
+    await shot(tab, "9-full-2-row");
+    await tab.mouse.move(x, y);
+    await at.becomes(
+      async () => {
+        const is = await firstField();
+        if (!is) {
+          const isAbove = await pane
+            .getByLabel("Type", { exact: true })
+            .first()
+            .evaluate((field) => field.getBoundingClientRect().top < 0);
+          await tab.mouse.wheel(0, isAbove ? -60 : 60);
+        }
+        return is;
+      },
+      (is) => is,
+      `the wheel brings the first field of the entry of a clicked result into the window, ${about}`,
+      "look",
+    );
+    await shot(tab, "9-full-3-entry");
+    const inEntry = await tab.evaluate(() => {
+      const { top, bottom, left, right } =
+        document.querySelector(".pane")?.getBoundingClientRect() ?? new DOMRect();
+      const middle = (Math.max(top, 0) + Math.min(bottom, innerHeight)) / 2;
+      return { x: (left + right) / 2, y: Math.min(middle, innerHeight - 2) };
+    });
+    await tab.mouse.move(inEntry.x, inEntry.y);
+    await at.becomes(
+      async () => {
+        await tab.mouse.wheel(0, 200);
+        return endOfEntryIsInView(tab);
+      },
+      (is) => is,
+      `the wheel over the entry reaches the end of the entry, ${about}`,
+      "look",
+    );
+    await shot(tab, "9-full-4-end-of-the-entry");
+    await reachOf(about);
+    await clearAbove();
+  }
+  const every = new Set([...shown.values()].flat());
+  for (const [about, controls] of shown) {
+    at.equal(
+      [...every].filter((one) => !controls.includes(one)),
+      [],
+      `each control that another window shows is visible, ${about}`,
+    );
   }
 }
 
@@ -3201,20 +4054,55 @@ const holdDown = (tab: Tab, button: Locator) =>
   });
 
 async function slowPress(at: Trial): Promise<void> {
+  const { send } = await program(at.user);
+  const shelf = `${"Rivers ".repeat(30)}and coasts`;
+  await send({
+    type: "collection.create",
+    collection: newId(),
+    parent: null,
+    values: { name: shelf },
+  });
   const tab = await at.device(0).open(at.user);
   await create(tab, "Book", "Alpha");
   await synced(tab);
-  await holdDown(tab, tab.getByRole("button", { name: "Relate an item" }));
+  const mark = tab.locator(`.sidebar [title="${unprotected}"]`);
+  await until("a press that begins before the mark for the copy is due", async () => {
+    await holdDown(tab, tab.getByRole("button", { name: "Relate an item" }));
+    if ((await mark.count()) === 0) {
+      return true;
+    }
+    await tab.mouse.up();
+    await tab.reload();
+    await isOpen(tab);
+    await synced(tab);
+    await select(tab, "Alpha");
+    return false;
+  });
   await drop(tab, '.pane section:has-text("Files, links and notes")', "One.txt");
   await sleep(11_000);
   const added = tab.getByText("1 file added");
   at.equal(await added.count(), 0, "the page does not change under the mouse");
+  at.equal(await mark.count(), 0, "the mark for the copy does not come under the mouse");
   await tab.mouse.up();
   await tab.getByRole("dialog", { name: "Relate an item" }).waitFor();
   await press(tab, "Cancel");
   await added.waitFor();
   await paneOf(tab).getByRole("button", { name: "Show One.txt" }).waitFor();
-  await tab.getByText("The browser may delete the copy on this device").waitFor();
+  await mark.waitFor();
+
+  await press(tab, "Add to collection");
+  await tab.getByRole("option", { name: shelf, exact: true }).click();
+  await press(tab, "Add");
+  const told = tab.getByText(`1 item added to ${shelf}`);
+  await told.waitFor();
+  const from = Date.now();
+  await holdDown(tab, tab.getByRole("button", { name: "Relate an item" }));
+  await sleep(from + 9_000 - Date.now());
+  at.equal(await told.count(), 1, "the confirmation of a collection does not go under the mouse");
+  await tab.mouse.up();
+  await tab.getByRole("dialog", { name: "Relate an item" }).waitFor();
+  await press(tab, "Cancel");
+  await told.waitFor({ state: "detached" });
 }
 
 async function sleeper(device: Device): Promise<Tab> {
@@ -4198,6 +5086,7 @@ const scenarios: Partial<Record<Name, (at: Trial) => Promise<void>>> = {
   "a paragraph that comes back beside another": cameBack,
   "a paragraph in a note with other parts": besideParts,
   "typing while another tab signs out": typingAtTheEnd,
+  "a narrow window": narrowWindow,
   "parts that were never opened": neverOpened,
   "files that a device does not keep": notKept,
   // Only Chromium lets a trial set the space of a site.

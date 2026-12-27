@@ -109,8 +109,8 @@
 .drop {
   position: relative;
   display: flex;
-  flex: 1;
-  min-height: 0;
+  flex: 1 1 0;
+  min-height: calc(30px + 28px + 1px);
   border-top: 1px solid var(--border);
 }
 
@@ -298,6 +298,18 @@
   font-size: 0.8125rem;
 }
 
+.status [role="status"] {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.confirmed {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .pane {
   display: flex;
   flex-direction: column;
@@ -467,6 +479,10 @@ a {
 
 .creator-whole {
   grid-column: 2 / 4;
+}
+
+.creator input {
+  text-overflow: ellipsis;
 }
 
 .creator .button-menu {
@@ -938,11 +954,75 @@ a {
 @media (max-width: 56rem) {
   .library {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(16rem, 1fr) minmax(12rem, 1fr);
+    grid-template-rows: minmax(min-content, 1fr) minmax(12rem, 1fr);
+  }
+
+  .library-list {
+    min-height: 16rem;
   }
 
   .pane {
     border-top: 1px solid var(--border);
     border-left: 0;
+  }
+}
+
+@media (56rem < width <= 80rem) {
+  .creator {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  }
+
+  .creator select {
+    grid-column: 1 / -1;
+    justify-self: start;
+    width: auto;
+    min-width: 5.5rem;
+    max-width: 100%;
+  }
+
+  .creator-whole {
+    grid-column: 1 / 3;
+  }
+}
+
+@media (max-width: 45rem) {
+  .frame:has(.library) {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: fit-content(30%) minmax(0, 1fr);
+    height: 100%;
+  }
+
+  .frame:has(.library) .sidebar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 12.5rem;
+    grid-template-rows: minmax(0, 1fr);
+    gap: 0.75rem;
+    overflow: hidden;
+    padding: 0.625rem 0.75rem;
+  }
+
+  .frame:has(.library) .places {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    overflow-y: auto;
+  }
+
+  .frame:has(.library) .sidebar footer {
+    overflow-y: auto;
+    padding-top: 0;
+    border-top: 0;
+  }
+
+  .library {
+    grid-template-rows: minmax(min-content, 5fr) minmax(9rem, 3fr);
+  }
+
+  .library-list {
+    min-height: 13rem;
+  }
+
+  .toolbar .whole {
+    flex-basis: 60%;
   }
 }

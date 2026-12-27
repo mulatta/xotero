@@ -8,6 +8,7 @@ import { Button } from "../ui/button.tsx";
 import { untilInput } from "../ui/inputs.ts";
 import { useAnswer } from "../ui/live.ts";
 import { type Choice, Menu, MenuButton, type Point } from "../ui/menu.tsx";
+import { afterPress } from "../ui/press.ts";
 import { shared } from "../ui/texts.ts";
 import { textsOf } from "../ui/typing.ts";
 import { ask } from "./ask.ts";
@@ -29,7 +30,7 @@ import { whyNot } from "./may.ts";
 import { ExportDialog } from "./outgoing.tsx";
 import { lateEditor } from "./note-part.tsx";
 import { Pane } from "./pane.tsx";
-import { plain } from "./plain.ts";
+import { plain, whole } from "./plain.ts";
 import {
   found as foundAt,
   nothing,
@@ -60,14 +61,18 @@ interface InFiles {
 const first: Look = { scope: "all", tags: [], match: "", sort: "title", down: false };
 const encoder = new TextEncoder();
 
-function useMessage(): readonly [string | null, (text: string | null) => void] {
-  const [message, setMessage] = useState<string | null>(null);
+function useMessage(): readonly [ReactNode, (said: ReactNode) => void] {
+  const [message, setMessage] = useState<ReactNode>(null);
   useEffect(() => {
     if (message === null) {
       return;
     }
-    const timer = setTimeout(() => setMessage(null), MESSAGE);
-    return () => clearTimeout(timer);
+    let isDue = true;
+    const timer = setTimeout(() => afterPress(() => isDue && setMessage(null)), MESSAGE);
+    return () => {
+      isDue = false;
+      clearTimeout(timer);
+    };
   }, [message]);
   return [message, setMessage];
 }
@@ -167,7 +172,7 @@ export function LibraryView({
   const shelf = found === null ? place : null;
   const shelfName = collections.find(({ record }) => record === shelf)?.name;
   const { side: sides, act, search, list } = texts;
-  const name =
+  const label =
     found !== null && inFiles !== null
       ? search.found(total ?? 0, inFiles.words)
       : look.scope === "unfiled"
@@ -176,7 +181,9 @@ export function LibraryView({
           ? sides.trash
           : shelf === null
             ? sides.all
-            : plain(shelfName ?? "") || list.untitled;
+            : null;
+  const name = label ?? (plain(shelfName ?? "") || list.untitled);
+  const wholeName = whole(label ?? shelfName ?? "") || list.untitled;
 
   const tell = ({ count, why }: Changed, done: (n: number) => string) =>
     say([count > 0 ? done(count) : null, why].filter((part) => part !== null).join(". ") || null);
@@ -221,16 +228,31 @@ export function LibraryView({
             onPurge={(work) => removing(gone, work, act.done.purge)}
           />,
         );
-  const collectInto = async (records: readonly RecordId[], collection: RecordId, title: string) =>
-    tell(await collect(at, records, collection, true), (n) => act.done.collect(n, title));
+  const collectInto = async (records: readonly RecordId[], collection: RecordId) => {
+    const { count, why } = await collect(at, records, collection, true);
+    const name = collections.find(({ record }) => record === collection)?.name ?? "";
+    const done = (shown: string) => act.done.collect(count, shown || list.untitled);
+    say(
+      count === 0 ? (
+        why
+      ) : (
+        <>
+          <span className="confirmed" title={done(whole(name))}>
+            {done(plain(name))}
+          </span>
+          {why}
+        </>
+      ),
+    );
+  };
   const askForCollection = ({ records }: Selection) =>
     setDialog(
       <PickCollection
         title={act.collect}
         confirm={texts.ask.add}
         rows={collections}
-        onPick={(collection, title) =>
-          collection === null ? undefined : collectInto([...records], collection, title)
+        onPick={(collection) =>
+          collection === null ? undefined : collectInto([...records], collection)
         }
       />,
     );
@@ -432,7 +454,7 @@ export function LibraryView({
             </p>
           )}
           <div className="toolbar">
-            <h2 id={heading} className={found === null ? undefined : "whole"}>
+            <h2 id={heading} className={found === null ? undefined : "whole"} title={wholeName}>
               <bdi>{name}</bdi>
             </h2>
             {found !== null && (

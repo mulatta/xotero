@@ -104,11 +104,13 @@ const rules: readonly Rule[] = [
     stored || isKept
       ? null
       : { id: "online only", tone: "plain", ...said.onlineOnly, canHide: true },
-  ({ state: { stored, persistent }, hadTimeToPersist, isKept }) =>
-    stored && !persistent && hadTimeToPersist && !isKept
-      ? { id: "unprotected", tone: "plain", ...said.unprotected, canHide: true }
-      : null,
 ];
+
+export const isUnprotected = ({
+  state: { stored, persistent },
+  hadTimeToPersist,
+  isKept,
+}: Situation): boolean => stored && !persistent && hadTimeToPersist && !isKept;
 
 export const noticesOf = (situation: Situation): Notice[] =>
   rules.map((rule) => rule(situation)).filter((notice) => notice !== null);

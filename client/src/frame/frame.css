@@ -326,6 +326,19 @@ button {
   margin-top: 0.5rem;
 }
 
+.device-mark {
+  margin-left: 0.5rem;
+}
+
+.device-unprotected {
+  margin-bottom: 1rem;
+}
+
+.device-unprotected h3 {
+  margin: 0;
+  font-size: 1em;
+}
+
 .group-told {
   min-height: 1.5rem;
   font-weight: 600;
@@ -415,6 +428,10 @@ button {
   border-right: 1px solid var(--border);
   background: var(--muted);
   overflow-y: auto;
+}
+
+.places {
+  display: contents;
 }
 
 .brand {

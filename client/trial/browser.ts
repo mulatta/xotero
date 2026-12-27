@@ -90,6 +90,7 @@ export interface Tab extends Pick<Locator, "getByRole" | "getByLabel" | "getByTe
     down(): Promise<void>;
     up(): Promise<void>;
     click(x: number, y: number, options?: { clickCount?: number }): Promise<void>;
+    wheel(x: number, y: number): Promise<void>;
   };
   readonly touchscreen: { tap(x: number, y: number): Promise<void> };
   context(): Context;

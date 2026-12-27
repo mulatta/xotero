@@ -4,6 +4,8 @@ const turning = /[؜‎‏‪-‮⁦-⁩]/g;
 export const plain = (text: string, longest = LONGEST): string =>
   text.slice(0, longest).replace(turning, "").replace(/\s+/g, " ").trim();
 
+export const whole = (text: string): string => plain(text, text.length);
+
 export function addressOf(text: string): URL | null {
   const address = URL.parse(text.trim());
   return address !== null && /^https?:$/.test(address.protocol) ? address : null;

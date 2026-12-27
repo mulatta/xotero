@@ -11,7 +11,11 @@ export interface Shown {
   readonly isFailed: boolean;
 }
 
-export const hidden: Shown = { opening: 0, isShown: false, isFailed: false };
+export const hidden: Shown = {
+  opening: 0,
+  isShown: false,
+  isFailed: false,
+};
 
 export const opens = ({ opening }: Shown, isFailed = false): Shown => ({
   opening: opening + 1,
@@ -22,35 +26,39 @@ export const opens = ({ opening }: Shown, isFailed = false): Shown => ({
 export const closes = (now: Shown, opening: number): Shown =>
   now.opening === opening ? { ...now, isShown: false } : now;
 
-export const told = (now: Shown, isFailed: boolean): Shown =>
-  isFailed ? opens(now, true) : { ...now, isFailed: false };
+export const told = (now: Shown, isFailed: boolean, isOpen: boolean): Shown =>
+  !isFailed ? { ...now, isFailed: false } : isOpen ? { ...now, isFailed: true } : opens(now, true);
 
 export function Device({
   client,
   saved,
+  isUnprotected,
   isFailed,
   onTold,
   onClose,
 }: {
   client: Client;
   saved: Keeping;
+  isUnprotected: boolean;
   isFailed: boolean;
-  onTold: (isFailed: boolean) => void;
+  onTold: (isFailed: boolean, isOpen: boolean) => void;
   onClose: () => void;
 }) {
   const said = texts.device;
+  const { unprotected } = texts.notices;
+  const [warns] = useState(isUnprotected);
   const [known, setKnown] = useState(saved);
   const [wanted, setWanted] = useState<boolean | null>(null);
   const { added, changes } = known.changes > saved.changes ? known : saved;
   const keeps = wanted ?? added;
-  const keep = async (isTicked: boolean) => {
+  const keep = async (isTicked: boolean, dialog: HTMLDialogElement | null) => {
     if (wanted !== null) {
       return;
     }
     setWanted(isTicked);
     const answer = await client.keepAdded({ added: isTicked, changes });
     setKnown(answer ?? known);
-    onTold(answer === null);
+    onTold(answer === null, dialog?.open === true);
     setWanted(null);
   };
   return (
@@ -66,12 +74,18 @@ export function Device({
         </Button>
       }
     >
+      {warns && (
+        <div className="box device-unprotected">
+          <h3>{unprotected.title}</h3>
+          <p>{unprotected.text}</p>
+        </div>
+      )}
       <label className="device-check">
         <input
           type="checkbox"
           checked={keeps}
           aria-disabled={wanted !== null}
-          onChange={({ target }) => void keep(target.checked)}
+          onChange={({ target }) => void keep(target.checked, target.closest("dialog"))}
         />
         {said.keep}
       </label>
