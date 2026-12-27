@@ -2490,6 +2490,10 @@ the module turns ranges off and nginx sends the whole file. The answers to `/`, 
 `/config.json` need an `ETag` or a time that changes with each build. In the Nix store all files
 have the same time, so the nginx of nixpkgs takes the `ETag` from the store path.
 
+The module sends HTML, CSS, JavaScript, WebAssembly and SVG with gzip at level 6. nginx uses level 1 by default, and level 9 saves
+almost nothing more. [GATE.md](GATE.md#1321-the-reader-and-the-editor-load-when-they-are-opened) has
+the bytes.
+
 The module takes the three origins from `publicUrl`, `client.origin` and the settings of the bucket.
 The API and the client need two host names. The policy cannot name an IPv6 address, and a browser
 lets a page on HTTPS reach plain HTTP only on a loopback address. nginx has to listen on the port

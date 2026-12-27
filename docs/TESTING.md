@@ -1949,6 +1949,9 @@ The server VMs check:
   - every file of the client arrives with its bytes, its type and the headers of
     `client/headers.json`, also when the request asks for a range outside the
     file. A path without a file is a `404` that no browser keeps
+  - the page, the files that it names, and the largest file of each type that the
+    module compresses arrive with gzip and unpack to their bytes. Each may have
+    5% and 50 bytes more than gzip makes at level 6
   - neither host name serves anything of the other, and the login page refuses a
     redirect to an origin that is not the client's
   - nginx passes a body of 16 MiB, refuses a larger one, and holds an unfinished

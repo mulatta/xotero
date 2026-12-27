@@ -1507,8 +1507,8 @@ annotations.
 ## 1321: the reader and the editor load when they are opened
 
 The reader and the editor of notes have [scripts of their own](DESIGN.md#parts-that-load-later). The
-script of the page has these sizes. The last column is what nginx sends with the settings of the
-NixOS module, which leave gzip at level 1.
+script of the page has these sizes. The last column is what nginx sent with the settings that the
+NixOS module had then, which left gzip at level 1.
 
 | Bytes | As built | With `gzip -9` | From nginx |
 | --- | --- | --- | --- |
@@ -1516,6 +1516,16 @@ NixOS module, which leave gzip at level 1.
 | The script of the page after | 417,789 | 136,983 | 193,696 |
 | The editor, with the first note | 237,059 | 75,022 | 109,992 |
 | The reader, with the first PDF | 60,759 | 23,021 | 31,498 |
+
+The module now compresses at level 6. The VM of `nixos-client` counted these bytes from nginx, with
+a later build of the client:
+
+| Bytes | As built | From nginx at level 1 | From nginx at level 6 |
+| --- | --- | --- | --- |
+| The page and the files that it names | 457,306 | 207,762 | 148,379 |
+| The script of the page | 422,341 | 195,749 | 140,591 |
+| PDF.js | 1,807,587 | 792,487 | 570,887 |
+| SQLite | 909,466 | 572,670 | 420,234 |
 
 What was in the script before, in bytes as built: 222,715 of React, 217,887 of ProseMirror, 91,080
 of the library, 62,693 of the reader, 54,462 of the frame, 33,174 of the notes and 27,566 of the
