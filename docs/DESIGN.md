@@ -1259,7 +1259,7 @@ these functions in a browser.
 | `library/` | The screens of a library: its sidebar, its list, the entry beside the list, and the edits that they make |
 | `note/` | The text of a note: its parser, its editor, its images and the comparison of two texts |
 | `reader/` | The [PDF reader](#the-pdf-reader) and its annotations |
-| `ui/` | The button, the menu, the dialog and the notice, in the style of shadcn/ui. `ui/live.ts` has the hooks that read a value of the tab, and `ui/press.ts` knows when the mouse is down. `ui/typing.ts` holds [what a user types](#what-a-user-types) until the device has it. `ui/texts.ts` and `ui/format.ts` have the [words](#words) that several screens use, and `ui/unsaved.ts` says where the text of a save is now, or why it was not saved. `ui/late.tsx` shows that a part did not load |
+| `ui/` | The button, the menu, the dialog and the notice, in the style of shadcn/ui. `ui/live.ts` has the hooks that read a value of the tab, and `ui/press.ts` knows when the mouse is down. `ui/typing.ts` holds [what a user types](#what-a-user-types) until the device has it. `ui/form.ts` holds what is typed into a dialog until its button saves it. `ui/texts.ts` and `ui/format.ts` have the [words](#words) that several screens use, and `ui/unsaved.ts` says where the text of a save is now, or why it was not saved. `ui/late.tsx` shows that a part did not load |
 | `sw/` | The service worker |
 
 `client/src/imports.test.ts` holds the table of the imports that each module may have. It also
@@ -1802,8 +1802,9 @@ these, and `signOut` compares them again in the transaction that writes the row 
 database refuses every edit and every file. Both calls first wait until the saves of their tab
 are stored, for at most 5 seconds.
 
-Before the question the tab saves [what the user types](#what-a-user-types). A text that cannot be
-saved, because it is too long or the disk is full, counts as a change that the sign-out loses.
+Before the question every tab of the account saves [what the user types](#what-a-user-types). A text
+that cannot be saved, because it is too long, the disk is full or only a button saves it, counts as a
+change that the sign-out loses. [Texts at a sign-out](#texts-at-a-sign-out) says how the tabs are asked.
 
 `losses` also names the files that the owner is still storing for any tab. A file has one id from
 the call of `attach` on, which becomes the `uid` of its row in `upload`. The user is therefore not
@@ -1851,23 +1852,83 @@ A sign-out and an order work on a full disk too. When there is no room for the r
 deletes without it. A kill in the middle then leaves an account that is whole, or a directory
 without a database. The deletion does not wait for room for the file `erasing` either.
 
+### Texts at a sign-out
+
+A text that is not saved is only in its page, so in the end the page decides whether it goes.
+`host/parting.ts` holds the protocol, and the tabs with and without a stored copy use the same one.
+
+A page describes its texts with two numbers. `open` is how many are not saved. `mark` is a counter that
+goes up whenever an open text is typed on, taken back, saved or replaced by another one. One rule,
+`mayLeave`, decides everything: a page may leave when it holds no open text, or when its `mark` is the
+one that the user accepted. The number of texts alone never decides.
+
+| Message | From | To | What it says |
+| --- | --- | --- | --- |
+| `counting` | The owner that asks | The pages of its database | A question with an id |
+| `counted` | A page | Its owner | The id, `open` and `mark`, once its saves have ended |
+| `asking`, `loses` | The owner that asks, a tab without the box | Each other | The same question and answer between databases, with the edits and files |
+| `withdrawn` | The page of the tab that asks | Its owner | The press on "Sign out" that no longer counts |
+| `leaving` | The owner that asks | Every tab | The press, and for each tab the `mark` that the user accepted |
+| `stays` | A tab that stays | Every page that left | The press after which it stays |
+
+The owner of the tab that signs out goes through these states:
+
+| State | What it does | What comes next |
+| --- | --- | --- |
+| Asked | `losses` puts a question and gives its answers to the dialog | The user accepts or cancels. A cancelled question leaves nothing behind |
+| Checking | `signOut` puts a second question and holds it open while it puts the file `signing out` beside the database | Something new: it removes the file, and the dialog asks again. Nothing new: leaving |
+| Leaving | It writes the row, says `leaving` and ends the session at the server | It deletes the copy |
+
+A page is in one of these states:
+
+| State | What it does | What comes next |
+| --- | --- | --- |
+| Open | It answers each question by its id. After an answer it tells the owner again when a text changes, until it holds a new text | `leaving`, or the end of its session |
+| Left | `mayLeave` was true. It shows the sign-in at once, also while the mouse is down, so it takes no more input | |
+| Kept | `mayLeave` was false, and its database is gone. It keeps its screen and its texts, saves nothing, and a notice says why | The user copies the text and reloads |
+| Still signed in | Only a tab without the box, whose own database is untouched. A notice says so (`stayed` in its `state`) | The next sign-out |
+
+- **A stored copy goes for all its tabs or for none.** A tab of the copy that got a new text stops the
+  sign-out, and the dialog asks again. A page is kept only if nobody could ask it: it did not answer, or
+  its text came in the moment in which the row was written.
+- **A tab that does not answer in 2 seconds** may hold text and may stay signed in, and the question says so.
+  Each page holds the web lock `page <channel> <tab>` while its client is open, so the owner knows which tabs
+  to wait for. It reads the locks again after the 2 seconds, because a tab that was closed in between holds
+  nothing. A tab that opened after the first look ends no wait. The user can sign out without the answer.
+  When the silent tab goes on, it finds that nobody accepted its text and is kept.
+- **A tab without the box** asks its own page again when it hears `leaving`, for 1 second at most. It stays
+  signed in when the page has a new text or does not answer, or when its database got an edit or a file.
+- **A press counts once.** The page repeats its request until it is answered, and the database can get
+  another owner in the meantime. When the page hears that the question comes again, or when the user cancels,
+  it withdraws the press. An owner that still works on it removes the file `signing out` and writes no row.
+- **A tab that stays says so itself.** The page of each tab that left listens for `stays` and counts those with
+  the press that ended it. The sign-in shows the number, also when a word comes minutes later. Nobody waits for
+  these words. A tab that sleeps says its word when it goes on.
+- **A page that slept through the sign-out** and through the next login hears that its copy is another one.
+  With an open text it is kept as well. It does not know the press, so no sign-in counts it.
+
 ### An ended session, an order and lost access
 
-- **An ended session** deletes nothing. The device keeps the refresh token, which opens
-  nothing any more. The user can order the copy deleted after the session has ended, and the
-  device hears of the order only through this token. It asks at each start, when it comes online,
-  once an hour, and [at a login](#accounts-and-logins). After a question without an answer it asks
-  again within two minutes. A tab without the box shows this case for a disabled account, because it
-  has no copy to delete.
+- **An ended session** deletes nothing, and each tab goes on saving what the user types. The
+  device keeps the refresh token, which opens nothing any more. The user can order the copy
+  deleted after the session has ended, and the device hears of the order only through this token.
+  It asks at each start, when it comes online, once an hour, and
+  [at a login](#accounts-and-logins). After a question without an answer it asks again within two
+  minutes. A tab without the box shows this case for a disabled account, because it has no copy to
+  delete.
 - **An order to delete the copy** comes from the account page or from an administrator who
   [disables the account](API.md#instance-administration). The device cannot tell the two apart, so its
   text names both. The order deletes everything without a question, in all tabs that share the
   database. The empty file has the name `deleted by order`, so the next start can say why the
   copy is gone. A device that was killed before the row asks the server again and gets the same
-  answer.
+  answer. A text that a tab had not saved goes with the copy, in every tab. The numbers that the page
+  shows afterwards do not count it.
 - **Lost access to a library** deletes its copy, its lists and its downloaded files. The
   texts and files that the server did not take stay in `kept` until the user dismisses them. If the
-  library is listed again before that, they go out.
+  library is listed again before that, they go out. Each tab saves what the user was typing when the
+  screen of the library goes away, and that text waits in `kept` too. A text that could not be saved
+  before, and a change of the settings of the group, stay open in their tab without a screen. The tab
+  objects to being closed, and a sign-out counts them.
 
 ### The page
 
@@ -1919,7 +1980,8 @@ When that part goes away too, as with a whole library, the heading of the page g
 A notice or a new line moves what is below it. A browser drops a click when the mouse goes up over
 another element than the one it went down on. While the main button of the mouse is down on a
 button, a link, a row or a collection, the page therefore keeps showing the answers that it has.
-`ui/press.ts` hears the press, and `useLive` shows the new answers after the click. The press itself
+`ui/press.ts` hears the press, and `useLive` shows the new answers after the click. A page that is
+signed out does not wait for it. The press itself
 takes the focus from a field and so begins a save. The promises that the client gives the page, such as
 that save, therefore settle after the click too (`calmed`).
 
@@ -1964,14 +2026,47 @@ The kinds of text differ in a table of four values, the `Kind`:
 The reason why a text was not saved goes with the next key in a field. In a text that is saved while
 the user types it stays until the next answer, because it would come and go with each save.
 
-`Texts` holds the open texts of one library or of one open file. A text that could not be saved is
-still there when the user comes back to its place. `watchTexts` looks after all texts of an account.
-The tab objects to being closed while one of them is open, on every screen. The texts are saved
-while the browser asks, and when the tab is hidden. An update asks the same question by a script. It
-saves nothing then, because the user may be in the middle of a word.
+`Texts` holds the open texts of one library, of one open file or of one dialog. A text that could not be
+saved is still there when the user comes back to its place. A text counts from its first key until the
+device has it. What is typed into a note before the editor is here counts until the editor holds it, or
+until its own save has ended. `watchTexts` looks after all texts of
+an account. The tab objects to being closed while one of them is open, on every screen. The texts are
+saved while the browser asks, and when the tab is hidden. An update asks the same question by a script.
+It saves nothing then, because the user may be in the middle of a word. `watchTexts` also saves and counts
+them for [a tab that signs out](#texts-at-a-sign-out).
 
-A dialog with a button saves nothing by itself. The name of a collection and the address of a link
-only make the tab object to being closed.
+**A text with a button.** What is typed into the dialog of a group, the dialog for a new group, the dialogs
+for the name of a collection and the dialog for a link is a `Form` of `ui/form.ts`. It is in `Texts` like
+every other text, so it holds the tab, and a sign-out in any tab counts it. Only its button saves it.
+Closing the dialog, hiding the tab and a count send nothing.
+
+- Cancel, Close, Escape, and "Leave the group" and "Delete the group" first ask whether to discard what was
+  typed. "Go back" leaves everything as it is. `useGuard` and `Dialog` in `ui/dialog.tsx` do this for every
+  dialog. While they ask, the rest of the dialog is `inert`.
+- Chromium closes a dialog at the second Escape without asking the page. `Dialog` then opens it again.
+- While the dialog waits for the answer to its button, its fields take no input. In the dialog of a group they
+  take none under an open question either. "Delete for good" and "Leave" therefore have no text to drop.
+- When the user loses the right to a change of the group, a field with a typed text stays without its button
+  and takes no input. The text can be copied, and it goes when the dialog discards it.
+- An answer that comes after its dialog was closed changes no other dialog. Each dialog of a library clears only
+  its own `Form`.
+
+The name, the description and the two rules of a group are one such text, a `Draft` in `frame/groups.ts`,
+because they are one change with one version at the server:
+
+| State of the draft | It stands on | What Save sends |
+| --- | --- | --- |
+| `typed` | The version that the dialog showed at the first key | That version. A newer one that arrives changes nothing |
+| `sent` | The same | The same version. The server did not take the change, or gave no answer |
+| `compared` | The version of the newer group, once the device has it | That version. The dialog shows what the group has now under each field that the user changed |
+
+A field that the user has not changed shows the newest group. The draft keeps what each field showed when the
+user began to change it, and Save sends the fields that differ from that. A description that somebody else wrote
+after the first key and that the user then cleared is therefore sent as an empty one.
+
+Only a press of Save leads from `typed` to `sent`, so no text goes onto a version that the user did not see.
+A change of the members makes a new version too, also when the user makes it in the same dialog. Save is
+then refused once and shows the group before the next press.
 
 ### Words
 
@@ -2145,7 +2240,8 @@ next list, which is at most 30 seconds away.
 **The dialog of a group.** `frame/group.tsx` shows the role of the user and the members. With the right
 to it, the user changes the name, the description and the two rules, manages the members and deletes the
 group. Each control is there only with its right. An open question goes away with the right to its
-answer. A text that the user types while a change is under way stays in its field.
+answer. Only its buttons send anything, and the dialog asks before it
+[discards what was typed](#what-a-user-types).
 
 The dialog asks for the [members](API.md#members-of-a-group) when it opens and when the version of the
 group changes. The device does not store them, so without a connection a new dialog has no list. Other
@@ -2182,7 +2278,8 @@ database over. A page that opens again starts the dialog with the kept id and na
 | No answer, `500` or `503` | It keeps the id. After no answer it says that another press makes no second group |
 
 The row goes with a `201`, with a `409`, and when a list of the libraries has the group. An open dialog
-whose group arrives in the list closes and opens the group.
+whose group arrives in the list closes and opens the group. If the user has changed the name since the last
+request, the dialog stays open, says that an earlier press made the group, and has a new id.
 
 **A group that is gone.** The page names each library that left the list and says that the group was
 deleted, or the user left or was removed. The list does not tell these apart. The line goes when the
@@ -2734,11 +2831,13 @@ way. "Try again" imports the script once more. Chromium and Firefox then ask for
   writes no annotation into the PDF and does not read those of other programs.
 - **The text of a change that a sign-out would lose.** The question gives the number of changes and
   files, because `losses` gives ids and `core/read/` has no question for a waiting edit.
-- **A text that is not saved in another tab, at a sign-out.** The question counts the texts of its own
-  tab. A text of another tab that was too long, or that a full disk did not take, is dropped without a
-  word.
-- **The settings of a group.** What is typed there is gone with the dialog and with the tab, without a
-  question.
+- **A text that is not saved, at an order to delete the copy or in a library that is lost.** The order
+  drops it without a word, and the lost library leaves it where no screen shows it. The section on
+  [both cases](#an-ended-session-an-order-and-lost-access) has the details.
+- **The text of a page that is kept after a sign-out.** The page shows the screen that it had. It cannot
+  open another entry, so a text of an entry that is not on the screen counts and cannot be read.
+- **Identifiers that are typed under "Add by identifier".** They hold the tab, and a sign-out in another
+  tab does not count them.
 - **A login beside unsaved work.** Without "Remember this device" the login page takes the
   place of the client in the tab. The browser warns first, and what waited in the tab is lost.
 

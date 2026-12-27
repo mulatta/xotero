@@ -213,7 +213,9 @@ between tabs. `client/test/canned.ts` takes the place of the core. The locks and
 those of Node. `whole.test.ts` runs the host with the real core against the model server.
 The tests cover the handover, a lost answer, a request that arrives twice, a missed announcement, the
 refresh of a session, a login, a full disk, two builds at once and two builds with different
-schemas. `file.test.ts` attaches
+schemas. Under "the texts of the tabs at a sign-out" `tab.test.ts` counts the texts of tabs with
+and without the box, a tab that does not answer, a tab that was closed, a tab that opens during the
+count and a text that came after the question. `file.test.ts` attaches
 and opens files there, with a bucket in memory from `client/test/bucket.ts`. It holds what becomes
 of a file that the device added, with the setting on and off, and after the setting changed. While
 the owner deletes bytes to make room, an attach and a download of the same bytes wait, and so does
@@ -228,6 +230,23 @@ time with an edit that was not sent and a file that is not attached. It also tak
 from a device that kept a file of the group, and the bytes go. `accounts.test.ts` covers the
 login through the page of the server and the list of the accounts, with a page and a disk made by hand.
 `builds.test.ts` holds the order of the builds that a device met.
+
+**The texts at a sign-out in random orders.** `parting.test.ts` holds
+[the protocol of a sign-out](DESIGN.md#texts-at-a-sign-out) to one property: no tab loses a text that the
+user did not accept with the press that ended the tab. It has a named test for each order of events that once
+broke it. Then `client/test/partings.ts` plays random orders with the real tabs, owners and texts. Only the
+clock, the channels, the disk and the server are fake. Up to five tabs with and without the box open and close.
+They type, take a text back, put one in the place of another, answer late or never, and sleep and wake. Two or
+more ask at once, a question is cancelled or accepted late, and a sign-out is cancelled on its way. An owner that
+heard of the cancel may not go on. The number that each tab reports has to be the number of its texts at that
+`mark`. The disk marks the copy slowly, messages are delayed, and the server does not
+answer a logout. At the end every tab has to be able to sign out. A failure prints the seed and every event.
+`npm test` plays 60 orders of 80 events, and then more until every end of a tab was reached. The variables are
+those of the schedules:
+
+```sh
+VITE_SEED=1000 VITE_SEEDS=500 npx vitest run src/host/parting
+```
 
 **The page.** `library.test.tsx` in `client/src/frame` makes each notice from the `state` that
 causes it, and renders the page to text. `place.test.ts` starts the page on devices with no
@@ -1343,8 +1362,16 @@ certificate that the trial makes. Each scenario has accounts and a browser profi
   share an edit that was not sent and a file that is not attached. The account page of
   a second session gives the order, also after the session has ended. The trial restarts the browser
   offline, signs in again and waits for the edit and the file at the server.
-- **A sign-out.** Both tabs came from a login of their own. An edit in the other tab comes between the
-  question and the answer. No session of the device is open at the server afterwards.
+- **A sign-out.** Both tabs came from a login of their own. The question counts the texts that the
+  other tab says it could not save, as soon as that tab has answered. A text that comes after the
+  question makes the sign-out ask again. A tab that does not answer is named after 2 seconds. An edit in the other
+  tab comes between the question and the answer. No session of the device is open at the server
+  afterwards.
+- **A text that comes late in a sign-out.** Two tabs share the copy and a third one is without the box. A
+  text that comes right after the answer of a tab makes the question come again, and so does a text in the
+  place of one that was accepted. A third tab gets a text after its answer. The build of the trial has a lock
+  that holds the decision until another tab has asked and heard of that text. The third tab stays signed in,
+  and the tab that signed out hears that one tab stayed.
 - **A sign-out and an order that are killed.** The browser gets `SIGKILL` once while the server
   has not answered the logout, and then at random moments. The next start has to find the account whole or
   gone, and a second account on the device untouched.
@@ -1355,8 +1382,8 @@ certificate that the trial makes. Each scenario has accounts and a browser profi
   gets `SIGKILL`. The next start has to open the copy, and the edit has to reach the server. Two
   preferences shorten the 5 minutes of Firefox to 80 seconds.
 - **Without the box.** The storage of the browser stays empty, the tab warns before it closes
-  with unsaved work, and a sign-out asks about the work of a second tab. Firefox plays it in a
-  private window too, which has no file system for a page.
+  with unsaved work, and a sign-out asks about the work and the texts of a second tab, as in "A
+  sign-out". Firefox plays it in a private window too, which has no file system for a page.
 - **Two accounts on one device.** The first session ends with a change of the password. The session
   of the second account does not send the edit of the first.
 - **A disabled account.** An administrator disables it while a tab with a copy and a tab without the
@@ -1570,7 +1597,25 @@ writes through the API makes what a scenario starts with.
   comes back to their entry. A tag that is being added and a name in a dialog keep the tab open. What
   is typed while a tag is stored stays. The browser asks before it closes a tab with a half-typed
   field, and the device has the text then. A creator that was typed is there after the tab was hidden
-  and got `SIGKILL`.
+  and got `SIGKILL`. A second tab holds a field that is too long and a date that the user has not
+  left. The question of a sign-out in the first tab counts the long text, and the second tab saves the
+  date for it. A name that is typed in the dialog for a new collection of the second tab counts as a
+  second text, and a long text in a third tab as another. When the name is discarded and a new one typed
+  after the question, the question comes again. After both tabs were closed, it says that everything is
+  on the server. The dialog asks before it drops a name.
+- **A text in a tab that slept through a sign-out.** Two tabs sleep, one of them without the box, and the
+  question names two tabs that did not answer. The user presses "Sign out", cancels while the client waits for
+  them, and is still signed in. Then the user signs out without them, and the server answers the logout after 6
+  seconds. The sign-in names the tab without the box, which stayed signed in. When the other tab goes on, it
+  keeps its page and its text and says why, and the sign-in names two tabs.
+- **A name that is typed beside a late answer.** The user creates a collection, and the answer of the owner does
+  not reach the page. The user discards the dialog and types a name into a new one, first in the same library and
+  then in another one. When the answer comes, the new dialog and its name stay.
+- **A note whose save has no answer.** The page of the second tab holds its saves back. The user types into a
+  note before its editor is here and leaves it. The question of a sign-out in the first tab counts the
+  paragraph. When the save goes, the paragraph reaches the server and the question counts nothing.
+- **Typing while another tab signs out.** The mouse is down in an empty field of a dialog when another tab signs
+  out. The dialog goes before the mouse is up, so nothing can be typed there any more.
 
 The trial looks for controls without a name at several places. Not covered are a screen reader,
 phones, and a file that is dragged from the desktop, for which the trial makes the event itself.
@@ -1822,7 +1867,22 @@ node trial/notes.ts --browser=firefox --only="no text is lost" --seed=3
 - **A rule that opens the library.** The owner opens a library to a member and closes it again, and the
   list of the groups first gets no answer. The dialog calls the member a member all the time.
 - **Typing while a change is under way.** The trial holds a change on its way to the server. A second
-  press sends nothing, and a description and an account id that are typed meanwhile stay.
+  press sends nothing, and no field and no choice of a role takes input, also while a person is added and while
+  a member leaves. Closing the dialog then says that the save may still go through.
+- **A dialog that is closed with a text.** Close and Escape ask before they drop a description, as often as
+  the user goes back. A hidden tab, and a sign-out in a second tab that counts the text, send nothing. Save
+  sends the text and a rule in one change. Without a connection Save says why, and the text stays. A member
+  is added again without a change, and then somebody else changes the description. The dialog leaves the
+  typed text on the version that the user saw. Save is refused, the dialog shows both texts, and only the
+  next press puts the text of the user in place. When the description changes once more in between, that
+  one is shown first too. An account id that is discarded adds nobody. "Leave the group" and "Delete the
+  group" ask about the text first.
+- **A question that is cancelled.** Under the question of "Delete the group" no field takes a key. While the
+  dialog asks about a typed text, no button behind that question can be reached. A new group is discarded while
+  the server makes it, and its answer closes no other dialog. The group and its members are as before.
+- **A field that somebody else filled.** The user types a name, somebody else writes a description, and the user
+  clears it. Save is refused, the dialog shows the empty field and the text of the group, and the next press
+  sends both changes.
 - **The people of a group.** One name has markup, a line break and a mark that turns the text, one
   has 5,000 letters, and one has nothing to see. Each is a short text of one line, with the account id
   beside it. The first request for the list fails, and "Try again" brings it.
@@ -1833,10 +1893,13 @@ node trial/notes.ts --browser=firefox --only="no text is lost" --seed=3
 - **A new group without an answer.** The server makes the group, and the trial cuts the connection
   before the answer. A second press, a page that opens again and a third press leave one group. A list
   that has the group closes the dialog. A press with another name says that the earlier one made the
-  group, and the press after it makes a second one.
+  group, and the press after it makes a second one. When that press comes without a connection, the group
+  arrives later and the other name stays in its field.
 - **A group with too many files.** The group has 5,001 different files, and the screen says the limit.
 - **An owner no more.** The question before the deletion is open and its box is ticked when another
-  session hands the group over. The question goes, and the focus stays in the dialog.
+  session hands the group over. The question goes, and the focus stays in the dialog. In a second group the
+  user has typed the id of a person when the ownership goes, and a description when the role of an admin goes
+  too. Both stay and can be read and copied, but not changed or saved. They go when the user discards them.
 - **A removed member, and a deleted group.** The member has an edit from offline and a text in a
   field when the access ends. The library goes, the page says so, the focus is on the page, and both
   texts are kept. After the removal the browser is killed, and the next start shows the same.

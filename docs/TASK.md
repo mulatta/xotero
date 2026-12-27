@@ -160,7 +160,9 @@ load has its own driver.
 the times before and after.
 
 1319 is done. [DESIGN.md](DESIGN.md#what-a-user-types) has the states of a text and what the kinds of text
-differ in.
+differ in. A dialog sends what is typed only by its button, and asks before it discards it. At a
+sign-out a tab leaves only with the texts that the user accepted.
+[DESIGN.md](DESIGN.md#texts-at-a-sign-out) says how the tabs are asked.
 
 1320 is done. [TESTING.md](TESTING.md#the-sync-model-against-the-server) says what holds the two servers
 together. `replace` needs no twin, and a twin is found by its title, so a twin whose steps changed still
