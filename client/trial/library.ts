@@ -1271,7 +1271,7 @@ async function toRead(at: Trial): Promise<void> {
   const tab = await device.open(at.user);
   await tab.getByRole("button", { name: /^Group .* read only$/i }).click();
   await lineOf(tab, "A shared book").click();
-  await paneOf(tab).getByText("2020").waitFor();
+  await paneOf(tab).getByText("2020", { exact: true }).waitFor();
   await paneOf(tab)
     .getByText(/^Added on .* by member /)
     .waitFor();

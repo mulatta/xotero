@@ -506,7 +506,7 @@ async function largeExport(at: Trial): Promise<void> {
     const first = device.way.hold(/^POST .*\/export$/);
     await buttonOf(tab, "Export").click();
     await first.caught;
-    await says(tab, "0 of 620 entries");
+    await says(tab, /(^|\D)0 of 620 entries/);
     const second = device.way.hold(/^POST .*\/export$/);
     first.release();
     await second.caught;
