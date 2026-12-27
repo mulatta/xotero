@@ -45,6 +45,7 @@ declare global {
     };
     ran?: string[];
     seen?: Set<string>;
+    sendSaves?: () => void;
   }
 }
 
@@ -61,6 +62,8 @@ const names = [
   "a library to read",
   "a library without files",
   "two people at one field",
+  "the keys of a field",
+  "keys while a new item is made",
   "a long list",
   "a late deletion",
   "a deletion in parts",
@@ -3223,6 +3226,170 @@ async function quickHands(at: Trial): Promise<void> {
   );
 }
 
+const laterSaves = (device: Device): Promise<void> =>
+  device.context.addInitScript(() => {
+    const { postMessage } = BroadcastChannel.prototype;
+    const late: (() => void)[] = [];
+    Object.assign(window, {
+      sendSaves: () => {
+        Reflect.deleteProperty(window, "keepsSaves");
+        for (const send of late.splice(0)) {
+          send();
+        }
+      },
+    });
+    BroadcastChannel.prototype.postMessage = function (message) {
+      const send = () => postMessage.call(this, message);
+      if (message.is === "asked" && message.ask.do === "edit" && "keepsSaves" in window) {
+        late.push(send);
+      } else {
+        send();
+      }
+    };
+  });
+
+const keepSaves = (tab: Tab) => tab.evaluate(() => Object.assign(window, { keepsSaves: true }));
+const sendSaves = (tab: Tab) => tab.evaluate(() => window.sendSaves?.());
+
+async function withLateSaves(at: Trial): Promise<Tab> {
+  const device = at.device(0);
+  await synced(await device.open(at.user));
+  await laterSaves(device);
+  const tab = await device.newTab();
+  await isOpen(tab);
+  return tab;
+}
+
+async function fieldKeys(at: Trial): Promise<void> {
+  const { send } = await program(at.user);
+  await send(
+    { type: "collection.create", collection: newId(), parent: null, values: { name: "Shelf" } },
+    ...books("Alpha"),
+  );
+  const tab = await at.device(0).open(at.user);
+  await synced(tab);
+  const { keyboard } = tab;
+  const pane = paneOf(tab);
+  const isAt = (name: string) => focusIsAt(tab, name);
+  await select(tab, "Alpha");
+
+  const abstract = pane.getByLabel("Abstract", { exact: true });
+  await abstract.focus();
+  await keyboard.type("first line");
+  await keyboard.press("Enter");
+  await keyboard.type("second line");
+  await at.becomesEqual(
+    () => abstract.inputValue(),
+    "first line\nsecond line",
+    "Enter in the abstract begins a line",
+  );
+  await keyboard.press("Shift+Enter");
+  await at.becomesEqual(() => mayClose(tab), true, "Shift+Enter in the abstract saves it");
+  at.equal(
+    [await abstract.inputValue(), await isAt("Abstract")],
+    ["first line\nsecond line", true],
+    "Shift+Enter in the abstract adds no line and keeps the focus",
+  );
+  const extra = pane.getByLabel("Extra", { exact: true });
+  await extra.focus();
+  await keyboard.type("one");
+  await keyboard.press("Enter");
+  await keyboard.type("two");
+  await keyboard.press("Shift+Enter");
+  await at.becomesEqual(
+    async () => [await extra.inputValue(), await mayClose(tab)],
+    ["one\ntwo", true],
+    "Enter in Extra begins a line and Shift+Enter saves it",
+  );
+  const rights = pane.getByLabel("Rights", { exact: true });
+  await rights.focus();
+  await keyboard.type("one");
+  await keyboard.press("Shift+Enter");
+  await keyboard.type("two");
+  await keyboard.press("Enter");
+  await at.becomesEqual(
+    async () => [await rights.inputValue(), await mayClose(tab)],
+    ["one\ntwo", true],
+    "Shift+Enter in Rights begins a line and Enter saves it",
+  );
+  const title = pane.getByLabel("Title", { exact: true });
+  await title.focus();
+  await keyboard.press("End");
+  await keyboard.type(" two");
+  await keyboard.press("Enter");
+  await at.becomesEqual(() => titlesOf(tab), ["Alpha two"], "Enter in the title saves it");
+  at.equal(await title.inputValue(), "Alpha two", "Enter in the title begins no line");
+
+  await shelfOf(tab, "Shelf").click();
+  await keyboard.press("F2");
+  await tab.getByRole("dialog").waitFor();
+  await keyboard.type("Rack");
+  await keyboard.press("Enter");
+  await at.becomesEqual(
+    () => shelfOf(tab, "Rack").count(),
+    1,
+    "a name typed into the dialog replaces the old name",
+  );
+  at.equal(await undecided(tab), 0, "no change is refused");
+  await synced(tab);
+}
+
+async function keysAfterNew(at: Trial): Promise<void> {
+  const tab = await withLateSaves(at);
+  const { keyboard } = tab;
+  const menu = tab.getByRole("menu");
+  await tab.evaluate(() => {
+    const seen = new Set<string>();
+    Object.assign(window, { seen, keepsSaves: true });
+    const look = () => {
+      for (const one of document.querySelectorAll("[role=menu], dialog[open]")) {
+        seen.add(one.getAttribute("aria-label") ?? one.tagName);
+      }
+    };
+    new MutationObserver(look).observe(document.body, { childList: true, subtree: true });
+  });
+  await tab.getByRole("button", { name: "New item or file", exact: true }).click();
+  await choose(tab, "Book");
+  await menu.waitFor({ state: "detached" });
+  await tab.evaluate(() => window.seen?.clear());
+  await keyboard.type("A b");
+  await keyboard.press("Enter");
+  await sendSaves(tab);
+  await at.becomesEqual(
+    () => titlesOf(tab),
+    ["Untitled"],
+    "keys typed while a new item is made make no other entry",
+  );
+  await synced(tab);
+  at.equal(
+    await tab.evaluate(() => [...(window.seen ?? [])]),
+    [],
+    "keys typed while a new item is made open no menu and no dialog",
+  );
+  at.equal(await selectedOf(tab), [], "keys typed while a new item is made leave it unselected");
+
+  const isInList = () => focusIsAt(tab, "Entries in All entries");
+  await lineOf(tab, "Untitled").click();
+  await gridOf(tab).focus();
+  await keepSaves(tab);
+  await keyboard.press("Shift+F10");
+  await choose(tab, "Move to the trash");
+  await menu.waitFor({ state: "detached" });
+  at.equal(await isInList(), true, "the list has the focus again after a choice of its menu");
+  await keyboard.press("Enter");
+  await at.becomesEqual(
+    () => focusIsAt(tab, "Type"),
+    true,
+    "Enter opens the entry from the list while a choice of its menu runs",
+  );
+  await gridOf(tab).focus();
+  await keyboard.press("Tab");
+  at.equal(await isInList(), false, "Tab leaves the list while a choice of its menu runs");
+  await sendSaves(tab);
+  await shows(tab);
+  await synced(tab);
+}
+
 const marksOf = (tab: Tab) => tab.locator(".reader-list li[data-row]");
 
 async function read(tab: Tab, marks: number): Promise<void> {
@@ -5289,6 +5456,8 @@ const scenarios: Partial<Record<Name, (at: Trial) => Promise<void>>> = {
   "a library to read": toRead,
   "a library without files": withoutFiles,
   "two people at one field": twoAtOnce,
+  "the keys of a field": fieldKeys,
+  "keys while a new item is made": keysAfterNew,
   "a long list": longList,
   "a late deletion": lateDeletion,
   "a deletion in parts": inParts,

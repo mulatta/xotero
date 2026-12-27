@@ -3,6 +3,7 @@ import type { Cell } from "../core/cells.ts";
 import { field, type Here, type Store, useIsRefused, useText, useTyping } from "../ui/typing.ts";
 import { useDesk } from "./desk.ts";
 import { cleaned } from "./edits.ts";
+import { actOf, type Box } from "./keys.ts";
 import { texts } from "./texts.ts";
 
 export function About({ cell }: { cell: Cell<unknown> }) {
@@ -40,7 +41,7 @@ export function Field({
   id,
   label,
   cell,
-  isLong = false,
+  box = "short",
   isReadOnly,
   store,
   after,
@@ -48,7 +49,7 @@ export function Field({
   id: string;
   label: string;
   cell: Cell<string>;
-  isLong?: boolean;
+  box?: Box;
   isReadOnly: boolean;
   store: Store<string>;
   after?: ReactNode;
@@ -70,7 +71,7 @@ export function Field({
           <label className="field-label" htmlFor={input}>
             {label}
           </label>
-          <Input {...{ id, input, cell, isLong, isReadOnly, store }} />
+          <Input {...{ id, input, cell, box, isReadOnly, store }} />
         </>
       )}
       {after}
@@ -83,14 +84,14 @@ function Input({
   id,
   input,
   cell,
-  isLong,
+  box,
   isReadOnly,
   store,
 }: {
   id: string;
   input: string;
   cell: Here<string>;
-  isLong: boolean;
+  box: Box;
   isReadOnly: boolean;
   store: Store<string>;
 }) {
@@ -102,20 +103,18 @@ function Input({
     id: input,
     value,
     dir: "auto",
-    spellCheck: isLong,
+    spellCheck: box !== "short",
     readOnly: isReadOnly,
     "aria-invalid": why !== null,
     "aria-describedby": why === null ? undefined : `${input}-why`,
     onChange: ({ target }: { target: { value: string } }) => typing.change(target.value),
     onBlur: () => void typing.save(),
     onKeyDown: (event: KeyboardEvent) => {
-      if (event.nativeEvent.isComposing) {
-        return;
-      }
-      if (event.key === "Escape" && isOpen) {
+      const act = actOf(box, event, isOpen);
+      if (act === "cancel") {
         event.stopPropagation();
         typing.cancel();
-      } else if (event.key === "Enter" && !(isLong && event.shiftKey)) {
+      } else if (act === "save") {
         event.preventDefault();
         void typing.save();
       }
@@ -123,7 +122,7 @@ function Input({
   };
   return (
     <>
-      {isLong ? <textarea rows={1} {...props} /> : <input {...props} />}
+      {box === "short" ? <input {...props} /> : <textarea rows={1} {...props} />}
       {why !== null && (
         <p id={`${input}-why`} className="why" role="alert">
           {why}

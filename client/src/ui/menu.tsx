@@ -31,6 +31,34 @@ export const belowOf = (element: Element): Point => {
   return { x: left + 24, y: bottom };
 };
 
+const HOLD = 5_000;
+
+export async function holdKeys(opener: EventTarget | null, running: unknown): Promise<void> {
+  if (opener === null || !(running instanceof Promise)) {
+    return;
+  }
+  const held = new AbortController();
+  const free = () => held.abort();
+  const drop = (event: Event) => {
+    const key = "key" in event ? event.key : null;
+    if (event.target === opener && (key === "Enter" || key === " ")) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+  };
+  const first = { capture: true, signal: held.signal };
+  opener.addEventListener("keydown", drop, first);
+  opener.addEventListener("keyup", drop, first);
+  opener.addEventListener("blur", free, first);
+  const bound = setTimeout(free, HOLD);
+  try {
+    await running;
+  } finally {
+    clearTimeout(bound);
+    free();
+  }
+}
+
 export function Menu({
   label,
   choices,
@@ -77,7 +105,7 @@ export function Menu({
       opener.current.focus();
     }
     onClose();
-    run?.();
+    void holdKeys(opener.current instanceof HTMLButtonElement ? opener.current : null, run?.());
   };
   const press = (event: KeyboardEvent) => {
     const all = [...(menu.current?.querySelectorAll("button") ?? [])];

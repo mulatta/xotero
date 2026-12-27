@@ -4,6 +4,7 @@ import {
   type ReactNode,
   useEffect,
   useId,
+  useRef,
   useState,
 } from "react";
 import type { ItemType, RecordId } from "../api/generated.ts";
@@ -125,6 +126,8 @@ export function NameDialog({
 }) {
   const written = useWritten(first);
   const name = written.value;
+  const input = useRef<HTMLInputElement>(null);
+  useEffect(() => input.current?.select(), []);
   return (
     <FormDialog
       title={title}
@@ -137,6 +140,7 @@ export function NameDialog({
         <label className="ask-field">
           {texts.ask.name}
           <input
+            ref={input}
             value={name}
             readOnly={isBusy}
             onChange={({ target }) => written.change(target.value)}

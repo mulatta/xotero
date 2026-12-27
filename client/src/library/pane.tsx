@@ -19,6 +19,7 @@ import { addFiles, createLink, createNote, store, trash } from "./edits.ts";
 import { About, AboutAll, Field, hasKept } from "./field.tsx";
 import { FilePart, FileRow, paperOf, reading } from "./file.tsx";
 import { useKeptFocus } from "./focus.ts";
+import type { Box } from "./keys.ts";
 import { orderOf } from "./list.tsx";
 import { NotePart } from "./note-part.tsx";
 import { plain } from "./plain.ts";
@@ -28,7 +29,12 @@ import { Tags } from "./tags.tsx";
 import { texts } from "./texts.ts";
 import { fieldsOf, hiddenBy, type TextField } from "./types.ts";
 
-const long: readonly TextField[] = ["title", "abstract", "extra", "rights"];
+const boxes: { readonly [F in TextField]?: Box } = {
+  title: "long",
+  abstract: "lined",
+  extra: "lined",
+  rights: "long",
+};
 const CONTROLS =
   "textarea:enabled, input:enabled:not([type=file]), select:enabled, button:enabled, a[href]";
 const TEXT = "textarea, .note-editor [role=textbox]";
@@ -263,7 +269,7 @@ function ItemPart({
       id={`${item} ${name}`}
       label={shared.fields[name]}
       cell={cells[name]}
-      isLong={long.includes(name)}
+      box={boxes[name] ?? "short"}
       isReadOnly={isReadOnly}
       store={(value, base) =>
         store(at, { type: "item.set", item, field: name, value, base } as Draft)
