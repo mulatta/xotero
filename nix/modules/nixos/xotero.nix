@@ -192,6 +192,7 @@ let
   clientRules = ''
     max_ranges 0;
     gzip on;
+    gzip_comp_level 6;
     gzip_vary on;
     gzip_types text/css text/javascript application/wasm image/svg+xml;
   '';
