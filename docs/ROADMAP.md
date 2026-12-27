@@ -541,3 +541,7 @@ Decisions below that are not listed as replaced stay in force.
 - "Move to the trash" and "Restore" are icons, in the reader and in the bar above the list of
   entries. Each has its words as its name and as its `title`. "Delete permanently" is a word, and
   a menu keeps its words.
+- The search field of a list reads every text field of an item, the text of its notes and the
+  titles and names of its files, and a match below an item shows the item. It has one mode, where
+  Zotero has three. [DESIGN.md](DESIGN.md#the-words-of-a-record) has what it reads, and
+  [GATE.md](GATE.md#the-search-over-every-text-of-a-library) what it costs.

@@ -137,9 +137,19 @@ To change the schema after a release:
    `client/trial/update.ts`, `updated` also names the list of the steps.
 6. Run `npm test`. If `next.ts` no longer fits the tables, change it with them.
 
+`store.ts` writes the table `search` of FTS5 as the shell of SQLite does: its row of the schema
+with `writable_schema`, and its index as the rows of its shadow tables.
+
 No schema has been released. Until the alpha, change the first step in place and write `1.sql` again
-with the same command. A copy that an earlier build made before such a change is not carried over,
-and its user signs out and in again or deletes the data of the site.
+with the same command. A copy that an earlier build made keeps its number after such a change.
+`migrate` [loads again](DESIGN.md#a-change-of-the-local-schema) a copy with the table `search` of the
+builds before the index of FTS5. `test/migrations/earlier.ts` makes the tables of those builds by
+hand. `migrations.test.ts` opens the stored database with them, asks for a list and a search,
+checks that an edit written into its tables counts as waiting, and kills the change at each
+statement. `whole.test.ts` in `client/src/host` opens such a copy in a tab with an edit that was
+not sent, waits for the library and saves. A copy that an earlier build made before another
+such change is not carried over, and its user signs out and in again or deletes the data of the
+site.
 
 **The rules.** The modules of `client/src/core` have their tests beside them. The table of the
 [rules of the sync model](#the-sync-model-against-the-server) names a test there for each
@@ -147,6 +157,25 @@ rule of the client. `log.test.ts` kills the owner at each statement of a save an
 the state from before. `copy.test.ts` plays twelve random orders of pages, edits, answers
 and reloads, and compares the lists after each step with lists that it computes from
 nothing. It and `read.test.ts` read the query plans and fail on a scan that they do not expect.
+`view.test.ts` holds what the search reads of each kind of record, and `read.test.ts` which rows a
+word finds. The driver of the tests has the table `temp.tokens`, which shows the index of the search
+token by token, so a test can compare two copies of it. `view.test.ts` also indexes the notes of
+`client/test/hostile.ts` and expects of each the text that the parser of the reader gives. For eight
+seeds it plays 400 random changes, searches and clearings with one map of kept orders, and each
+answer, its rows whole, has to be the answer of a new map at one commit since the last clearing.
+`whole.test.ts` in `client/src/host` plays two such orders with one owner: an edit, a search, and a
+page that moves a note. In one the page changes the word of the note and the first search for the
+new word follows 10 ms later. In the other the page renames the item that held the note, and the
+same search, asked again, has to give the id and the title of one commit. A third counts the answers
+to the search after one page: one, and none from the owner half a second later. Two more keep a list
+without words through a page that retitles a row, and the list has to come in the new order within a
+second, once while the owner keeps the old order and once after two searches pushed it out.
+`view.test.ts` expects by hand the words of a note with a picture between two letters and of a word
+with a soft hyphen. It expects the name of a file that waits in place of the name of the file before
+it, and that name again when the sending stops. `db.test.ts` holds that the number of a look moves
+with a commit that changed a row, also a row of the index alone, and stays over a change that
+changed none and over a change that wrote and was rolled back. `read.test.ts` holds that a search
+after such a change takes the kept order and parents.
 
 **Random orders for an edit put aside.** `client/test/aside.ts` plays one device with edits that
 were put aside, in a random order that a seed fixes. A list names a build, the lane asks for its
@@ -1643,6 +1672,17 @@ writes through the API makes what a scenario starts with.
 - **The text of files.** A search finds a word of a PDF. A search without a result, a refused one, a
   slow one, one that is too long and one without a connection each say something different. The
   trial answers `403` and `503` in place of the server.
+- **A word of every part.** The search field finds a book by its publisher and place, its abstract,
+  a creator, a number, a tag and by a word of each other field. It finds the book by a word of the
+  note below it, which stands after a thousand letters and across markup, by the title of a link
+  below it, and by words that are spread over the three. It finds the book by a letter that the note
+  writes as a character reference and by two cells of a table. A note alone is found by a late word.
+  The type of an item, the address of a file, the markup of a note, the name of a reference, the
+  content of a `style` element and two cells read as one word find nothing. A field is found as soon
+  as it is typed. A file that the user adds offline and gives another title is found by that title
+  and by its name, and words of the book, its note and the name of that file find the book together,
+  both while the file waits and after the sync. When the note goes into the trash on the server, its
+  word finds the note in the trash and no longer the book.
 - **A library to read, and one without files.** The first has no control and no key that edits, and
   shows all of 250 creators. A note in it is shown without the editor. The second offers no way to
   add a file. The trial then takes the right to read files out of the answer of the server, because
@@ -2305,8 +2345,9 @@ node trial/load.ts --browser=firefox --runs=10
 It makes the library from a fixed seed and serves its pages itself, without xotero and
 PostgreSQL. It measures the first load, the memory that the browser adds, the stored bytes,
 and the time to open the database and list the first items after a restart of the browser.
-Then it asks for other orders, a search, the unfiled items and the tags. For each it prints
-the median, the lowest and the highest value. `--binary` names the program of a browser, and the
+Then it asks for other orders, the unfiled items, the tags and four searches: one letter, a word
+that most entries have, a name that few have, and two words. It prints how many rows each search
+found. For each figure it prints the median, the lowest and the highest value. `--binary` names the program of a browser, and the
 program then needs no `PLAYWRIGHT_DRIVER`. The memory is the proportional share of the processes
 of the browser on Linux. Without `/proc` the program adds up what `ps` gives as resident, which
 counts a shared page once for each process and is therefore higher. The first four have the limits of the
@@ -2786,6 +2827,6 @@ No check does a restore across two versions of the schema, because there is one 
 | Reading a PDF and annotating it | `reader.ts`. `library.ts`, "a file in the reader" | `client-reader`, `client-library` |
 | Adding an item by DOI, ISBN, PMID or arXiv id | `lookup.ts`, "by identifier", with a fake process for lookups. No check asks a service on the internet | `client-lookup` |
 | RIS and BibTeX in both directions | `lookup.ts`, "from a file" and "an export", with the real translation server | `client-lookup`, `nixos-translation` |
-| Search over metadata offline, over the text of files online | `library.ts`, "the scope, offline" and "the text of files" | `client-library` |
+| Search over metadata offline, over the text of files online | `library.ts`, "the scope, offline", "a word of every part" and "the text of files" | `client-library` |
 | Resolving a conflict by choosing a version | `notes.ts`, "conflicts" and "a newer version" | `client-notes` |
 | Chromium and Firefox on a computer | Every trial has a check for each browser | The `client-` checks, `nixos-client` |

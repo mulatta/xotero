@@ -1235,6 +1235,16 @@ make. Code that answers a user or sends a request takes that type, so the compil
 refuses to report an edit as saved before the commit. The database opens with
 `synchronous=full`, because SQLite would otherwise not sync the file after a commit.
 
+All reads outside a change go through `look`. Its look sees committed rows and has `commit`, the
+number of the last commit of this connection that changed a row. `look` refuses to run inside a
+change, whose rows are of no commit yet, and the compiler refuses the look of a change where a
+look with `commit` is needed. Before each change begins and after it commits, `change` asks
+SQLite how many rows the connection has inserted, updated and deleted so far, which counts the rows
+of the tables of FTS5 and those that a trigger writes. `commit` moves when the two counts differ,
+so the rows of a change that was rolled back do not move it. A change that changes no row leaves
+it: every five seconds the owner looks for bytes that no file needs and mostly finds none. Two
+looks with the same `commit` therefore see the same rows.
+
 An edit is one row in `edit` and stays there for the life of the database. The row
 has the command, a state and what the server answered. Triggers and checks refuse a
 change of the command, a step between two states that does not exist, a sent edit
@@ -1312,6 +1322,13 @@ missing one. If it finds one, nothing changes and the client does not start.
 The schema has one version so far. The [tests](TESTING.md#the-client-without-a-browser) run a
 second one that no build has.
 
+No schema is released, and until the alpha the first step changes in place. A copy of an
+earlier build then has the number of the present schema and other tables. `migrate` knows a copy
+of the builds before the index of the search by its table `search`, which is no table of FTS5.
+It drops the copies of the libraries of such a copy and makes their tables again, in one
+transaction, as a step that drops the copies does. The edits, their texts and the session stay,
+and the device loads the libraries again. `migrate` knows no other earlier copy.
+
 ### The log of edits
 
 [API.md](API.md#the-outbox) says what a client may do with an edit.
@@ -1370,8 +1387,8 @@ or a newer epoch on the screen ends the text too, and so does the loss of the li
 
 A copy of a library is the cells that the server sent, in `cell`, and three tables that
 derive from them and from the edits of the device. `entry` has one row for each record
-that a list can show, `member` the tags, collections and links, and `search` the text
-of an item in lowercase and without accents. `member` keeps a link that was taken away, so
+that a list can show, `member` the tags, collections and links, and `search` the
+[words of each record](#the-words-of-a-record). `member` keeps a link that was taken away, so
 that both items know its version. `core/view.ts` writes the three in the
 transaction of each change, so a list never merges anything when it is read.
 
@@ -1472,16 +1489,109 @@ uses no other question.
   too.
 - A hidden library answers with nothing. Its edits stay in `kept` or in the number of
   waiting ones.
-- A list reads the ids of its records once, in order, and then the rows of its window.
-  The owner keeps the order of the last four lists. While records change, it computes an
-  order again at most twice a second.
-- A search looks at the title, the creators, the publication, the date, the identifiers and the
-  tags. It does not look at abstracts, notes or files. It finds a note or file without a parent
-  by its title only.
+- A list reads the ids of its records once, in order, and then the rows of its window. The owner
+  keeps the order of the last four lists and drops all of them at most twice a second. A page that
+  comes half a second or more after the last drop drops them at once. After a page that comes
+  sooner, the owner drops them at the end of the half second and tells the tabs, which ask every
+  list again. A list without words keeps its order until then. A page that removes a row of the
+  window makes `list` compute the order at once, because the row is missing. Three pages within
+  half a second that each delete a visible row of the trash for good therefore compute its order
+  three times, and the end of the half second computes it a fourth time. The bound is on the
+  computations in each half second, not on those for each page.
+- A search finds a row by [the words of its record and of the records below
+  it](#the-words-of-a-record). The owner keeps these rows like an order, and so the parents of the
+  records. A search therefore takes three of the four orders that the owner keeps. The rows of a
+  search are [the rows of one commit](#the-words-of-a-record). The first answer to a search
+  after each commit that changed a row therefore computes the order, the parents and the rows of
+  the search again, however close the commits are. At the end of the half second after such a
+  page the owner drops these orders too, and the search is computed once more for the same commit.
+  While a sync writes pages and the owner keeps the three orders of a search, the search is
+  therefore computed at most once for each commit that changed rows and once more for each half
+  second in which pages came.
 - `search` in `host/tab.ts` looks for words in the text of files. The owner asks the server,
   because only the owner has the tokens, and stores nothing. An empty answer, a refusal, a search
   that was too slow and a missing connection are four different answers.
 - A collection is shown while neither it nor one above it is in the trash.
+
+### The words of a record
+
+The search field of the list reads every text field of an item, its creators and its tags, the
+text of a note as its reader shows it, the title and the file name of a file, and the title of a
+link. It reads the title of an annotation or a collection only while the record
+is in the trash, where it is a row of the list. It does not read the type of an item, the address
+or the bytes of a file, or an annotation outside the trash. The fields are those with the form
+`text` in the table `fields` of `api/generated.ts`, so a field that the server gets is read
+without a change here. A field that the type of the item hides is read too.
+
+The file name is the one that the pane of the file shows. A file that waits to be sent gives its
+name from `upload` until the server's `attachment.set_file` replaces it. `projectOn` asks for it by
+the condition of `onDevice` in `core/read/record.ts`, which the pane uses, and `view.test.ts`
+compares the two. A file that was added offline and given another title is therefore found by its
+name before the sync and after it. A file whose sending stopped gives the name of the file before
+it again.
+
+The text of a note comes from `clean` and `plainOf` of `note/tree.ts`, which is the parser of the
+[reader of notes](#notes). The index therefore holds the letter that a character reference stands
+for, and each block of the note as words of its own: two cells of a table are two words. A picture
+between two letters parts two words of the index too, as it does on the screen. It holds nothing of
+an element that the reader drops with its content, such as `style`, and no alternative text of an
+image. The title of a note in a list, and the order by title, take the first line of the plain text
+without that break, as a copy of the note as plain text does: `red<img>wood` has the title "redwood"
+and is found by "red wood". `note/tree.ts` is the one module of the screens that the core imports.
+It declares the one function of `URL` that it uses, because the project of the core has no types of
+the browser.
+[GATE.md](GATE.md#the-search-over-every-text-of-a-library) has what the parser costs.
+
+`fold` in `core/view.ts` writes a text in lowercase and without accents. A run is a row of letters
+between blanks. `runs` drops each soft hyphen of the text and of the search, because the reader
+shows one only where it breaks a line, so `still&shy;ing` is found by "stilling". It drops them
+before `fold`, so that the letters on both sides of one compose: the jamo ᄒ and ᅡ, a soft hyphen,
+the jamo ᆫ and 글 are found by "한글". A text holds a word when the word is a part of one of its runs,
+so `tud` finds "Étude" and `10.1000/ab` finds a DOI. A row of the list is found when each word of
+the search is held by its record or by a record below it that is not in the trash. The words may be
+spread over an item, its note and its file. A note or a file in the trash does not find the item
+above it.
+
+`search` is an FTS5 table without content. It holds an index and no text, because `cell` has the
+text. The row of a record has the id `copy * 4294967296 + record`. `indexed` writes one token for
+each place of each distinct run of a text: the three letters from that place, or the letters that
+are left. After these tokens it writes each distinct letter of the text once. The tokenizer of
+FTS5 splits at blanks alone. It changes 12 characters that `fold` leaves, in the text and in the
+search alike: it writes µ as μ, ſ as s, ς as σ, ϐ ϑ ϕ ϖ ϰ ϱ ϵ as β θ φ π κ ρ ε, and U+FFFE and
+U+FFFF as U+FFFD. `fold` writes ẛ as ſ, so ẛ becomes s too. "seed" therefore finds "ſeed", and "ſ"
+finds every s. It changes no other character. Each character was given to the tokenizer of the
+SQLite of the client, 3.55.0, after `fold`.
+
+`phrase` asks for a word. A word of one letter is one token. A word of two letters is the beginning
+of a token. A longer word is its threes in a row, and FTS5 finds them at places that follow each
+other. Two tokens of three letters never follow each other across the end of a run, because the
+tokens of the last two places are shorter. The answer is therefore exact up to the characters that
+the tokenizer changes, and no text is read to check it. The question names the ids of the copy, so
+the rows of other libraries are passed over.
+
+`ordered` in `core/scope.ts` passes once over the order without words for its largest id, the size
+of the marks. Then it asks the index once for each word. It marks each record that holds the word
+and the records above it, from the index `entry_parent`. A word that no record holds ends the search
+with no rows, and the words after it are not asked. When every word has hits, it passes a second
+time over the order to keep the rows that every word has marked. No statement reads the text of a
+note or scans `entry`, and `read.test.ts` fails when the plan of a search changes.
+
+The rows of a search are the rows of one commit. Each order that the owner keeps carries the
+`commit` of the look that read it. `ordered` computes the rows of a search in one look. It takes the
+kept order without words and the kept parents only when they carry the commit of that look, and
+reads them again otherwise. A page that moves a note and changes its text therefore never shows the
+item that held the note before. The kept rows of a search carry their commit too, and `ordered`
+gives them again only in a look of that commit, because `list` reads the present row of each kept
+id. After a page the search is computed again at once, and again when the owner drops its orders at
+the end of the half second. The parents could come from the statement of the hits and need no
+number. That form was measured and is [slower](GATE.md#the-search-over-every-text-of-a-library).
+
+`projectOn` writes the rows of one change in rising order of their ids. FTS5 keeps the tokens of a
+transaction in memory and writes them as one segment, but it writes a segment at once when a row
+does not come after the row before it.
+
+A deleted or changed row leaves its tokens in the index until FTS5 merges the segment that holds
+them. No question finds them. `secure_delete` does not reach them.
 
 ### The lanes of the sync
 

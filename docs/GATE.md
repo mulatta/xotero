@@ -1333,9 +1333,10 @@ The program ran again after a later change of the way in which the list takes ke
 each browser. The load average was between 20 and 40. No median is more than 6% above the table,
 except the start in Firefox, with 548 ms to the first rows and 777 ms to the rows and the tags.
 
-The search is limited by SQLite, which reads the text of all items for each key. That takes 50 to
+The search was limited by SQLite, which read the text of all items for each key. That took 50 to
 110 ms of the time, measured with the same questions in Node. The rest is the way to the worker and
-back, twice, and the drawing.
+back, twice, and the drawing. The search now reads
+[an index](#the-search-over-every-text-of-a-library).
 
 The three new indexes make the orders by year, creator and time faster and the stored copy larger.
 The program without `--screens` ran before and after them:
@@ -1632,3 +1633,193 @@ and 1.80 seconds, less apart than the range of either.
 Other work ran on the machine, with a load average between 5 and 103 on 48 cores. Not measured: a
 line that the connections share evenly, a library that loads for more than 3 minutes, a real
 slow connection, a phone and the laptop.
+
+## The search over every text of a library
+
+The search field reads [every text of a record](DESIGN.md#the-words-of-a-record) from an index of
+FTS5. The build before read the title, the creators, the publication, the date, the numbers and
+the tags of an item, and SQLite read that text of all items for each key.
+
+[`load.ts`](TESTING.md#the-first-load-of-a-large-library) ran for both builds in turn on the
+workstation, one browser at a time. The library has 100,000 items in 301,058 records. They arrive
+as 850,174 changes: one for each record, and one for each tag and each collection of an item.
+Each run had a new profile of the browser on a disk. Checks of other branches ran on the machine
+at the same time. The figures are the median and the range of five runs in Chromium and of three
+in Firefox. Each of these runs began and ended below a load average of 12 on 48 cores.
+
+| | Chromium 156, before | now | Firefox 157, before | now | Limit |
+| --- | --- | --- | --- | --- | --- |
+| First load, seconds | 31.6, 31.6 to 34.0 | 51.0, 49.9 to 56.0 | 60.6, 59.6 to 65.1 | 96.6, 93.1 to 99.5 | 180 |
+| Opening the list after a restart, ms | 152, 140 to 163 | 155, 141 to 191 | 314, 314 to 321 | 314, 309 to 338 | 1,000 |
+| Memory that the browser adds, MB | 311, 299 to 323 | 306, 291 to 311 | 318, 296 to 338 | 326, 320 to 468 | 1,000 |
+| Stored, MB | 942 | 1,076 | 700 | 816 | 2,000 |
+| A search for one letter, ms | 129, 121 to 135 | 97, 94 to 119 | 236, 213 to 242 | 116, 111 to 120 | None |
+| A search for a word that most rows hold, ms | 85, 78 to 88 | 53, 51 to 63 | 94, 93 to 95 | 67, 62 to 69 | None |
+| A search for a name that few rows hold, ms | 56, 54 to 61 | 10, 9 to 10 | 73, 69 to 73 | 19, 17 to 20 | None |
+| A search for two words, ms | 79, 72 to 83 | 87, 82 to 118 | 89, 86 to 90 | 107, 95 to 107 | None |
+
+The searches find more rows than before: the letter 98,620 where it found 64,898, the word 73,401
+where it found 32,288, and the two words 65,231 where they found 12,496. The name finds 77 rows in
+both builds.
+
+Under load the first load is slower. Three pairs of runs in Chromium began or ended above a load
+average of 20. In them this build loaded in 55 to 89 seconds, and the build before in 35 to 87. In
+Firefox two builds with the index passed the limit while checks of other branches raised the load
+average: one in 182 seconds while it rose from 19 to 31, and one in 217 seconds while it rose from
+16 to 64. The table has none of these runs.
+
+With `--screens` the program types into the search field of the page, five times after one load.
+The times are in milliseconds and end with the last change of the list. Chromium ran the build
+before, the first build with the index and this build in turn, at a load average between 4 and 11
+at the start. Firefox ran the build before and this build, at a load average between 4 and 9.
+
+| | Chromium 156, before | now | Firefox 157, before | now |
+| --- | --- | --- | --- | --- |
+| A key in the search | 129, 127 to 138 | 77, 75 to 86 | 145, 138 to 162 | 85, 79 to 87 |
+| The slowest key of a run | 176, 175 to 186 | 151, 145 to 156 | 288, 284 to 344 | 137, 131 to 166 |
+| The last key of a word that is typed at 100 ms for each key | 131, 121 to 144 | 70, 68 to 79 | 188, 147 to 208 | 77, 71 to 90 |
+
+For every other screen of [1303](#1303-the-screens-with-100000-items) the ranges of the two builds
+overlap, with two exceptions. Back to all items took 156 ms in Chromium where it took 192, with
+ranges of 136 to 166 and 177 to 203. A second click on Title, which turns the order round, took
+95 ms in Firefox where it took 66, with ranges of 91 to 103 and 63 to 79. An earlier series had 93
+and 71 ms there for the first build with the index and the build before. In Node both builds
+answered that question in 18 ms, and SQLite missed its cache of pages 139 times in the build before
+and 132 times in the first build with the index. The cause is not known.
+
+A search takes the time of the rows that it finds, and no longer the time of all texts. The client
+passes once over the order of the list for its largest id. For each word FTS5 reads the list of the
+records that hold it, and the client marks each of them and the rows above it. When every word has
+hits, the client passes a second time over the order to keep the rows that every word marked. The
+first word that no record holds ends the search after its statement. The parts of this search were
+timed in Node on the same library, nine times each, in one run that began at a load average of 10
+and ended at 8. The statement gave the 195,041 records that hold the letter in 29 ms and the 97,369
+that hold the word in 38 ms. The whole answer took 43 and 47 ms while the owner kept the order of
+the list and the parents. After a commit that changed a row it read the order and the parents again
+and took 103 and 120 ms. A list without words took 20 ms while the owner kept no order. That time
+holds the order of the 100,000 rows and the read of the 60 rows of its window. The order was not
+timed alone. The parents of the 200,839 records below others took 50 ms in a probe of its own at a
+load average of 5 to 6. An answer that the owner kept took 2 ms. Two words cost two lists. Their
+statements took 71 ms, and the answer 85 ms.
+
+The rows of a search are the rows of [one commit](DESIGN.md#the-words-of-a-record). The first answer
+to a search after a commit that changed a row reads the order, the parents and the hits again,
+however soon it follows the last answer. A tab asks again after each notice of the owner. When
+notices come while it waits for an answer, it asks once more after that answer for all of them. When
+a page comes less than half a second after the owner last dropped orders, the owner drops all of
+them at the end of that half second and tells the tabs, and every list and search on the screen is
+computed again for the same commit. While a sync writes pages and a search is on the screen, a tab
+therefore gets at most one such answer for each commit that changed rows and one more for each half
+second in which pages came, and fewer when pages come faster than the answers. The bound is on the
+searches in each half second, not on those for each page. A list of the trash without words is
+bounded the same way: three pages within half a second that each delete one of its visible rows for
+good compute its order three times, because a row of its window is missing, and the end of the half
+second computes it a fourth time. `whole.test.ts` allows a search one or two answers after one page,
+and it gets two. After a commit that changed no row, the answer for the letter took 38 ms in the
+same run, against 43 ms with the kept order and parents. The owner makes two such commits every five
+seconds. In the page a key in the search took 77 ms in Chromium where the first build with the index
+took 74, with ranges of 75 to 86 and 71 to 158.
+
+Three forms that read the parents in the statement of the hits, and so need no kept parents, were
+timed in a prototype in Node on the same library. With all pairs of a record and its parent in the
+statement, the letter took 79 ms and a name that 77 records hold 50 ms, where the hits and the
+walk over kept parents took 35 and 3 ms. With two joins by the primary key the letter took 195 ms
+and the word 121 ms, and with a recursive climb 318 and 177 ms.
+
+The first load takes 19 seconds more in Chromium and 36 in Firefox. The cost of its parts comes
+from an earlier series with the first build that had the index: three runs of each build in
+Chromium and two in Firefox. The figures are those of the fastest run of each build, which began
+at a load average of 2 to 3 in Chromium and of 3 to 13 in Firefox. That build loaded in 48.5
+seconds in Chromium and 86.7 in Firefox, and the build before in 30.6 and 55.6. A build that
+computed the tokens and wrote no row of `search` loaded in 34.1 and 59.6 seconds. It also wrote
+none of the text that the build before kept, read every field and put its rows in order. Its 3.5
+and 4.1 seconds are therefore the net of these changes and not the cost of the tokens alone. The
+rows of the index cost the other 14.4 and 27.1 seconds. In Node the load of that build wrote
+342,000 pages of the database where the build before wrote 210,000. FTS5 merges the segments of
+its index while the library loads, and writes a token again with each merge. With `automerge` at
+16 the load wrote 288,000 pages, and without `secure_delete` 294,000. Both settings stay as they
+are, because a later merge leaves more segments for each search to read.
+
+This build also reads the name of a file that has a title, and takes the text of a note from the
+parser of the reader. It ran in turn with the first build with the index, three runs each, at a
+load average between 3 and 16. In Chromium it loaded in 52.2 seconds where that build took 52.6,
+with ranges of 52.0 to 52.7 and 49.0 to 60.7. In Firefox it loaded in 93.2 seconds where that
+build took 90.8, with ranges of 92.3 to 97.7 and 89.5 to 92.9. In Node it loaded in 48.8 seconds
+where that build took 45.7, in three runs each, with ranges of 47.9 to 49.7 and 44.8 to 47.3.
+Without the name of a file that has a title it took 48.1, with a range of 46.1 to 50.8. One
+profile of each build in Node puts 0.2 of the 1.9 seconds more in the function that makes the rows
+and the rest in the code of SQLite. The parser of the reader took 33 ms for the 29,846 notes of
+the library, which have one element each, where a pattern that cut the tags took 56 ms. For the
+same notes with headings, paragraphs, lists and tables, 156 elements each, it took 4.2 seconds
+where the pattern took 0.4. That is 0.90 microseconds for each of the 4,669,522 elements, and 0.82
+for the time that it takes more than the pattern.
+
+The last changes of this build part two words at a picture of a note, drop each soft hyphen, read
+the count of written rows before each change, and compute a kept search again after a commit that
+changed a row. Every run in a browser in this section is of the build before them. In Node the
+build with them loaded in 45.9 seconds where the build before them took 44.4, three runs each in
+turn at a load average of 8 to 11, with ranges of 44.6 to 46.7 and 44.0 to 47.3.
+
+The index takes 146 MB. Firefox stored 816 MB, and a build without rows in `search` stored 670 MB.
+The name of a file adds 10 MB of it, because each of the 80,260 files of the library has the
+title "Full text PDF" and a name of four words with hyphens between them. Chromium counts what it
+stores in steps of 134 MB, so its figure is one step higher.
+
+The generated library has 62 distinct words of prose, 38 English and 24 Korean ones. With its
+names, numbers, addresses and file names, the texts that the search reads hold 326,838 distinct
+words. A variant of the program makes the same library from made-up words, of which a few are
+frequent and most are rare. Its generator draws from 59,999 ranks. They give 50,961 distinct words,
+because 6,666 ranks share the 312 words of two letters. All 50,961 occur in the library, among
+379,330 distinct words. The most frequent one is 4.2% of all words. As a whole word it stands in
+100,726 records, the second in 93,855, the word of rank 100 in 13,036 and the word of rank 3,000
+in 576.
+
+This build and the first build with the index loaded the variant in turn, two runs each, at a load
+average between 3 and 9. In Chromium this build took 78.4 seconds where that build took 73.9, with
+ranges of 76.2 to 80.5 and 73.7 to 74.1. In Firefox it took 139 seconds where that build took 142,
+with ranges of 137 to 141 and 136 to 147. It stored 1,210 MB in Chromium and 991 MB in Firefox.
+The build before loaded the variant in 35 seconds in Chromium, in two runs, and in 64 in Firefox,
+in one, at a load average between 6 and 14. In other runs in Firefox this build took 155 and 157
+seconds at a load average between 8 and 24. An earlier state of this build, which did not yet read
+the count of written rows after each commit, took 209 seconds while the load average rose from 9
+to 22. That run passed the limit.
+
+The searches of this build in the variant took these times in milliseconds, at the median of the
+two runs. The rows are those of the list that the search found:
+
+| | Rows | Chromium 156 | Firefox 157 |
+| --- | --- | --- | --- |
+| One letter | 99,013 | 102 | 120 |
+| The most frequent word | 83,813 | 29 | 30 |
+| The second word | 77,358 | 38 | 33 |
+| Both of them | 71,865 | 53 | 51 |
+| The word of rank 100 | 13,274 | 13 | 13 |
+| The word of rank 3,000 | 588 | 9 | 13 |
+| A name | 77 | 11 | 19 |
+
+A word that none of its rows holds took 4 ms in Chromium and 6 in Firefox, and so did two such
+words. These searches end at the first word that FTS5 does not find.
+
+Three other forms were measured:
+
+- A scan of the whole text of each record, which is the form of the build before with every
+  field, took 90 to 475 ms for one word in Node.
+- Tokens of two letters were built on the first build with the index, in the earlier series. In
+  the fastest runs of that series they loaded the generated library in the same time as tokens
+  of three, 46.6 against 48.5 seconds in Chromium and 84.6 against 86.7 in Firefox. At the median
+  their search for two words took 104 against 76 ms and 142 against 102. They loaded the library
+  of made-up words in 56 and 115 seconds where tokens of three took 74 and 133, at a load average
+  of 2 to 4, and stored 134 and 80 MB less. Those runs asked that library for one letter, which
+  took the same time in both forms, for a name that 77 rows hold, 34 and 61 ms against 13 and 18,
+  and for words that none of its rows holds, 23 and 37 ms against 5 and 7. For words that its
+  rows hold, a prototype in Node timed FTS5 alone. The most frequent word took 22 ms with tokens
+  of two and 7 ms with tokens of three, the second word 27 and 14 ms, the word of rank 100 10 and
+  1 ms, and the word of rank 3,000 12 and 0.5 ms.
+- The text and the comment of each annotation grew a database of a prototype in Node from 140.2 to
+  171.7 MB, by 22%. That database held the index and a table of the 301,058 records with their
+  parents, and the index alone was not measured. In the same prototype they add 33% to the time of
+  the inserts into the index, 15.3 against 11.5 seconds, and 27% to the inserts and the tokens
+  together, 21.6 against 17.0 seconds. The search does not read them.
+
+Not measured: a real library, a library in a script without blanks between words, the laptop and
+a phone.
