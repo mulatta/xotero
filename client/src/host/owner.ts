@@ -16,6 +16,7 @@ import {
 import type { Base, Drafted, Many } from "../core/command.ts";
 import type { Creation } from "../core/copy.ts";
 import { type Committed, type Db, type Life, type Look, type Notice, openDb } from "../core/db.ts";
+import type { Keeping } from "../core/file.ts";
 import { bytes, type LocalUpload } from "../core/ids.ts";
 import { add, BrokenDraft, dismiss, type Fate, retryAside, serverBuild } from "../core/log.ts";
 import type { Orders } from "../core/question.ts";
@@ -156,6 +157,7 @@ export interface Asks {
   file: { which: Which; pin: boolean };
   link: { library: LibraryId; attachment: RecordId; sha256: Sha256 };
   unpin: { library: LibraryId; attachment: RecordId };
+  keep: Keeping;
   search: { library: LibraryId; words: string };
   translate: { [R in Translation]: { route: R; request: Calls[R]["request"] } }[Translation];
   group: { change: GroupAsk };
@@ -173,6 +175,7 @@ export interface Replies {
   file: Opened;
   link: Linked;
   unpin: null;
+  keep: Keeping;
   search: Found;
   translate: Translated;
   group: GroupDone;
@@ -439,6 +442,7 @@ function own(place: Place, setting: Setting): Owner {
     stopBeat: () => clearInterval(beats),
   });
   const files = openFiles(store, {
+    isStored,
     bytes: place.bytes,
     stop: stop.signal,
     room,
@@ -479,6 +483,8 @@ function own(place: Place, setting: Setting): Owner {
         return files.linked(ask);
       case "unpin":
         return files.unpinned(ask);
+      case "keep":
+        return files.keepingAdded(ask);
       case "search":
         return remote.searched(ask);
       case "translate":

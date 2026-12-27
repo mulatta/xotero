@@ -697,17 +697,20 @@ const refused: [string, RegExp, Work][] = [
       choose(tx, home, 2, 1);
     },
   ],
-  ...["base = zeroblob(16)", "attachment = 9", "sha256 = (select max(sha256) from file)"].map(
-    (assignment): [string, RegExp, Work] => [
-      `another choice in the same upload: ${assignment}`,
-      /does not change/,
-      (tx, home) => {
-        choose(tx, home);
-        tx.run("insert into file values(?, 1)", new Uint8Array(32).fill(9));
-        tx.run(`update upload set ${assignment}`);
-      },
-    ],
-  ),
+  ...[
+    "base = zeroblob(16)",
+    "attachment = 9",
+    "sha256 = (select max(sha256) from file)",
+    "kept = 1",
+  ].map((assignment): [string, RegExp, Work] => [
+    `another choice in the same upload: ${assignment}`,
+    /does not change/,
+    (tx, home) => {
+      choose(tx, home);
+      tx.run("insert into file values(?, 1)", new Uint8Array(32).fill(9));
+      tx.run(`update upload set ${assignment}`);
+    },
+  ]),
   [
     "an upload that is over and goes on",
     /no such step/,

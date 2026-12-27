@@ -1056,6 +1056,7 @@ describe("the state", () => {
       undecided: 0,
       files: 0,
       saved: true,
+      keeping: { added: true, changes: 0 },
       oldest: null,
       halted: [],
     });

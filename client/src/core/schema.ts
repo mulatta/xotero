@@ -123,6 +123,7 @@ create table upload(
   sha256 blob references file(sha256),
   filename text not null,
   content_type text not null,
+  kept int,
   state text not null
     check(state in ('waiting', 'posting', 'commanded', 'text', 'stopped', 'over')),
   ticket blob check(length(ticket) = 16),
@@ -192,7 +193,7 @@ create trigger write_stays before delete on write
 create trigger upload_closed before insert on upload
   when exists(select 1 from meta where key = 'erase')
   begin select raise(abort, 'the copy is being deleted'); end;
-create trigger upload_fixed before update of id, uid, library, attachment, base on upload
+create trigger upload_fixed before update of id, uid, library, attachment, base, kept on upload
   begin select raise(abort, 'the choice of a file does not change'); end;
 create trigger upload_bytes before update of sha256 on upload
   when new.sha256 is not null and new.sha256 is not old.sha256

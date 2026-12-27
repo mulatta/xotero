@@ -7,6 +7,7 @@ import { limits as counts, type RecordId } from "../src/api/generated.ts";
 import { line, pdf } from "../test/pdf.ts";
 import type { Locator, Tab, Upload } from "./browser.ts";
 import {
+  bytesOn,
   choose,
   create as createBy,
   type ScreenDevice as Device,
@@ -57,6 +58,8 @@ const names = [
   "a text that is not saved",
 
   "parts that were never opened",
+  "files that a device does not keep",
+  "added files on a full disk",
   "keys while a part loads",
   "a part that does not load",
   "a part of an older build",
@@ -2459,8 +2462,6 @@ async function atServer(words: string): Promise<void> {
 async function neverOpened(at: Trial): Promise<void> {
   const [device] = at.devices as [Device];
   let tab = await withPaper(at, device);
-  await press(tab, "Keep offline: Rivers.pdf");
-  await paneOf(tab).getByRole("button", { name: "Do not keep: Rivers.pdf" }).waitFor();
   const opensBoth = async (words: string) => {
     await isStored(tab);
     at.equal(await partsIn(tab), [], `the page asked for no part, before ${words}`);
@@ -2495,6 +2496,99 @@ async function neverOpened(at: Trial): Promise<void> {
   });
   await isOpen(tab);
   await opensBoth("written after the update");
+}
+
+async function notKept(at: Trial): Promise<void> {
+  const [device] = at.devices as [Device];
+  let tab = await withPaper(at, device);
+  const pane = paneOf(tab);
+  await at.becomesEqual(() => bytesOn(tab), 1, "a file that the device added stays on it");
+  const settingOf = (tab: Tab) => tab.getByRole("dialog", { name: "This device" });
+  const isTicked = (tab: Tab) =>
+    settingOf(tab)
+      .getByRole("checkbox", { name: "Keep the files that I add on this device" })
+      .evaluate((box) => (box as HTMLInputElement).checked);
+  const setting = settingOf(tab);
+  await press(tab, "This device");
+  await setting.getByText("stays on this device and opens offline").waitFor();
+  at.holds(await isTicked(tab), "a device keeps the files that are added on it by default");
+  await at.picture(tab, "the-device-keeps-its-files");
+  await setting.getByText("Keep the files that I add on this device").click();
+  await setting.getByText("does not keep the files that you add here").waitFor();
+  await at.picture(tab, "the-device-lets-its-files-go");
+  await setting.getByRole("button", { name: "Close" }).click();
+
+  await create(tab, "Article", "Delta");
+  await pane.locator("input[type=file]").setInputFiles([paper("Delta.pdf", "The word is silt")]);
+  await pane.getByRole("button", { name: "Keep offline: Delta.pdf" }).waitFor();
+  await synced(tab);
+  await at.becomesEqual(() => bytesOn(tab), 1, "a file leaves the device that does not keep it");
+  await select(tab, "Rivers");
+  await pane.getByText("On this device", { exact: true }).waitFor();
+  await select(tab, "Delta");
+  await pane.getByText("Only at the server").waitFor();
+
+  await isStored(tab);
+  await device.closeBrowser();
+  at.offline();
+  tab = await device.again();
+  await openPaper(tab);
+  await read(tab, 0);
+  await tab.getByRole("button", { name: "Close the file" }).click();
+  await select(tab, "Delta");
+  await paneOf(tab).getByRole("button", { name: "Open Delta.pdf" }).click();
+  await tab
+    .getByText("This file is not on this device. It opens when you are connected.")
+    .waitFor();
+  await tab.getByRole("button", { name: "Close the file" }).click();
+  await press(tab, "This device");
+  await settingOf(tab).getByText("does not keep the files that you add here").waitFor();
+  at.holds(!(await isTicked(tab)), "the setting is still off after a restart");
+  await at.online();
+}
+
+async function addedOnFullDisk(at: Trial): Promise<void> {
+  at.expects(/quota|full/i);
+  const [device] = at.devices as [Device];
+  const tab = await withPaper(at, device);
+  const pane = paneOf(tab);
+  await press(tab, "Keep offline: Rivers.pdf");
+  await pane.getByText("On this device, kept for offline use").waitFor();
+  const plain = (name: string, bytes: number): Upload => ({
+    name,
+    mimeType: "text/plain",
+    buffer: Buffer.alloc(bytes, `${name} `),
+  });
+  const add = async (title: string, file: Upload) => {
+    await create(tab, "Article", title);
+    await synced(tab);
+    await pane.locator("input[type=file]").setInputFiles([file]);
+  };
+  await add("Delta", plain("Delta.txt", 2_000_000));
+  await pane.getByRole("button", { name: "Keep offline: Delta.txt" }).waitFor();
+  await synced(tab);
+  await at.becomesEqual(() => bytesOn(tab), 2, "the device keeps both files that it added");
+
+  const session = await tab.context().newCDPSession(tab);
+  const { origin } = device.site;
+  const quota = "Storage.overrideQuotaForOrigin";
+  const used = await tab.evaluate(async () => (await navigator.storage.estimate()).usage ?? 0);
+  await session.send(quota, { origin, quotaSize: used + 400_000 });
+  await add("Marsh", plain("Marsh.txt", 1_000_000));
+  await press(tab, "Keep offline: Marsh.txt");
+  await pane.getByText("On this device, kept for offline use").waitFor();
+  await synced(tab);
+  await select(tab, "Delta");
+  await pane.getByText("Only at the server").waitFor();
+
+  await add("Fen", plain("Fen.txt", 2_000_000));
+  await tab.getByText("The disk is full, so this is not saved.").waitFor();
+  at.equal(await bytesOn(tab), 2, "a full disk takes no file that the user keeps offline");
+  for (const title of ["Rivers", "Marsh"]) {
+    await select(tab, title);
+    await pane.getByText("On this device, kept for offline use").waitFor();
+  }
+  await session.send(quota, { origin });
 }
 
 async function keysWhileLoading(at: Trial): Promise<void> {
@@ -2716,6 +2810,9 @@ const scenarios: Partial<Record<Name, (at: Trial) => Promise<void>>> = {
   "a press while the page changes": slowPress,
   "a text that is not saved": notSaved,
   "parts that were never opened": neverOpened,
+  "files that a device does not keep": notKept,
+  // Only Chromium lets a trial set the space of a site.
+  ...(stage.browser.name === "chromium" ? { "added files on a full disk": addedOnFullDisk } : {}),
   "keys while a part loads": keysWhileLoading,
   "a part that does not load": doesNotLoad,
   "a part of an older build": olderBuild,

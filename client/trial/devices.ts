@@ -149,6 +149,22 @@ export const press = (tab: Tab, name: string | RegExp) =>
 export const choose = (tab: Tab, name: string) =>
   tab.getByRole("menuitem", { name, exact: true }).click();
 
+export const bytesOn = (tab: Tab) =>
+  tab.evaluate(async () => {
+    const found: string[] = [];
+    const walk = async (folder: FileSystemDirectoryHandle, path: string): Promise<void> => {
+      for await (const [name, entry] of folder.entries()) {
+        if (entry.kind === "directory") {
+          await walk(entry, `${path}/${name}`);
+        } else if (/\/files$/.test(path)) {
+          found.push(name);
+        }
+      }
+    };
+    await walk(await navigator.storage.getDirectory(), "");
+    return found.length;
+  });
+
 export async function select(tab: Tab, title: string): Promise<void> {
   await lineOf(tab, title).click();
   await paneOf(tab).locator(".pane-body").waitFor();

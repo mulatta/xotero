@@ -1130,6 +1130,7 @@ export function play(seed: number, steps: number): ReadonlySet<string> {
         file: { sha256: digest(n), size: n } as StoredBytes,
         filename: `${n}.pdf`,
         contentType: chance(0.7) ? "application/pdf" : "text/plain",
+        kept: clockOf(device),
       },
       saw,
       saved: false,

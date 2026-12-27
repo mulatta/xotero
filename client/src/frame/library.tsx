@@ -9,6 +9,7 @@ import { afterPress } from "../ui/press.ts";
 import { watchTexts } from "../ui/typing.ts";
 import { Content } from "./content.tsx";
 import { Decide } from "./decide.tsx";
+import { closes, Device, hidden as noDevice, opens, told } from "./device.tsx";
 import { GroupDialog, NewGroup } from "./group.tsx";
 import { aboutOf, type Gone, goneOf, nameOf } from "./groups.ts";
 import {
@@ -87,6 +88,7 @@ export function Library({
   const [hidden, setHidden] = useState<readonly string[]>([]);
   const [side, setSide] = useState<Element | null>(null);
   const [isLeaving, setIsLeaving] = useState(false);
+  const [device, setDevice] = useState(noDevice);
   const [group, setGroup] = useState<LibraryId | "new" | null>(null);
   const [gone, forget] = useGone(all);
   const creation = useAnswer(client, { ask: "creation" }) ?? null;
@@ -180,9 +182,14 @@ export function Library({
           )}
           <div className="sidebar-actions">
             {state.stored && (
-              <Button variant="ghost" onClick={frame.leaveAccount}>
-                {sidebar.switch}
-              </Button>
+              <>
+                <Button variant="ghost" onClick={() => setDevice((now) => opens(now))}>
+                  {sidebar.device}
+                </Button>
+                <Button variant="ghost" onClick={frame.leaveAccount}>
+                  {sidebar.switch}
+                </Button>
+              </>
             )}
             <Button variant="ghost" onClick={() => setIsLeaving(true)}>
               {sidebar.signOut}
@@ -283,6 +290,16 @@ export function Library({
           hasCopy={frame.hasCopy}
           isStored={state.stored}
           onClose={() => setIsLeaving(false)}
+        />
+      )}
+      {device.isShown && (
+        <Device
+          key={device.opening}
+          client={client}
+          saved={state.keeping}
+          isFailed={device.isFailed}
+          onTold={(isFailed) => setDevice((now) => told(now, isFailed))}
+          onClose={() => setDevice((now) => closes(now, device.opening))}
         />
       )}
       {group === "new" && (

@@ -74,8 +74,20 @@ export const texts = {
     newGroup: "New group",
     empty: "The list of your libraries has not arrived yet.",
     decide: "Changes to decide",
+    device: "This device",
     switch: "Switch account",
     signOut: "Sign out",
+  },
+
+  device: {
+    title: "This device",
+    keep: "Keep the files that I add on this device",
+    kept: "A file that you add here stays on this device and opens offline. When the disk is full, xotero removes from this device the files that were added or opened longest ago. “Keep offline” beside a file protects it.",
+    notKept:
+      "This device does not keep the files that you add here. Once the server has such a file, xotero may remove it from this device. To open it offline, press “Keep offline” beside the file.",
+    later: "A change counts only for the files that you add after it.",
+    failed: "The setting is not saved. Try again.",
+    close: "Close",
   },
 
   groups: {

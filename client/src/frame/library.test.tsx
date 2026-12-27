@@ -238,6 +238,7 @@ describe("the libraries at the side", () => {
       "Group 7d9c11 Read only",
       "Group 7d9c11 Stopped",
       "New group",
+      "This device",
       "Switch account",
       "Sign out",
     ]);
@@ -272,8 +273,11 @@ describe("the libraries at the side", () => {
     expect(buttons(shown({}, [row({})])).join()).not.toContain("decide");
   });
 
-  test("offer no other account to a tab without a copy", () => {
-    expect(buttons(shown({ stored: false }, [row({})]))).not.toContain("Switch account");
+  test("offer no other account and no setting of the device to a tab without a copy", () => {
+    const offered = buttons(shown({ stored: false }, [row({})]));
+    expect(offered).not.toContain("Switch account");
+    expect(offered).not.toContain("This device");
+    expect(offered).toContain("Sign out");
   });
 });
 

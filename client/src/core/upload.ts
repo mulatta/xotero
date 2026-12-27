@@ -11,7 +11,7 @@ import {
 } from "../api/generated.ts";
 import type { Base } from "./command.ts";
 import type { Bind, Look, Tx } from "./db.ts";
-import { type StoredBytes, store } from "./file.ts";
+import { type StoredBytes, store, use } from "./file.ts";
 import {
   bytes,
   hex,
@@ -23,7 +23,7 @@ import {
 } from "./ids.ts";
 import { add, dismiss } from "./log.ts";
 import type { ReplyTo } from "./sync.ts";
-import { mint, type ServerMs } from "./time.ts";
+import { type DeviceMs, mint, type ServerMs } from "./time.ts";
 
 export interface Choice {
   readonly id: string;
@@ -33,6 +33,7 @@ export interface Choice {
   readonly file: StoredBytes;
   readonly filename: string;
   readonly contentType: string;
+  readonly kept: DeviceMs | null;
 }
 
 interface Of {
@@ -93,6 +94,7 @@ interface Row {
   readonly sha256: Uint8Array;
   readonly filename: string;
   readonly content_type: string;
+  readonly kept: DeviceMs | null;
   readonly state: "waiting" | "posting" | "commanded" | "text" | "stopped";
   readonly ticket: Uint8Array | null;
   readonly first: ServerMs | null;
@@ -186,8 +188,8 @@ export function choose(tx: Tx, choice: Choice): void {
   }
   store(tx, file);
   tx.run(
-    `insert into upload(uid, library, attachment, base, sha256, filename, content_type, state)
-     values(?, ?, ?, ?, ?, ?, ?, 'waiting')`,
+    `insert into upload(uid, library, attachment, base, sha256, filename, content_type, kept, state)
+     values(?, ?, ?, ?, ?, ?, ?, ?, 'waiting')`,
     bytes(choice.id),
     library,
     attachment,
@@ -195,21 +197,38 @@ export function choose(tx: Tx, choice: Choice): void {
     bytes(file.sha256),
     name(choice.filename),
     type(choice.contentType),
+    choice.kept,
   );
   tx.touch(attachment);
   tx.tell();
 }
 
 export function settle(tx: Tx, now: ServerMs): void {
-  const ended = tx.all<Row & { edit: Uint8Array; became: string; follows: number }>(
-    `select u.*, d.state as became, exists(
+  const ended = tx.all<
+    Row & {
+      edit: Uint8Array;
+      became: string;
+      follows: number;
+      opened: number;
+      size: number;
+    }
+  >(
+    `select u.*, d.state as became, f.size, exists(
          select 1 from upload n where n.library = u.library and n.attachment = u.attachment
-           and n.state in ('waiting', 'posting')) as follows
-     from upload u cross join edit d on d.id = u.edit
+           and n.state in ('waiting', 'posting')) as follows,
+         exists(select 1 from file_use o where o.library = u.library
+           and o.attachment = u.attachment and o.opened > u.kept) as opened
+     from upload u cross join edit d on d.id = u.edit cross join file f on f.sha256 = u.sha256
      where u.state <> 'over' and u.state = 'commanded'
-       and (d.state in ('applied', 'replaced', 'dismissed') or d.cause = 'file_missing')`,
+       and (d.state in ('applied', 'replaced', 'dismissed') or d.cause = 'file_missing')
+     order by u.id`,
   );
   for (const row of ended) {
+    if (row.became === "applied" && row.kept !== null && row.opened === 0) {
+      const { library, attachment, size, kept: at } = row;
+      const file = { sha256: hex(row.sha256), size } as StoredBytes;
+      use(tx, { library, attachment, file, pinned: false, at });
+    }
     if (row.became === "applied" && row.content_type === PDF) {
       move(tx, row, "state = 'text', tries = 0");
     } else if (row.became !== "refused") {

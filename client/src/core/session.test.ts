@@ -122,6 +122,7 @@ function attach(db: Db, home: LocalLibrary, n: number): LocalUpload {
       file,
       filename: "paper.pdf",
       contentType: "application/pdf",
+      kept: 1000 as DeviceMs,
     });
     return known(tx.one<{ id: LocalUpload }>("select max(id) as id from upload")).id;
   }).value;

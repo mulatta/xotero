@@ -7,6 +7,8 @@ import {
   findUnneeded,
   forget,
   isHere,
+  keepAdded,
+  keeping,
   oldestOpened,
   type StoredBytes,
   store,
@@ -137,4 +139,15 @@ describe("a disk that is full", () => {
     expect([has(1), has(2)]).toEqual([false, true]);
     expect(unneeded()).toEqual([]);
   });
+});
+
+test("the setting of the device follows the last choice, and not one that knew an older state", () => {
+  const now = () => db.look(keeping);
+  const choose = (added: boolean, changes: number) =>
+    db.change((tx) => keepAdded(tx, { added, changes })).value;
+  expect(now()).toEqual({ added: true, changes: 0 });
+  expect(choose(false, 0)).toEqual({ added: false, changes: 1 });
+  expect(choose(true, 1)).toEqual({ added: true, changes: 2 });
+  expect(choose(false, 0)).toEqual({ added: true, changes: 2 });
+  expect(now()).toEqual({ added: true, changes: 2 });
 });

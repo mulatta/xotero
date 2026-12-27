@@ -20,6 +20,7 @@ import {
 } from "../../test/tabs.ts";
 import type { RecordId, StoredFile } from "../api/generated.ts";
 import type { Base } from "../core/command.ts";
+import type { Keeping } from "../core/file.ts";
 import type { LocalUpload } from "../core/ids.ts";
 import type { Answer, Question } from "../core/read.ts";
 import type { Opened } from "./tab.ts";
@@ -88,6 +89,18 @@ async function attached(one: Tab, file = paper()): Promise<RecordId> {
   return attachment;
 }
 
+async function keep(one: Tab, added: boolean) {
+  const state = watching(one, { ask: "state" });
+  await until(() => state() !== undefined);
+  const { changes } = known(state()).keeping;
+  expect(await one.client.keepAdded({ added, changes })).toEqual({ added, changes: changes + 1 });
+}
+
+async function sent(one: Tab, file = paper()): Promise<RecordId> {
+  await keep(one, false);
+  return attached(one, file);
+}
+
 const lose = (path: RegExp) => {
   online.isDown = (asked) => path.test(asked);
 };
@@ -104,11 +117,27 @@ const untilAborted =
   };
 
 describe("a file that is attached", () => {
-  test("reaches the server with its text, and its bytes leave the device", async () => {
+  test("reaches the server with its text, and opens on the device without the server", async () => {
     const one = await ready();
     const attachment = await attached(one);
     const file = known(fileAt(attachment));
     expect(file).toMatchObject({ filename: "Paper.pdf", content_type: PDF, size: 10 });
+    expect(await online.blobs.get(file.sha256)?.text()).toBe("%PDF river");
+    expect(online.server.texts.get(attachment)?.text).toBe("%PDF river");
+    await pass(20_000);
+    expect(await stored()).toBe(1);
+    const record = watching(one, { ask: "record", library: homeId, record: attachment });
+    await until(() => record() !== undefined);
+    expect(record()?.device).toEqual({ here: true, pinned: false, waiting: null });
+    online.isDown = () => true;
+    expect(await textOf(await one.client.file(which(attachment)))).toBe("%PDF river");
+    expect(online.asked.filter((path) => /^\/files\//.test(path))).toEqual([]);
+  }, 60_000);
+
+  test("leaves the device once the server has it and its text, when the setting is off", async () => {
+    const one = await ready();
+    const attachment = await sent(one);
+    const file = known(fileAt(attachment));
     expect(await online.blobs.get(file.sha256)?.text()).toBe("%PDF river");
     expect(online.server.texts.get(attachment)?.text).toBe("%PDF river");
     await pass(5_000);
@@ -317,7 +346,7 @@ describe("bytes on the disk", () => {
       await go.promise;
       await drop(sha256);
     });
-    await attached(one);
+    await sent(one);
     const second = await create(one);
     await until(() => dropping.mock.calls.length === 1);
     const attaching = one.client.attach(homeId, second, none, paper());
@@ -338,7 +367,7 @@ describe("bytes on the disk", () => {
       await drop(sha256);
     });
     const rows = () => rowsOf("select 1 from file").length;
-    await attached(one);
+    await sent(one);
     await until(() => dropping.mock.calls.length === 1);
     expect([await stored(), rows()]).toEqual([1, 1]);
     go.resolve();
@@ -356,7 +385,7 @@ describe("bytes on the disk", () => {
       await drop(sha256);
     });
     const rows = () => rowsOf("select 1 from file").length;
-    await attached(one);
+    await sent(one);
     await until(() => dropping.mock.calls.length === 1);
     one.client.close();
     tabs = [];
@@ -377,7 +406,7 @@ describe("bytes on the disk", () => {
       await go.promise;
       await drop(sha256);
     });
-    await attached(one);
+    await sent(one);
     await until(() => dropping.mock.calls.length === 1);
     one.client.close();
     tabs = [];
@@ -544,7 +573,7 @@ describe("bytes on the disk", () => {
   };
   const cleaning = async (one: Tab) => {
     const held = heldDrop();
-    await attached(one, paper("%PDF 1"));
+    await sent(one, paper("%PDF 1"));
     return held;
   };
 
@@ -582,7 +611,7 @@ describe("opening a file", () => {
 
   test("downloads it once, and then takes it from the device, also offline", async () => {
     const one = await ready();
-    const attachment = await attached(one);
+    const attachment = await sent(one);
     await pass(5_000);
     const record = watching(one, { ask: "record", library: homeId, record: attachment });
     await until(() => record()?.device.here === false);
@@ -599,7 +628,7 @@ describe("opening a file", () => {
 
   test("pins it until it is unpinned", async () => {
     const one = await ready();
-    const attachment = await attached(one);
+    const attachment = await sent(one);
     const record = watching(one, { ask: "record", library: homeId, record: attachment });
     await one.client.file(which(attachment), true);
     await one.client.file(which(attachment));
@@ -611,7 +640,7 @@ describe("opening a file", () => {
 
   test("says why it cannot", async () => {
     const one = await ready();
-    const attachment = await attached(one);
+    const attachment = await sent(one);
     await pass(5_000);
     const sha256 = known(fileAt(attachment)).sha256;
     const why = async () => ((await one.client.file(which(attachment))) as { why: string }).why;
@@ -654,7 +683,7 @@ describe("opening a file", () => {
     "says %s when the server does",
     async (_, status, code, why) => {
       const one = await ready();
-      const attachment = await attached(one);
+      const attachment = await sent(one);
       await pass(5_000);
       answering((path) =>
         path.endsWith(`/files/${attachment}`) ? Response.json({ code }, { status }) : undefined,
@@ -666,7 +695,7 @@ describe("opening a file", () => {
 
   test("stops the client when the server finds it too old", async () => {
     const one = await ready();
-    const attachment = await attached(one);
+    const attachment = await sent(one);
     await pass(5_000);
     answering((path) =>
       path.endsWith(`/files/${attachment}`) ? refusal(426, "client_too_old") : undefined,
@@ -682,7 +711,7 @@ describe("opening a file", () => {
 
   test("does not take the bytes of a refusal", async () => {
     const one = await ready();
-    const attachment = await attached(one);
+    const attachment = await sent(one);
     await pass(5_000);
     answering((path) =>
       fromBucket(path) ? new Response("%PDF river", { status: 503 }) : undefined,
@@ -693,7 +722,7 @@ describe("opening a file", () => {
 
   test("names in the console what the disk did to a download", async () => {
     const one = await ready();
-    const attachment = await attached(one);
+    const attachment = await sent(one);
     await pass(5_000);
     const said = vi.spyOn(console, "error").mockImplementation(() => {});
     const { bytes } = known(disk.accounts.get(account));
@@ -708,7 +737,7 @@ describe("opening a file", () => {
 
   test("shows the full disk that keeps a file pinned", async () => {
     const one = await ready();
-    const attachment = await attached(one);
+    const attachment = await sent(one);
     await one.client.file(which(attachment), true);
     const about = watching(one, { ask: "state" });
     await until(() => about()?.diskFull === false);
@@ -720,7 +749,7 @@ describe("opening a file", () => {
 
   test("goes on for as long as bytes arrive", async () => {
     const one = await ready();
-    const attachment = await attached(one);
+    const attachment = await sent(one);
     await pass(5_000);
     const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
     vi.stubGlobal("fetch", untilAborted(globalThis.fetch, readable));
@@ -737,7 +766,7 @@ describe("opening a file", () => {
 
   test("ends when no bytes arrive for five minutes", async () => {
     const one = await ready();
-    const attachment = await attached(one);
+    const attachment = await sent(one);
     await pass(5_000);
     const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
     vi.stubGlobal("fetch", untilAborted(globalThis.fetch, readable));
@@ -754,7 +783,7 @@ describe("opening a file", () => {
 
   test("answers while the session cannot be renewed", async () => {
     const one = await ready();
-    const attachment = await attached(one);
+    const attachment = await sent(one);
     await pass(5_000);
     lose(/refresh/);
     answering((path) =>
@@ -767,7 +796,7 @@ describe("opening a file", () => {
 
   test("keeps nothing of a library that was lost meanwhile", async () => {
     const one = await ready();
-    const attachment = await attached(one);
+    const attachment = await sent(one);
     await pass(5_000);
     const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
     let isLost = false;
@@ -810,9 +839,9 @@ describe("opening a file", () => {
   test("makes room by giving up the file that was opened first", async () => {
     const one = await ready();
     const [first, second, third] = [
-      await attached(one, paper("%PDF 1")),
-      await attached(one, paper("%PDF 2")),
-      await attached(one, paper("%PDF 3")),
+      await sent(one, paper("%PDF 1")),
+      await sent(one, paper("%PDF 2")),
+      await sent(one, paper("%PDF 3")),
     ];
     await pass(5_000);
     await one.client.file(which(first), true);
@@ -828,7 +857,7 @@ describe("opening a file", () => {
 
   test("goes on with a new session", async () => {
     const one = await ready();
-    const attachment = await attached(one);
+    const attachment = await sent(one);
     await pass(5_000);
     const { fetch } = globalThis;
     let isOver = true;
@@ -856,6 +885,125 @@ describe("opening a file", () => {
     await pass(6_000);
     expect(await stored()).toBe(0);
   });
+});
+
+describe("the files that a device adds", () => {
+  const about = (one: Tab) => watching(one, { ask: "state" });
+
+  test("stay or not as the setting says, in every tab, also after a restart", async () => {
+    const one = await ready();
+    const two = await tab({ who: { account }, visible: false });
+    const states = [about(one), about(two)];
+    await until(() => states.every((state) => state()?.keeping.added === true));
+    await keep(two, false);
+    await settled();
+    expect(states.map((state) => state()?.keeping.added)).toEqual([false, false]);
+    one.client.close();
+    two.client.close();
+    tabs = [];
+    await settled();
+    const next = about(await tab({ who: { account } }));
+    await until(() => next() !== undefined);
+    expect(next()?.keeping.added).toBe(false);
+  }, 60_000);
+
+  test.each([
+    ["stay, as the device kept its files then", true],
+    ["leave, as the device let its files go then", false],
+  ])(
+    "before the setting changed %s, also after a restart",
+    async (_, first) => {
+      const one = await ready();
+      await keep(one, first);
+      online.isDown = () => true;
+      const attachment = await create(one);
+      expect(await one.client.attach(homeId, attachment, none, paper())).toEqual({ saved: true });
+      await keep(one, !first);
+      one.client.close();
+      tabs = [];
+      await settled();
+      await tab({ who: { account } });
+      online.isDown = () => false;
+      await until(() => states()[0] === "over", 90_000);
+      await pass(6_000);
+      expect(await stored()).toBe(first ? 1 : 0);
+    },
+    60_000,
+  );
+
+  test("make room on a full disk, the oldest first, and one that is kept offline does not", async () => {
+    const one = await ready();
+    const [first, second, third] = [
+      await attached(one, paper("%PDF 1")),
+      await attached(one, paper("%PDF 2")),
+      await attached(one, paper("%PDF 3")),
+    ];
+    const next = await create(one);
+    await one.client.file(which(first), true);
+    await pass(6_000);
+    disk.fits = 0;
+    disk.dropped = [];
+    const adding = await one.client.attach(homeId, next, none, paper("%PDF 4"));
+    expect(adding).toEqual({ saved: true });
+    expect(disk.dropped).toEqual([known(fileAt(second)).sha256]);
+    online.isDown = () => true;
+    expect(await textOf(await one.client.file(which(first)))).toBe("%PDF 1");
+    expect(await textOf(await one.client.file(which(third)))).toBe("%PDF 3");
+  }, 60_000);
+
+  test("go when the account loses their library", async () => {
+    const one = await ready();
+    await attached(one);
+    await pass(6_000);
+    expect(await stored()).toBe(1);
+    const { fetch } = globalThis;
+    vi.stubGlobal("fetch", async (address: string, init: RequestInit) =>
+      new URL(String(address)).pathname.endsWith("/libraries")
+        ? Response.json({ epoch: online.server.epoch, account: alice, libraries: [] })
+        : fetch(address, init),
+    );
+    await until(() => rowsOf("select 1 from library where state = 'open'").length === 0, 60_000);
+    await pass(6_000);
+    expect(await stored()).toBe(0);
+  }, 60_000);
+
+  test("do not lose the setting to a full disk, and the tab hears that it was not saved", async () => {
+    const one = await ready();
+    const state = about(one);
+    await until(() => state()?.keeping.added === true);
+    disk.full = true;
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(await one.client.keepAdded({ added: false, changes: 0 })).toBeNull();
+    await until(() => state()?.diskFull === true);
+    expect(state()?.keeping.added).toBe(true);
+  }, 60_000);
+
+  test("do not follow a choice that comes again after a newer one of another tab", async () => {
+    const owner = await ready();
+    const [one, two] = [await tab({ visible: false }), await tab({ visible: false })];
+    const state = about(two);
+    await until(() => state()?.keeping.added === true);
+    let first: string | null = null;
+    air.drops = (message) => {
+      if (message.is === "asked" && message.ask.do === "keep" && first === null) {
+        first = message.id;
+        return false;
+      }
+      return "id" in message && message.id === first;
+    };
+    const late: (Keeping | null)[] = [];
+    void one.client.keepAdded({ added: false, changes: 0 }).then((told) => late.push(told));
+    await until(() => state()?.keeping.added === false);
+    owner.client.close();
+    tabs = [one, two];
+    await pass(6_000);
+    await keep(two, true);
+    air.drops = () => false;
+    await until(() => late.length === 1);
+    await settled();
+    const newest = { added: true, changes: 2 };
+    expect([late, state()?.keeping]).toEqual([[newest], newest]);
+  }, 60_000);
 });
 
 test("a file whose upload the server forgot goes again", async () => {
@@ -887,6 +1035,9 @@ test("without the box a file is saved once the server has it, and nothing is sto
   await until(() => state()?.saved === true, 90_000);
   expect(fileAt(attachment)).toBeDefined();
   expect(disk.accounts.size).toBe(0);
+  await pass(6_000);
+  const record = watching(one, { ask: "record", library: homeId, record: attachment });
+  await until(() => record()?.device.here === false);
 }, 60_000);
 
 describe("a link to the bytes of a file", () => {

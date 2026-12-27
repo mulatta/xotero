@@ -265,10 +265,10 @@ function filled(): TestDriver {
     ] as const;
     for (const [n, [state, edit, first, cause]] of uploads.entries()) {
       tx.run(
-        `insert into upload(uid, library, attachment, base, sha256, filename, content_type, state, edit, first, cause)
-         values(?, ?, ?, null, ?, ?, 'application/pdf', ?, ?, ?, ?)`,
+        `insert into upload(uid, library, attachment, base, sha256, filename, content_type, kept, state, edit, first, cause)
+         values(?, ?, ?, null, ?, ?, 'application/pdf', ?, ?, ?, ?, ?)`,
         ...[bytes(commandId(40 + n)), home, at, state === "over" ? null : digest(n + 1)],
-        ...[`${state}.pdf`, state, edit, first, cause],
+        ...[`${state}.pdf`, state === "commanded" ? device : null, state, edit, first, cause],
       );
     }
     tx.run(

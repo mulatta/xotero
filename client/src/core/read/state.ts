@@ -1,5 +1,6 @@
 import type { CommandId, LibraryId } from "../../api/generated.ts";
 import type { Look } from "../db.ts";
+import { type Keeping, keeping } from "../file.ts";
 import { uuid } from "../ids.ts";
 import { continued } from "../log.ts";
 import { type Around, type Id, type Query, whenStateChanges } from "../question.ts";
@@ -20,6 +21,7 @@ export interface StateAnswer {
   readonly undecided: number;
   readonly files: number;
   readonly saved: boolean;
+  readonly keeping: Keeping;
   readonly oldest: {
     readonly edit: CommandId;
     readonly daysLeft: number;
@@ -65,6 +67,7 @@ function state(look: Look, { now, ...around }: Around): StateAnswer {
     undecided: lacking,
     files: uploads.files,
     saved: around.stored || waiting + lacking + uploads.files === 0,
+    keeping: keeping(look),
     oldest: oldest ?? null,
     halted: look
       .all<{ uid: Id }>("select uid from library where state = 'halted'")

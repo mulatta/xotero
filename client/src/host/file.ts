@@ -6,7 +6,15 @@ import {
   type StoredFile,
 } from "../api/generated.ts";
 import type { Look } from "../core/db.ts";
-import { isHere, type StoredBytes, unpin, use } from "../core/file.ts";
+import {
+  isHere,
+  type Keeping,
+  keepAdded,
+  keeping,
+  type StoredBytes,
+  unpin,
+  use,
+} from "../core/file.ts";
 import { type LocalLibrary, localLibrary, localRecord } from "../core/ids.ts";
 import type { Answer, Question } from "../core/read.ts";
 import type { DeviceMs } from "../core/time.ts";
@@ -27,6 +35,7 @@ export function localOf(look: Look, library: LibraryId): LocalLibrary {
 }
 
 interface Around {
+  readonly isStored: boolean;
   readonly bytes: Bytes;
   readonly stop: AbortSignal;
   readonly room: Room;
@@ -37,7 +46,7 @@ interface Around {
 
 export function openFiles(
   { db, isDone, kept }: Store,
-  { bytes, stop, room, sessions, exit, answerTo }: Around,
+  { isStored, bytes, stop, room, sessions, exit, answerTo }: Around,
 ) {
   const { noteFull, writing, withRoom, noteStrays } = room;
   const { signed } = sessions;
@@ -75,6 +84,7 @@ export function openFiles(
               file: stored,
               filename,
               contentType,
+              kept: isStored && keeping(tx).added ? (Date.now() as DeviceMs) : null,
             }),
           ),
         );
@@ -163,6 +173,8 @@ export function openFiles(
     );
     return null;
   };
+  const keepingAdded = (ask: Asks["keep"]): Keeping =>
+    kept(db.change((tx) => keepAdded(tx, ask))).value;
   const address = async (params: {
     library: LibraryId;
     attachment: RecordId;
@@ -242,5 +254,5 @@ export function openFiles(
     }
   };
 
-  return { storing, attached, opened, unpinned, linked };
+  return { storing, attached, opened, unpinned, keepingAdded, linked };
 }

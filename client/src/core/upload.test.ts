@@ -28,8 +28,8 @@ import {
 } from "../api/generated.ts";
 import type { Base } from "./command.ts";
 import { type Db, openDb } from "./db.ts";
-import { findUnneeded, forget, type StoredBytes } from "./file.ts";
-import { bytes, type LocalLibrary, type LocalUpload } from "./ids.ts";
+import { findUnneeded, forget, oldestOpened, type StoredBytes, use } from "./file.ts";
+import { bytes, type LocalLibrary, type LocalUpload, localRecord } from "./ids.ts";
 import { add } from "./log.ts";
 import { type Answer, answer, type Question } from "./read.ts";
 import { keepSession } from "./session.ts";
@@ -74,7 +74,14 @@ const finished = said({ finished: true, expires: "2027-01-14T09:31:10Z" as Times
 const posted = { kind: "posted" } as const;
 
 type Reply = { readonly kind: string; readonly [more: string]: unknown };
-type Chosen = { file?: number; base?: Base; type?: string; name?: string; call?: number };
+type Chosen = {
+  file?: number;
+  base?: Base;
+  type?: string;
+  name?: string;
+  call?: number;
+  keeps?: boolean;
+};
 
 function device() {
   const driver = testDriver();
@@ -142,7 +149,7 @@ function device() {
     },
     choose: (
       n: number,
-      { file = n, base = none, type = PDF, name = "Paper.pdf", call }: Chosen = {},
+      { file = n, base = none, type = PDF, name = "Paper.pdf", call, keeps = false }: Chosen = {},
     ) =>
       db.change((tx) =>
         choose(tx, {
@@ -153,8 +160,20 @@ function device() {
           file: { sha256: digest(file), size: file } as StoredBytes,
           filename: name,
           contentType: type,
+          kept: keeps ? ((T + time) as DeviceMs) : null,
         }),
       ),
+    open: (n: number, pinned = false, file = n) =>
+      db.change((tx) =>
+        use(tx, {
+          library: home,
+          attachment: localRecord(tx, home, recordId(n)),
+          file: { sha256: digest(file), size: file } as StoredBytes,
+          pinned,
+          at: (T + time) as DeviceMs,
+        }),
+      ),
+    makesRoom: () => db.look((look) => oldestOpened(look, 1000)),
     next: (of: Lane["of"] = "upload"): Call | { wait: number | null } => {
       const lane = known(lanes(db).find((each) => each.of === of));
       const step = next(db, lane, memoryOf(of), now()).value;
@@ -964,6 +983,157 @@ describe("the text of a file", () => {
     it.choose(2);
     expect(it.route(lane)).toBe("readText");
     expect(it.route()).toBe("askUpload");
+  });
+});
+
+describe("a file that the device keeps", () => {
+  const plain = { type: "text/plain", keeps: true };
+  const opened = { here: true, pinned: false, waiting: null };
+  const away = { here: false, pinned: false, waiting: null };
+  const made = (...files: number[]) => {
+    const it = device();
+    for (const n of files) {
+      it.create(n);
+    }
+    return it;
+  };
+
+  test("counts as opened once the server has it", () => {
+    const it = commanded(made(1), 1, plain);
+    expect(it.makesRoom()).toEqual([]);
+    it.decide({ result: "applied" });
+    expect(it.uploads()).toEqual(["over"]);
+    expect([it.needed(), it.onDevice(1), it.makesRoom()]).toEqual([1, opened, [digest(1)]]);
+  });
+
+  test("counts as opened when it is a PDF, after its text went to the server", () => {
+    const it = attached(made(1), 1, { keeps: true });
+    expect(it.makesRoom()).toEqual([]);
+    it.hear({ kind: "read", text: "river delta" }, "fileText");
+    it.hear(said(null), "fileText");
+    expect(it.uploads()).toEqual(["over"]);
+    expect([it.needed(), it.onDevice(1), it.makesRoom()]).toEqual([1, opened, [digest(1)]]);
+  });
+
+  test("makes room in the order of the clock of the device, whatever the server says", () => {
+    const it = made(1, 2, 3);
+    it.db.change((tx) => tx.run("update library set skew = ?", 5 * DAY));
+    it.open(3);
+    it.pass(1000);
+    attached(it, 1, plain);
+    it.pass(1000);
+    it.open(2);
+    expect(it.makesRoom()).toEqual([3, 1, 2].map(digest));
+  });
+
+  test.each([
+    ["opened since", [2, 1]],
+    ["not opened since", [1, 2]],
+  ] as const)(
+    "goes by the time at which it was added, %s, and not by the answer",
+    (since, order) => {
+      const it = commanded(made(1, 2), 1, plain);
+      it.pass(1000);
+      it.open(2);
+      it.pass(1000);
+      if (since === "opened since") {
+        it.open(1);
+      }
+      it.pass(1000);
+      it.decide({ result: "applied" });
+      expect(it.makesRoom()).toEqual(order.map(digest));
+    },
+  );
+
+  test("takes the place of the file that it replaces, also when that one is pinned", () => {
+    const it = made(1);
+    it.open(1, true);
+    attached(it, 1, { ...plain, file: 2 });
+    expect([it.needed(), it.onDevice(1).pinned, it.makesRoom()]).toEqual([1, true, []]);
+    expect(it.db.look((look) => look.all("select size from file"))).toEqual([{ size: 2 }]);
+  });
+
+  test.each([
+    ["never opened", false],
+    ["opened before the answer", true],
+  ])("is the last one that was chosen for its attachment, %s", (_, isOpened) => {
+    const it = commanded(made(1), 1, plain);
+    const send = () => it.next("commands") as Extract<Call, { route: "commands" }>;
+    const first = send();
+    const { id } = known(first.request.body.commands[0]);
+    commanded(it, 1, { ...plain, file: 2, base: { version: id } as Base });
+    if (isOpened) {
+      it.open(1, false, 2);
+    }
+    it.learn(first, unanswered);
+    it.pass(MINUTE);
+    const call = send();
+    const outcomes = call.request.body.commands.map(({ id }, n) => ({
+      ...{ id, result: "applied", number: n + 1, version: id },
+    }));
+    expect(outcomes).toHaveLength(2);
+    it.learn(call, said({ epoch: epochs[0], outcomes }));
+    expect(it.uploads()).toEqual(["over", "over"]);
+    expect([it.needed(), it.makesRoom()]).toEqual([1, [digest(2)]]);
+  });
+
+  test("leaves the file that the user pinned since in its place, whenever the answer comes", () => {
+    const it = commanded(made(1), 1, plain);
+    it.pass(1000);
+    it.open(1, true, 2);
+    it.pass(1000);
+    it.decide({ result: "applied" });
+    expect([it.needed(), it.makesRoom()]).toEqual([1, []]);
+    expect(it.db.look((look) => look.all("select size from file"))).toEqual([{ size: 2 }]);
+  });
+
+  test.each([true, false])("leaves the next one that the user opened since, kept %s", (keeps) => {
+    const it = commanded(made(1, 3), 1, plain);
+    const send = () => it.next("commands") as Extract<Call, { route: "commands" }>;
+    const applied = (call: Call, number: number) => {
+      const { id } = known((call as ReturnType<typeof send>).request.body.commands[0]);
+      const outcome = { id, result: "applied", number, version: id };
+      it.learn(call, said({ epoch: epochs[0], outcomes: [outcome] }));
+      return id;
+    };
+    const first = send();
+    const { id } = known(first.request.body.commands[0]);
+    it.pass(1000);
+    commanded(it, 1, { ...plain, keeps, file: 2, base: { version: id } as Base });
+    it.pass(1000);
+    it.open(1, false, 2);
+    it.pass(1000);
+    it.open(3);
+    it.pass(1000);
+    applied(first, 1);
+    applied(send(), 2);
+    expect([it.needed(), it.makesRoom()]).toEqual([2, [digest(2), digest(3)]]);
+  });
+
+  test("changes nothing when the server refuses it", () => {
+    const it = made(1);
+    it.open(1);
+    commanded(it, 1, { ...plain, file: 2 });
+    it.decide({ result: "conflict" });
+    it.db.change((tx) => dismissFiles(tx, [1] as LocalUpload[]));
+    expect(it.uploads()).toEqual(["over"]);
+    expect([it.needed(), it.makesRoom()]).toEqual([1, [digest(1)]]);
+  });
+
+  test("changes nothing when another one takes its place before the server has it", () => {
+    const it = made(1);
+    it.open(1);
+    commanded(it, 1, { ...plain, file: 2 });
+    const { id } = known(it.outbox()[0]);
+    commanded(it, 1, { ...plain, file: 3, base: { version: id } as Base });
+    expect(it.uploads()).toEqual(["over", "commanded"]);
+    expect([it.needed(), it.makesRoom()]).toEqual([2, [digest(1)]]);
+  });
+
+  test("leaves once the server has it, when it was chosen not to stay", () => {
+    const it = attached(made(1), 1, { ...plain, keeps: false });
+    expect(it.uploads()).toEqual(["over"]);
+    expect([it.needed(), it.onDevice(1)]).toEqual([0, away]);
   });
 });
 

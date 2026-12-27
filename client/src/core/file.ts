@@ -1,7 +1,7 @@
 import type { Brand } from "../api/brand.ts";
 import type { Sha256 } from "../api/generated.ts";
 import type { Look, Tx } from "./db.ts";
-import { bytes, hex, type LocalLibrary, type LocalRecord } from "./ids.ts";
+import { bytes, hex, keptJson, type LocalLibrary, type LocalRecord } from "./ids.ts";
 import type { DeviceMs } from "./time.ts";
 
 export type StoredBytes = Brand<{ readonly sha256: Sha256; readonly size: number }, "StoredBytes">;
@@ -14,11 +14,37 @@ export interface Use {
   readonly at: DeviceMs;
 }
 
+export interface Keeping {
+  readonly added: boolean;
+  readonly changes: number;
+}
+
 type Digest = { readonly sha256: Uint8Array };
 
 const digests = (rows: readonly Digest[]) => rows.map(({ sha256 }) => hex(sha256) as Sha256);
 
 const uploading = "sha256 in (select sha256 from upload where sha256 is not null)";
+
+const KEEPING = "keeping";
+
+export function keeping(look: Look): Keeping {
+  return keptJson<Keeping>(look, KEEPING) ?? { added: true, changes: 0 };
+}
+
+export function keepAdded(tx: Tx, { added, changes }: Keeping): Keeping {
+  const now = keeping(tx);
+  if (changes !== now.changes) {
+    return now;
+  }
+  const next = { added, changes: changes + 1 };
+  tx.run(
+    "insert into meta(key, value) values(?, ?) on conflict do update set value = excluded.value",
+    KEEPING,
+    JSON.stringify(next),
+  );
+  tx.tell();
+  return next;
+}
 
 export function store(tx: Tx, { sha256, size }: StoredBytes): void {
   tx.run("insert into file(sha256, size) values(?, ?) on conflict do nothing", bytes(sha256), size);

@@ -10,6 +10,7 @@ import type {
 } from "../api/generated.ts";
 import type { Base, Draft, Drafted, Many } from "../core/command.ts";
 import type { Life } from "../core/db.ts";
+import type { Keeping } from "../core/file.ts";
 import type { LibraryRow } from "../core/read/libraries.ts";
 import type { StateAnswer } from "../core/read/state.ts";
 import type { Answer, Question } from "../core/read.ts";
@@ -70,6 +71,7 @@ export interface Client {
   file(which: Which, pin?: boolean): Promise<Opened>;
   link(library: LibraryId, attachment: RecordId, sha256: Sha256): Promise<Linked>;
   unpin(library: LibraryId, attachment: RecordId): Promise<NotDone | null>;
+  keepAdded(wanted: Keeping): Promise<Keeping | null>;
   search(library: LibraryId, words: string): Promise<Found>;
   translate<R extends Translation>(route: R, request: Calls[R]["request"]): Promise<Translated<R>>;
   group(change: GroupAsk): Promise<GroupDone>;
@@ -125,6 +127,7 @@ const nothingLeft: StateAnswer = {
   undecided: 0,
   files: 0,
   saved: true,
+  keeping: { added: false, changes: 0 },
   oldest: null,
   halted: [],
 };
@@ -558,6 +561,11 @@ export async function open(
         why: whyNot(failure),
       })),
     unpin: (library, attachment) => request("unpin", { library, attachment }).catch(whyNot),
+    keepAdded: (wanted) =>
+      request("keep", wanted).catch((failure) => {
+        whyNot(failure);
+        return null;
+      }),
     search: (library, words) =>
       request("search", { library, words }).catch((failure) => ({
         attachments: null,
