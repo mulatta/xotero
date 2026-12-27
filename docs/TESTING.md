@@ -266,23 +266,25 @@ those of the schedules:
 VITE_SEED=1000 VITE_SEEDS=500 npx vitest run src/host/parting
 ```
 
-**The page.** `library.test.tsx` in `client/src/frame` makes each notice from the `state` that
-causes it, and renders the page to text. `place.test.ts` starts the page on devices with no
-account, one and two, after a login, and with an account that does not open. `entry.test.tsx`
-renders the screens before the libraries. `device.test.tsx` renders the dialog "This device" with
-the setting on and off. `update.test.ts` plays the look for an update, by the
-hour too, and the tries after a first install that failed, against service workers made by hand.
-It also plays the wait for the first list: no registration without a list for 3 minutes, one at
-once with a list, none after a sign-out or an order to delete the copy, and one when a new sign-in
-replaced the database of the tab. A look that the user asked for
-registers at once, and a tab that takes the worker of another tab knows that the files are on the
-device. `library.test.tsx` holds each case in which the page expects no list.
-`late.test.ts` in `client/src/host` loads a part that does not come, from a server with the same build,
-with another one and without an answer.
-`sw.test.ts` in `client/src/sw` installs the worker with a cache and a server made by hand, also with
-a server that never answers. It makes a worker active beside the files of older builds, and beside
-those of a build that is being installed. No test in Node has a document, so the focus, the dialogs and the real
-service worker are left to the [trial in a browser](#the-page-and-its-updates-in-a-browser).
+**The page.** `library.test.tsx` in `client/src/frame` makes each notice from the `state` that causes
+it, and renders the page to text. `place.test.ts` starts the page on devices with no account, one and
+two, after a login, and with an account that does not open. `entry.test.tsx` renders the screens before
+the libraries. `device.test.tsx` renders the dialog "This device" with the setting on and off. It also
+renders the page with React into a document made by hand, `client/test/dom.ts`. The mouse holds Close
+while a save fails and the warning about the copy comes or goes, and both wait for the release. The
+dialog that the failure opens again says about the copy what the mark beside it says, and an open dialog
+keeps what it said when it opened. `update.test.ts` plays the look for an update, by the hour too, and
+the tries after a first install that failed, against service workers made by hand. It also plays the
+wait for the first list: no registration without a list for 3 minutes, one at once with a list, none
+after a sign-out or an order to delete the copy, and one when a new sign-in replaced the database of the
+tab. A look that the user asked for registers at once, and a tab that takes the worker of another tab
+knows that the files are on the device. `library.test.tsx` holds each case in which the page expects no
+list. `late.test.ts` in `client/src/host` loads a part that does not come, from a server with the same
+build, with another one and without an answer. `sw.test.ts` in `client/src/sw` installs the worker with
+a cache and a server made by hand, also with a server that never answers. It makes a worker active
+beside the files of older builds, and beside those of a build that is being installed. No other test in
+Node has a document, so the focus, the dialogs and the real service worker are left to the [trial in a
+browser](#the-page-and-its-updates-in-a-browser).
 
 **The library.** The tests in `client/src/library` cover what needs no document: the text of a
 field from the first key until it is stored, the selection, the edits of many records, the fields of
@@ -1579,7 +1581,7 @@ library.
   that is loaded, so the second tab stores the client. The first tab registers the worker when its
   own list comes, finds it active, and takes the line about the start offline away.
 - **What the screens say.** A site without `/config.json`, a window that cannot store a copy, a
-  change that the server refused, and a database that does not open. The last page still takes an
+  copy that the browser may delete, a change that the server refused, and a database that does not open. The last page still takes an
   update.
 - **A file.** The text of a Korean PDF without its font reaches the server under the policy.
 - **A start offline with many items.** It prints the time to the first list.
@@ -1750,9 +1752,54 @@ writes through the API makes what a scenario starts with.
   "Reload" gets it.
 - **Parts without the box.** A tab without a stored copy has both parts soon after its list. The user
   writes a note while the static server is away.
-- **A press while the page changes.** The mouse is down on a button for 11 seconds. Meanwhile the item
-  gets a file, and the notice about the copy on the device is due. The page shows neither before the
-  click, the click counts, and the page shows both afterwards.
+- **A press while the page changes.** The mouse goes down on a button while the mark for a copy that
+  the browser may delete is not there yet, and stays down for 11 seconds. Meanwhile the item gets a
+  file, and the mark is due. The page shows neither while the mouse is down, the click counts, and the
+  page shows both afterwards. Then the item goes into a collection with a name of 220 letters, and the
+  mouse goes down on the button again and stays down until 9 seconds after the confirmation came. The
+  confirmation, which goes after 8 seconds by itself, is still there then, and it goes after the click.
+- **A narrow window.** The window is 480, 721, 800 and 1,280 pixels wide and 800 high. At each width the
+  page loads again, and the dialog of the device opens while the mark for the copy is not there yet. The
+  trial then compares the place of each control of the page and of the dialog with its first place, at
+  every frame that the browser draws, until three frames after the mark is there. No control moves,
+  and a control that the page replaces has another of its kind in its place.
+  Opened again, the dialog says that the browser may delete the copy. After a click on a row the title
+  of the entry is in the window, and the row still is. The title has at least 40% of the list. The
+  sidebar, the list and the entry are in the window, do not cover each other, and none is wider than
+  its place. A name of 12 letters of a creator is whole, and a longer one has dots. A menu at the right
+  edge and a dialog are in the window. Two collections whose names differ after 500 letters have the
+  whole name as their `title` in the sidebar and above the list, without the character that turns the
+  direction of the text. Two tags whose names differ after 200 letters have it in the sidebar and on
+  their colour buttons. The `title` above the list of a search in files has the words without that
+  character. In the reader the bar, the pages and the list of the annotations are in the window and
+  neither hidden nor transparent, the list does not cover the pages, and each tool is in the window.
+  Then the window is 160 pixels high, and the search finds a word while the list of the annotations is
+  open. The pages keep at least 48 pixels, the list stays shown with at least 32, and the wheel over the
+  bar brings the match into the window. With the search still open the contents of the file open, and
+  the wheel over them brings the last line of the message that the file has no table of contents into
+  the window, where a click reaches it.
+  The sign-in page of the server is not wider than the window.
+
+  Then the page shows at once what the promise of the layout names: a library of a group with all
+  rights, the device is offline, the mark is there, a search in files has 30 results and the message
+  that more files match, and `.content` has 17 pixels at its right edge for a scrollbar. The browsers of
+  the trials draw no scrollbar there of their own, so the trial adds a style sheet that hides theirs and
+  gives `.content` a transparent right border of 17 pixels. The window is 720 pixels high at each width.
+  The list shows its head and a whole row that a click reaches, and no part of the list runs over its
+  lower edge. One click on a result leaves at least 48 pixels below the first field of its entry. At 480
+  pixels that result goes into the one collection of the group, whose name is eight words of 28
+  letters. With the content at the top, the wheel moves the list by one row until the second result is
+  under the pointer, and a click opens it while the confirmation is there. The title of the entry
+  changes to that of the second result. The confirmation is one line with the whole name in its
+  `title`, and 48 pixels are still left below the first field. Then the first result leaves the
+  collection again. The wheel over the list reaches the last
+  result, and a click opens it. Then the window is 160 pixels high at each width, where the layout
+  promises only reach. The wheel over the content brings a whole row below the head to where a click
+  reaches it, then the first field of its entry, and the wheel over the entry reaches its last control.
+  At both heights the trial scrolls to each control of the page and finds it where a click reaches it,
+  and no part that a user cannot scroll has moved for that. Each control that one of the eight windows
+  shows is visible in every other one, neither hidden nor transparent. `--pictures` takes a picture of
+  each step at each size, light and dark.
 - **A text that is not saved.** A field and a tag that are too long are still there when the user
   comes back to their entry. A tag that is being added and a name in a dialog keep the tab open. What
   is typed while a tag is stored stays. The browser asks before it closes a tab with a half-typed
@@ -2612,7 +2659,8 @@ The other two rows need the client of an installation, with a person at the keyb
    No change that the page showed as saved may be missing.
 6. In a new profile of Firefox, sign in with "Remember this device". Do not allow it when the
    browser asks whether the site may store data in persistent storage. After ten seconds the
-   notice "The browser may delete the copy on this device" comes. Turn the network off, change
+   button "This device" gets a mark, and its dialog says "The browser may delete the copy on this
+   device". Turn the network off, change
    a title and end the browser with `kill -9`. Start it again with the network still off. The
    title is there, and it waits for the server.
 

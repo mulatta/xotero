@@ -2000,10 +2000,22 @@ focus from a disabled button. When the control that has the focus goes away in t
 list or among the tags, `library/focus.ts` gives the focus to the part of the page that held it.
 When that part goes away too, as with a whole library, the heading of the page gets the focus.
 
+The browser may not have agreed to keep the copy of a device. Ten seconds after the page opens, the
+button "This device" of the sidebar then gets a mark, and its dialog says that the browser may delete
+the copy and what helps. This is no notice above the list, because it comes by a clock and not after
+something that the user did, and a notice moves what is below it. The mark moves nothing. A dialog that
+is open when the mark comes stays as it opened, because a new block would move its buttons. Each new
+opening says what is true at that moment. The dialog keeps what the frame that first draws it knows
+about the copy, and the same frame draws the mark or takes it away. A save of the setting that fails
+after the user closed the dialog opens it again, and that opening is a new one too. When the failure
+comes, the page asks the dialog element whether it is still open. It does not wait for the event of the
+close, which React drops when the dialog leaves the page first.
+
 A notice or a new line moves what is below it. A browser drops a click when the mouse goes up over
 another element than the one it went down on. While the main button of the mouse is down on a
 button, a link, a row or a collection, the page therefore keeps showing the answers that it has.
-`ui/press.ts` hears the press, and `useLive` shows the new answers after the click. A page that is
+`ui/press.ts` hears the press, and `useLive` shows the new answers after the click. A message below
+the list that goes away after 8 seconds also waits for the click. A page that is
 signed out does not wait for it. The press itself
 takes the focus from a field and so begins a save. The promises that the client gives the page, such as
 that save, therefore settle after the click too (`calmed`).
@@ -2163,6 +2175,52 @@ browser writes it to the console.
 `library/view.tsx` holds what the user looks at: the place, the tags, the words, the order and the
 selected records. The sidebar, the list and the entry beside the list get their data through
 `watch` and share one context, `library/desk.ts`.
+
+**The window.** The end of `library/library.css` has the layout for three widths of the window. A
+`rem` of a width is 16 pixels there.
+
+| Width | The sidebar | The entry |
+| --- | --- | --- |
+| Up to 45rem | A strip above the list, at most 30% of the height. The places are on its left and the state of the sync with the buttons of the device on its right | Below the list |
+| Up to 80rem | 14rem beside the list | 19rem beside the list. Up to 56rem it is below the list |
+| Above 80rem | 17rem beside the list | 18rem to 26rem beside the list |
+
+The page of the library never scrolls as a whole. The sidebar, the list and the entry scroll each by
+itself. The head of the list stays above the rows while they scroll. The place of the rows is
+therefore never lower than the head and one row together, whatever the list shows above it, or the
+head would cover every row. Where the entry is below the list, the list is as high as its bar, its
+messages, its head, one row and its foot need, and at least 13rem up to 45rem and 16rem up to 56rem.
+The entry is at least 9rem and 12rem high there. A window that is too short for the two scrolls them
+together beside or below the sidebar. Where the entry has 19rem, the role of a creator stands on a
+line above the names, so that a name of 12 letters fits its box.
+
+The layout promises what one click shows for a window of at least 480 by 720 CSS pixels, and for no
+smaller one. In such a window the list shows its head and has room for one whole row where its scroll
+stops at the edge of a row, and after one click on a row the first field of its entry is in the
+window. This holds while the page shows all of these at once: a library of a group with the button
+"Group" beside its heading, the notice that the device is offline, the mark on "This device", the
+heading of a search in files, the message that more files match, and a vertical scrollbar of 17 pixels
+beside the content. Up to 45rem that heading shares its line with "Back to the list". In the font of
+the trials at least 48 pixels are left below the first field, room for two more lines of text. This
+holds also while a confirmation below the rows says that entries went into a collection, because it
+takes one line. It holds for an entry without a line above its fields. An entry with such a line, as
+"waits" while a change of it has not reached the server, is not covered, and its first field can end
+lower. More above or below the rows than that, or a wider font, can put the first field below the
+window.
+
+A window of at least 480 by 160 pixels that is smaller than that gets a smaller promise: the content
+scrolls, scrolling reaches every control, and nothing is cut off for good. In the reader the pages
+keep 4rem of height, and up to 45rem the pages and the list of the annotations below them keep 7rem
+together, also with the search open. The reader scrolls as a whole when the window has no room for
+that. Up to 45rem the name above the places of the sidebar scrolls with the places, so that a low
+strip still shows them. A window that is narrower than 480 or lower than 160 pixels gets no promise.
+
+A name that does not fit ends with dots, and the page draws at most 500 letters of the name of a
+collection and 200 of a tag. For a collection or a tag of the sidebar, for the colour button of a tag,
+for the place above the list, and for the collection in the confirmation below the list, the whole
+name appears when the pointer rests on it. `whole` in `library/plain.ts` makes it, so it is one line
+without the characters that turn the direction of a text. Above the list that covers the words of a
+search in files too. A title of the list is whole in the entry.
 
 **The list.** It draws the blocks of 50 rows that are near the window and leaves the others out. A
 row has a fixed height, so the height of the whole list needs no measurement. While a new order is
@@ -2459,6 +2517,10 @@ one page on each side. It has zoom, rotation, page labels, the table of contents
 search and a list of the annotations. Everything except a drawing works with the keyboard. The text
 cursor selects words. With another tool in hand, Enter puts a mark into the middle of the window,
 and the arrows move it from there.
+
+The list of the annotations is beside the pages. In a window up to 45rem wide it is below them and takes
+38% of the height, so it never covers a page. The contents open over the pages there and close with
+their button.
 
 **PDF.js** runs in a worker and nowhere else. The tab gets pictures and letters, so nothing of a
 PDF reaches the document of the page as HTML. The worker runs no script of the file, reads no XFA
