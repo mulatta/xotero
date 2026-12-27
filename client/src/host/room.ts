@@ -1,3 +1,4 @@
+import type { Sha256 } from "../api/generated.ts";
 import { findUnneeded, forget, isHere, oldestOpened } from "../core/file.ts";
 import { type Bytes, isFull } from "./disk.ts";
 import type { Store } from "./owner.ts";
@@ -32,13 +33,20 @@ export function openRoom({ db, isDone, tell, tellState }: Store, bytes: Bytes) {
     }
   };
 
+  const holdingWriters = (work: () => Promise<void>): Promise<void> => {
+    const working = work();
+    cleaning = working
+      .catch(() => {})
+      .then(() => {
+        cleaning = null;
+      });
+    return working;
+  };
   const clean = async () => {
     if (writers > 0 || cleaning !== null || isDone()) {
       return;
     }
-    cleaning = dropUnneeded().catch(complain);
-    await cleaning;
-    cleaning = null;
+    await holdingWriters(dropUnneeded).catch(complain);
   };
   const dropUnneeded = async () => {
     const names = hasStrays ? await bytes.names() : [];
@@ -58,6 +66,20 @@ export function openRoom({ db, isDone, tell, tellState }: Store, bytes: Bytes) {
     }
     db.change((tx) => forget(tx, unneeded));
     hasStrays = false;
+  };
+  const dropOpened = async (opened: readonly Sha256[]) => {
+    const gone: Sha256[] = [];
+    try {
+      for (const sha256 of opened) {
+        if (isDone()) {
+          return;
+        }
+        await bytes.drop(sha256);
+        gone.push(sha256);
+      }
+    } finally {
+      tell(db.change((tx) => forget(tx, gone)).notice);
+    }
   };
   const writing = async <T>(work: () => Promise<T>): Promise<T> => {
     while (cleaning !== null) {
@@ -84,10 +106,7 @@ export function openRoom({ db, isDone, tell, tellState }: Store, bytes: Bytes) {
       if (opened.length === 0) {
         throw failure;
       }
-      for (const sha256 of opened) {
-        await bytes.drop(sha256);
-      }
-      tell(db.change((tx) => forget(tx, opened)).notice);
+      await holdingWriters(() => dropOpened(opened));
       return work();
     }
   };

@@ -19,6 +19,7 @@ export interface Bytes {
   get(sha256: Sha256): Promise<Blob | null>;
   drop(sha256: Sha256): Promise<void>;
   names(): Promise<Sha256[]>;
+  settled(): Promise<void>;
 }
 
 export class OtherBytes extends Error {
@@ -129,6 +130,7 @@ function memoryBytes(): Bytes {
       files.delete(digest);
     },
     names: async () => [...files.keys()],
+    settled: async () => {},
   };
 }
 
@@ -139,8 +141,17 @@ export function storedBytes(home: FileSystemDirectoryHandle, isReleased: () => b
       throw new Error("another worker has the files");
     }
   };
+  const removals = new Set<Promise<unknown>>();
   const drop = async (digest: Sha256) => {
-    await unlessMissing((await files()).removeEntry(digest));
+    const folder = await files();
+    goOn();
+    const removal = unlessMissing(folder.removeEntry(digest));
+    removals.add(removal);
+    try {
+      await removal;
+    } finally {
+      removals.delete(removal);
+    }
   };
   const write = async (digest: Sha256, body: Body): Promise<StoredBytes> => {
     const folder = await files();
@@ -154,14 +165,12 @@ export function storedBytes(home: FileSystemDirectoryHandle, isReleased: () => b
     }
     try {
       // Firefox 157 breaks every file of the origin when it opens one whose deletion it did not finish.
-      await onceFree(async () => {
-        goOn();
-        await drop(digest);
-      });
+      await onceFree(() => drop(digest));
       const handle = (await folder.getFileHandle(digest, { create: true })) as FileHandle;
       const out = await onceFree(() => handle.createSyncAccessHandle());
       try {
         let at = 0;
+        goOn();
         out.truncate(0);
         await pour(body, (piece) => {
           goOn();
@@ -209,6 +218,9 @@ export function storedBytes(home: FileSystemDirectoryHandle, isReleased: () => b
         found.push(name as Sha256);
       }
       return found;
+    },
+    settled: async () => {
+      await Promise.allSettled(removals);
     },
   };
 }

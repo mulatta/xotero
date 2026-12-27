@@ -294,6 +294,59 @@ describe("a file on the disk", () => {
     await expect(bytes.save(coastDigest, bodyOf(coast))).rejects.toThrow();
     expect(folder.held.get(coastDigest)).toBe(made);
   });
+
+  test("is not deleted for an owner that ends before the deletion begins", async () => {
+    let isReleased = false;
+    const { folder, bytes } = disk(() => isReleased);
+    folder.held.set(coastDigest, coast);
+    const found = Promise.withResolvers<Folder>();
+    const looking = vi.spyOn(folder, "getDirectoryHandle").mockReturnValueOnce(found.promise);
+    const dropping = bytes.drop(coastDigest);
+    await until(() => looking.mock.calls.length === 1);
+    isReleased = true;
+    found.resolve(folder);
+    await expect(dropping).rejects.toThrow("another worker has the files");
+    expect([...folder.held.keys()]).toEqual([coastDigest]);
+  });
+
+  test("of the next owner is not emptied by a write that waited for the file", async () => {
+    let isReleased = false;
+    const { folder, bytes } = disk(() => isReleased);
+    const find = folder.getFileHandle.bind(folder);
+    vi.spyOn(folder, "getFileHandle").mockImplementation(async (name, options) => {
+      const handle = await find(name, options);
+      if (options?.create) {
+        isReleased = true;
+        folder.held.set(coastDigest, coast);
+      }
+      return handle;
+    });
+    await expect(bytes.save(coastDigest, bodyOf(coast))).rejects.toThrow(
+      "another worker has the files",
+    );
+    expect(folder.held.get(coastDigest)).toBe(coast);
+  });
+
+  test("is settled once every deletion that began is over, also one that failed", async () => {
+    const { folder, bytes } = disk();
+    const [river, coast] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    const removing = vi
+      .spyOn(folder, "removeEntry")
+      .mockReturnValueOnce(river.promise)
+      .mockReturnValueOnce(coast.promise);
+    const drops = Promise.allSettled([bytes.drop(riverDigest), bytes.drop(coastDigest)]);
+    await until(() => removing.mock.calls.length === 2);
+    let isSettled = false;
+    const settling = bytes.settled().then(() => {
+      isSettled = true;
+    });
+    coast.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(isSettled).toBe(false);
+    river.reject(new Error("the file is locked"));
+    await settling;
+    expect((await drops).map(({ status }) => status)).toEqual(["rejected", "fulfilled"]);
+  });
 });
 
 describe("the folder of an account", () => {

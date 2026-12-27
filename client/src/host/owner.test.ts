@@ -19,6 +19,7 @@ const line = (token: () => AccessToken | null = () => null): Line => ({
     save: () => Promise.reject(new Error("nothing is stored here")),
     drop: async () => {},
     names: async () => [],
+    settled: async () => {},
   },
   signal: new AbortController().signal,
   token,

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import { bucket } from "../../test/bucket.ts";
 import { connect, online } from "../../test/online.ts";
 import { homeId, known } from "../../test/rows.ts";
@@ -423,6 +423,156 @@ describe("bytes on the disk", () => {
     expect(await attaching).toEqual({ saved: true });
     await until(() => fileAt(second) !== undefined, 60_000);
   }, 60_000);
+
+  const givesWay = async (one: Tab, ...texts: string[]) => {
+    const opened: RecordId[] = [];
+    for (const text of texts) {
+      const attachment = await attached(one, paper(text));
+      await one.client.file(which(attachment));
+      opened.push(attachment);
+    }
+    await pass(6_000);
+    disk.fits = 0;
+    disk.dropped = [];
+    return opened;
+  };
+  const heldDrop = () => {
+    const go = Promise.withResolvers<void>();
+    onTestFinished(() => go.resolve());
+    disk.dropping = go.promise;
+    const dropping = vi.spyOn(known(disk.accounts.get(account)).bytes, "drop");
+    return { go: go.resolve, begins: () => until(() => dropping.mock.calls.length === 1) };
+  };
+
+  test("that make room are stored again for an attach that comes meanwhile", async () => {
+    const one = await ready();
+    const two = await tab({ who: { account }, visible: false });
+    await givesWay(one, "%PDF 1", "%PDF 2");
+    const [third, again] = [await create(one), await create(one)];
+    online.isDown = () => true;
+    const { go, begins } = heldDrop();
+    const making = one.client.attach(homeId, third, none, paper("%PDF a longer one"));
+    await begins();
+    disk.fits = 1;
+    const attaching = two.client.attach(homeId, again, none, paper("%PDF 2"));
+    await pass(3_000);
+    go();
+    const told = await Promise.allSettled([making, attaching]);
+    expect(disk.dropped).toHaveLength(2);
+    expect(await textOf(await two.client.file(which(again)))).toBe("%PDF 2");
+    expect(told.map((answer) => Object(answer).value)).toEqual([{ saved: true }, { saved: true }]);
+    online.isDown = () => false;
+    await until(() => fileAt(again) !== undefined, 120_000);
+    expect(await online.blobs.get(known(fileAt(again)).sha256)?.text()).toBe("%PDF 2");
+  }, 120_000);
+
+  test("that make room are downloaded again for a screen that opens them meanwhile", async () => {
+    const one = await ready();
+    const [first] = await givesWay(one, "%PDF 1", "%PDF 2");
+    const third = await create(one);
+    const { go, begins } = heldDrop();
+    const making = one.client.attach(homeId, third, none, paper("%PDF a longer one"));
+    await begins();
+    disk.fits = 1;
+    const opening = one.client.file(which(known(first)));
+    await pass(3_000);
+    go();
+    expect([await making, await textOf(await opening)]).toEqual([{ saved: true }, "%PDF 1"]);
+    await pass(6_000);
+    online.isDown = () => true;
+    expect(await textOf(await one.client.file(which(known(first))))).toBe("%PDF 1");
+  }, 120_000);
+
+  test("that cannot go let the next attach in, and those that went are not on the device", async () => {
+    const one = await ready();
+    const [first, second] = await givesWay(one, "%PDF 1", "%PDF 2");
+    const [third, fourth] = [await create(one), await create(one)];
+    const here = [first, second].map((record) => {
+      const shown = watching(one, { ask: "record", library: homeId, record: known(record) });
+      return () => shown()?.device.here;
+    });
+    await until(() => here.every((isHere) => isHere() === true));
+    const { bytes } = known(disk.accounts.get(account));
+    const { drop } = bytes;
+    const go = Promise.withResolvers<void>();
+    const dropping = vi
+      .spyOn(bytes, "drop")
+      .mockImplementationOnce(drop)
+      .mockImplementationOnce(async () => {
+        await go.promise;
+        throw new Error("the file is locked");
+      });
+    const making = one.client.attach(homeId, third, none, paper("%PDF a longer one"));
+    const failing = expect(making).rejects.toThrow("the file is locked");
+    await until(() => dropping.mock.calls.length === 2);
+    const attaching = one.client.attach(homeId, fourth, none, paper("%PDF 4"));
+    await pass(3_000);
+    expect(states().at(-1)).toBe("over");
+    go.resolve();
+    await failing;
+    expect(await attaching).toEqual({ saved: true });
+    await until(() => here[0]?.() === false);
+    expect(here[1]?.()).toBe(true);
+    expect(await one.client.file(which(known(second)))).toMatchObject({ file: { size: 6 } });
+  }, 120_000);
+
+  test("that make room keep the next owner waiting until their rows are gone", async () => {
+    const one = await ready();
+    const place = known(disk.accounts.get(account));
+    await givesWay(one, "%PDF 1");
+    const second = await create(one);
+    const { go, begins } = heldDrop();
+    void one.client.attach(homeId, second, none, paper("%PDF 2")).catch(() => {});
+    await begins();
+    one.client.close();
+    tabs = [];
+    await pass(2_000);
+    expect(place.held).toBe(true);
+    go();
+    await settled();
+    expect(place.held).toBe(false);
+    expect(disk.dropped).toHaveLength(1);
+    expect(rowsOf("select 1 from file_use")).toEqual([]);
+  }, 60_000);
+
+  const makingRoom = async (one: Tab) => {
+    await givesWay(one, "%PDF 1");
+    const next = await create(one);
+    const held = heldDrop();
+    void one.client.attach(homeId, next, none, paper("%PDF 2")).catch(() => {});
+    return held;
+  };
+  const cleaning = async (one: Tab) => {
+    const held = heldDrop();
+    await attached(one, paper("%PDF 1"));
+    return held;
+  };
+
+  test.each([
+    ["make room", makingRoom],
+    ["nothing needs", cleaning],
+  ])(
+    "that %s and go slower than a handover are not taken from the next owner",
+    async (_, dropping) => {
+      const one = await ready();
+      const two = await tab({ who: { account }, visible: false });
+      const again = await create(one);
+      const { go, begins } = await dropping(one);
+      await begins();
+      online.isDown = () => true;
+      one.show(false);
+      two.show(true);
+      await pass(12_000);
+      disk.fits = Number.POSITIVE_INFINITY;
+      const attaching = two.client.attach(homeId, again, none, paper("%PDF 1"));
+      await pass(3_000);
+      go();
+      expect(await attaching).toEqual({ saved: true });
+      await settled();
+      expect(await textOf(await two.client.file(which(again)))).toBe("%PDF 1");
+    },
+    120_000,
+  );
 });
 
 const which = (attachment: RecordId) => ({ library: homeId, attachment });

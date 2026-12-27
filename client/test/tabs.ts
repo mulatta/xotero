@@ -75,14 +75,24 @@ async function room(): Promise<Bytes> {
       disk.fits -= 1;
       return stored;
     };
+  let dropped: Promise<unknown> = Promise.resolve();
   return {
     ...bytes,
     put: written(bytes.put),
     save: written(bytes.save),
-    drop: async (sha256) => {
-      await bytes.drop(sha256);
-      disk.fits += 1;
-      disk.dropped.push(sha256);
+    drop: (sha256) => {
+      const held = disk.dropping;
+      disk.dropping = Promise.resolve();
+      const dropping = held.then(async () => {
+        await bytes.drop(sha256);
+        disk.fits += 1;
+        disk.dropped.push(sha256);
+      });
+      dropped = Promise.allSettled([dropped, dropping]);
+      return dropping;
+    },
+    settled: async () => {
+      await dropped;
     },
   };
 }
@@ -93,6 +103,7 @@ export const disk = {
   erasing: Promise.resolve(),
   marking: Promise.resolve(),
   writing: Promise.resolve(),
+  dropping: Promise.resolve(),
   full: false,
   fits: Number.POSITIVE_INFINITY,
   dropped: [] as string[],
@@ -441,6 +452,7 @@ export function reset(): void {
     erasing: Promise.resolve(),
     marking: Promise.resolve(),
     writing: Promise.resolve(),
+    dropping: Promise.resolve(),
   });
   Object.assign(server, { asked: [], answers: {} });
   Object.assign(air, { drops: () => false, heard: [], channels: [] });

@@ -745,6 +745,7 @@ export function start(port: Port): void {
         owner.release();
       }
       const how = await owner.ended;
+      await place.bytes.settled();
       makes &&= how !== "released" && !owner.hasLogin;
       owner = null;
       if (how !== "released" && !makes) {
