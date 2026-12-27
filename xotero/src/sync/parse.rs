@@ -4,8 +4,8 @@ use std::collections::HashSet;
 use sha2::{Digest as _, Sha256};
 
 use super::model::{
-    Body, Creation, Creator, Field, FileRef, Kind, Needs, Rule, Sent, Stored, Target, Value, Write,
-    FILE, PARENT, TEXT, TRASHED,
+    Body, Change, Creation, Creator, Field, FileRef, Kind, Needs, Rename, Rule, Sent, Stored,
+    Target, Unfit, Value, Write, FILE, PARENT, TEXT, TRASHED,
 };
 use super::schema;
 use crate::domain::{CommandId, Digest, Epoch, RecordId};
@@ -114,54 +114,65 @@ struct Raw {
     id: String,
     #[serde(rename = "type")]
     kind: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "given")]
     item: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "given")]
     note: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "given")]
     attachment: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "given")]
     annotation: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "given")]
     collection: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "given")]
     record: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "given")]
     other: Option<String>,
     #[serde(default, deserialize_with = "given")]
     parent: Option<Option<String>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "given")]
     field: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "given")]
     tag: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "second_cell")]
+    to: Option<String>,
+    #[serde(default, deserialize_with = "given")]
+    to_base: Option<Option<String>>,
+    #[serde(default, deserialize_with = "given")]
     value: Option<Value>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "given")]
     text: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "given")]
     present: Option<bool>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "given")]
     trashed: Option<bool>,
     #[serde(default, deserialize_with = "given")]
     color: Option<Option<String>>,
     #[serde(default, deserialize_with = "given")]
     base: Option<Option<String>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "given")]
     values: Option<Values>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "given")]
     sha256: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "given")]
     size: Option<u64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "given")]
     filename: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "given")]
     content_type: Option<String>,
 }
 
-fn given<'de, D: serde::Deserializer<'de>>(
+pub fn given<'de, T: serde::Deserialize<'de>, D: serde::Deserializer<'de>>(
     deserializer: D,
-) -> Result<Option<Option<String>>, D::Error> {
-    <Option<String> as serde::Deserialize>::deserialize(deserializer).map(Some)
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
+}
+
+fn second_cell<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    charge()?;
+    <String as serde::Deserialize>::deserialize(deserializer).map(Some)
 }
 
 impl<'de> serde::Deserialize<'de> for Value {
@@ -276,6 +287,20 @@ pub fn name(text: &str) -> Result<(), Rule> {
     (text.len() <= MAX_NAME).then_some(()).ok_or(Rule::Limit)
 }
 
+fn two_names(tag: &str, to: &str) -> Result<(), Rule> {
+    name(tag)?;
+    name(to)?;
+    (tag != to).then_some(()).ok_or(Rule::Field)
+}
+
+fn change(field: Field, value: Stored, sent_base: Option<String>) -> Result<Change, Rule> {
+    Ok(Change {
+        field,
+        value,
+        base: base(sent_base)?,
+    })
+}
+
 fn kind_of(name: &str) -> Option<Kind> {
     Kind::ALL.into_iter().find(|kind| kind.name() == name)
 }
@@ -297,9 +322,36 @@ fn only(kind: Kind) -> &'static [Kind] {
     }
 }
 
+fn named(kind: &str, raw: &Raw) -> (Vec<CommandId>, Vec<RecordId>) {
+    let created = kind.strip_suffix(".create");
+    let parent = raw.parent.as_ref().and_then(Option::as_deref);
+    let records = [
+        ("item", &raw.item),
+        ("note", &raw.note),
+        ("attachment", &raw.attachment),
+        ("annotation", &raw.annotation),
+        ("collection", &raw.collection),
+        ("record", &raw.record),
+        ("other", &raw.other),
+    ]
+    .into_iter()
+    .filter(|(key, _)| Some(*key) != created)
+    .filter_map(|(_, held)| held.as_deref())
+    .chain(parent)
+    .filter_map(RecordId::parse)
+    .collect();
+    let bases = [&raw.base, &raw.to_base]
+        .into_iter()
+        .filter_map(|held| held.as_ref()?.as_deref())
+        .filter_map(CommandId::parse)
+        .collect();
+    (bases, records)
+}
+
 fn sent(mut raw: Raw) -> Result<Sent, Unread> {
     let id = std::mem::take(&mut raw.id);
     let kind = std::mem::take(&mut raw.kind);
+    let (bases, records) = named(&kind, &raw);
     let mut print = Print::of(&kind);
     let body = shape(&kind, &mut raw, &mut print)?;
     let Raw {
@@ -315,6 +367,8 @@ fn sent(mut raw: Raw) -> Result<Sent, Unread> {
         parent: None,
         field: None,
         tag: None,
+        to: None,
+        to_base: None,
         value: None,
         text: None,
         present: None,
@@ -333,7 +387,11 @@ fn sent(mut raw: Raw) -> Result<Sent, Unread> {
     Ok(Sent {
         id,
         fingerprint: print.done(),
-        body,
+        body: body.map_err(|rule| Unfit {
+            rule,
+            bases,
+            records,
+        }),
     })
 }
 
@@ -359,10 +417,11 @@ fn flag(slot: &mut Option<bool>, print: &mut Print) -> Result<bool, Unread> {
     Ok(flag)
 }
 
-pub const COMMANDS: [(&str, &str); 18] = [
+pub const COMMANDS: [(&str, &str); 20] = [
     ("item", "create"),
     ("item", "set"),
     ("item", "tag"),
+    ("item", "retag"),
     ("item", "collect"),
     ("item", "link"),
     ("note", "create"),
@@ -378,6 +437,7 @@ pub const COMMANDS: [(&str, &str); 18] = [
     ("record", "move"),
     ("record", "purge"),
     ("tag", "color"),
+    ("tag", "recolor"),
 ];
 
 fn listed(kind: &str) -> Option<(&'static str, &'static str)> {
@@ -520,6 +580,26 @@ fn shape(kind: &str, raw: &mut Raw, print: &mut Print) -> Result<Result<Body, Ru
                 ))
             })())
         }
+        (Some(Kind::Item), _, "retag") => {
+            let id = text(&mut raw.item, print)?;
+            let tag = text(&mut raw.tag, print)?;
+            let to = text(&mut raw.to, print)?;
+            let sent_base = need(raw.base.take())?;
+            let sent_to_base = need(raw.to_base.take())?;
+            Ok((|| {
+                two_names(&tag, &to)?;
+                Ok(Body::Rename(Rename {
+                    target: Target::Record {
+                        id: record(&id)?,
+                        kinds: ITEMS,
+                    },
+                    changes: [
+                        change(Field::tag(&tag), Stored::flag(false), sent_base)?,
+                        change(Field::tag(&to), Stored::flag(true), sent_to_base)?,
+                    ],
+                }))
+            })())
+        }
         (Some(Kind::Item), _, "collect") => {
             let id = text(&mut raw.item, print)?;
             let collection = text(&mut raw.collection, print)?;
@@ -606,6 +686,28 @@ fn shape(kind: &str, raw: &mut Raw, print: &mut Print) -> Result<Result<Body, Ru
                     record: record(&id)?,
                     digest: hex(&digest).ok_or(Rule::Base)?,
                 })
+            })())
+        }
+        (None, "tag", "recolor") => {
+            let tag = text(&mut raw.tag, print)?;
+            let to = text(&mut raw.to, print)?;
+            let color = need(need(raw.color.take())?)?;
+            let json = serde_json::to_string(&color).map_err(|_| Unread::Malformed)?;
+            print.part(json.as_bytes());
+            let sent_base = need(raw.base.take())?;
+            let sent_to_base = need(raw.to_base.take())?;
+            Ok((|| {
+                two_names(&tag, &to)?;
+                if !hex_color(&color) {
+                    return Err(Rule::Value);
+                }
+                Ok(Body::Rename(Rename {
+                    target: Target::Library,
+                    changes: [
+                        change(Field::color(&tag), Stored::json("null"), sent_base)?,
+                        change(Field::color(&to), Stored::json(json), sent_to_base)?,
+                    ],
+                }))
             })())
         }
         (None, "tag", "color") => {
@@ -733,11 +835,29 @@ pub(crate) mod tests {
     }
 
     fn rule(command: serde_json::Value) -> Option<Rule> {
-        one(command).expect("the command is read").body.err()
+        let sent = one(command).expect("the command is read");
+        sent.body.err().map(|unfit| unfit.rule)
     }
 
     fn set(field: &str, value: serde_json::Value) -> serde_json::Value {
         json!({"id": ID, "type": "item.set", "item": ITEM, "field": field, "value": value, "base": null})
+    }
+
+    fn retag() -> serde_json::Value {
+        json!({"id": ID, "type": "item.retag", "item": ITEM, "tag": "ice", "to": "snow", "base": null, "to_base": null})
+    }
+
+    fn recolor() -> serde_json::Value {
+        json!({"id": ID, "type": "tag.recolor", "tag": "ice", "to": "snow", "color": "#ff8800", "base": null, "to_base": null})
+    }
+
+    fn with(
+        mut command: serde_json::Value,
+        key: &str,
+        value: serde_json::Value,
+    ) -> serde_json::Value {
+        command[key] = value;
+        command
     }
 
     #[test]
@@ -752,6 +872,9 @@ pub(crate) mod tests {
             json!({"epoch": EPOCH, "commands": [set("title", json!(7))]}),
             json!({"epoch": EPOCH, "commands": [{"id": ID, "type": "item.set", "item": ITEM, "field": "title", "value": "A"}]}),
             json!({"epoch": EPOCH, "commands": [{"id": ID, "type": "item.tag", "item": ITEM, "tag": "a", "present": true, "base": null, "field": "title"}]}),
+            json!({"epoch": EPOCH, "commands": [with(retag(), "to", json!(null))]}),
+            json!({"epoch": EPOCH, "commands": [with(retag(), "to_base", json!(7))]}),
+            json!({"epoch": EPOCH, "commands": [with(recolor(), "color", json!(null))]}),
         ] {
             assert_eq!(
                 batch(body.to_string().as_bytes()).err(),
@@ -760,6 +883,58 @@ pub(crate) mod tests {
             );
         }
         assert_eq!(batch(b"{").err(), Some(Unread::Malformed));
+    }
+
+    #[test]
+    fn a_key_that_holds_null_is_a_key_of_the_command() {
+        let tagged = json!({"id": ID, "type": "item.tag", "item": ITEM, "tag": "ice", "present": true, "base": null});
+        let author = |more: &str| {
+            let mut creator = json!({"role": "author", "family": "Doe"});
+            creator[more] = json!(null);
+            set("creators", json!([creator]))
+        };
+        for (command, key) in [
+            (retag(), "present"),
+            (retag(), "color"),
+            (retag(), "parent"),
+            (recolor(), "item"),
+            (recolor(), "value"),
+            (tagged.clone(), "to"),
+            (tagged.clone(), "to_base"),
+            (tagged.clone(), "field"),
+            (tagged.clone(), "values"),
+            (tagged, "size"),
+        ] {
+            assert_eq!(one(command.clone()).err(), None, "{command}");
+            let more = with(command, key, json!(null));
+            assert_eq!(one(more).err(), Some(Unread::Malformed), "{key}");
+        }
+        assert_eq!(
+            rule(set(
+                "creators",
+                json!([{"role": "author", "family": "Doe"}])
+            )),
+            None
+        );
+        for key in ["given", "name", "role"] {
+            assert_eq!(one(author(key)).err(), Some(Unread::Malformed), "{key}");
+        }
+        for (key, whole) in [("base", retag()), ("to_base", retag()), ("base", recolor())] {
+            assert_eq!(rule(with(whole, key, json!(null))), None, "{key}");
+        }
+        for (whole, texts) in [
+            (retag(), ["item", "tag", "to"]),
+            (recolor(), ["tag", "to", "color"]),
+        ] {
+            for (key, value) in texts.map(|key| (key, json!(null))) {
+                let unread = one(with(whole.clone(), key, value)).err();
+                assert_eq!(unread, Some(Unread::Malformed), "{key}");
+            }
+            for key in texts.into_iter().chain(["base", "to_base"]) {
+                let unread = one(with(whole.clone(), key, json!(7))).err();
+                assert_eq!(unread, Some(Unread::Malformed), "{key}");
+            }
+        }
     }
 
     #[test]
@@ -874,6 +1049,30 @@ pub(crate) mod tests {
         };
         assert_eq!(read(names(3_999)), Ok(5));
         assert_eq!(read(names(4_000)), Err(Unread::TooLarge));
+        let with = |left: usize, more: Vec<serde_json::Value>| {
+            let mut commands = names(3_999);
+            commands[0]["value"]
+                .as_array_mut()
+                .unwrap()
+                .truncate(3_999 - left);
+            commands.extend(more);
+            read(commands)
+        };
+        assert_eq!(with(2, vec![tag(0), tag(1)]), Ok(7));
+        assert_eq!(with(2, vec![tag(0), tag(1), tag(2)]), Err(Unread::TooLarge));
+        for two_cells in [retag(), recolor()] {
+            assert_eq!(with(2, vec![two_cells.clone()]), Ok(6), "{two_cells}");
+            assert_eq!(
+                with(1, vec![two_cells.clone()]),
+                Err(Unread::TooLarge),
+                "{two_cells}"
+            );
+            assert_eq!(
+                with(2, vec![two_cells.clone(), tag(0)]),
+                Err(Unread::TooLarge),
+                "{two_cells}"
+            );
+        }
     }
 
     #[test]
@@ -895,6 +1094,84 @@ pub(crate) mod tests {
             created(json!({"title": "A", "date": "2020"})),
             created(json!({"date": "2020", "title": "A"}))
         );
+    }
+
+    #[test]
+    fn the_fingerprint_of_a_rename_tells_both_names_and_the_colour_and_ignores_both_bases() {
+        let print = |command: serde_json::Value| one(command).unwrap().fingerprint;
+        for whole in [retag(), recolor()] {
+            let first = print(whole.clone());
+            let based = with(
+                with(whole.clone(), "base", json!(ID)),
+                "to_base",
+                json!(ITEM),
+            );
+            assert_eq!(print(based), first);
+            for key in ["tag", "to"] {
+                assert_ne!(print(with(whole.clone(), key, json!("hail"))), first);
+            }
+            let back = with(with(whole, "tag", json!("snow")), "to", json!("ice"));
+            assert_ne!(print(back), first);
+        }
+        let other = with(
+            retag(),
+            "item",
+            json!("0193a1b2-0000-7000-8000-000000000002"),
+        );
+        assert_ne!(print(other), print(retag()));
+        let blue = with(recolor(), "color", json!("#0000ff"));
+        assert_ne!(print(blue), print(recolor()));
+    }
+
+    #[test]
+    fn a_rename_names_two_tags_that_differ_and_two_bases() {
+        for (key, value, expected) in [
+            ("to", json!("ice"), Rule::Field),
+            ("to", json!(""), Rule::Field),
+            ("tag", json!("a\nb"), Rule::Field),
+            ("tag", json!("a".repeat(MAX_NAME + 1)), Rule::Limit),
+            ("to", json!("a".repeat(MAX_NAME + 1)), Rule::Limit),
+            ("base", json!("one"), Rule::Base),
+            ("to_base", json!("one"), Rule::Base),
+        ] {
+            for whole in [retag(), recolor()] {
+                assert_eq!(rule(whole.clone()), None);
+                let command = with(whole, key, value.clone());
+                assert_eq!(rule(command), Some(expected), "{key} {value}");
+            }
+        }
+        let longest = json!("a".repeat(MAX_NAME));
+        assert_eq!(rule(with(retag(), "to", longest)), None);
+        assert_eq!(
+            rule(with(retag(), "item", json!("one"))),
+            Some(Rule::Record)
+        );
+        for colour in ["red", "#FF8800", "#ff880"] {
+            assert_eq!(
+                rule(with(recolor(), "color", json!(colour))),
+                Some(Rule::Value),
+                "{colour}"
+            );
+        }
+    }
+
+    #[test]
+    fn two_names_are_one_when_their_decoded_texts_have_the_same_bytes() {
+        let read = |tag: &str, to: &str| {
+            let body = format!(
+                r#"{{"epoch":"{EPOCH}","commands":[{{"id":"{ID}","type":"item.retag","item":"{ITEM}","tag":"{tag}","to":"{to}","base":null,"to_base":null}}]}}"#
+            );
+            let sent = batch(body.as_bytes()).expect("read").commands.remove(0);
+            sent.body.err().map(|unfit| unfit.rule)
+        };
+        let escape = |code: &str| format!("{}u{code}", '\\');
+        let i = format!("{}ce", escape("0069"));
+        assert_eq!(read(&i, "ice"), Some(Rule::Field));
+        assert_eq!(read("\u{e9}", &escape("00e9")), Some(Rule::Field));
+        assert_eq!(read("Ice", "ice"), None);
+        assert_eq!(read("ice", "ice "), None);
+        let combined = format!("e{}", escape("0301"));
+        assert_eq!(read(&escape("00e9"), &combined), None);
     }
 
     fn file(change: impl Fn(&mut serde_json::Value)) -> serde_json::Value {

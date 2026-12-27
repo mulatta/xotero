@@ -137,13 +137,18 @@ async fn changes_records(desk: &Desk, shelf: &Shelf) -> Verdict {
         "yes" => (item.as_str(), digest_of(desk, &item).await),
         _ => (shelf.item.as_str(), NO_DIGEST.to_owned()),
     };
+    let renamed = json!({"id": id(), "type": "item.retag", "item": target, "tag": "ice", "to": "snow", "base": null, "to_base": null});
+    let renamed = outcome(desk, renamed).await;
+    let (from, to) = (format!("ice {item}"), format!("snow {item}"));
+    let recoloured = json!({"id": id(), "type": "tag.recolor", "tag": from, "to": to, "color": "#ff8800", "base": null, "to_base": null});
+    let recoloured = outcome(desk, recoloured).await;
     let trashed = outcome(desk, trash(&id(), target, true, None)).await;
     let cells = match trashed {
         "yes" => digest_of(desk, target).await,
         _ => cells,
     };
     let purged = outcome(desk, purge(&id(), target, &cells)).await;
-    one(&[created, trashed, purged])
+    one(&[created, renamed, recoloured, trashed, purged])
 }
 
 async fn digest_of(desk: &Desk, record: &str) -> String {

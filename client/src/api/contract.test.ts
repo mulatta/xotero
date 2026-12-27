@@ -84,6 +84,7 @@ const commands: Commands = {
   "item.create": { item: record, values: fields.item },
   "item.set": { item: record, field: "creators", value: creators, base },
   "item.tag": { item: record, tag: "to read", present: true, base: null },
+  "item.retag": { item: record, tag: "to read", to: "read", base, to_base: null },
   "item.collect": { item: record, collection: other, present: true, base: null },
   "item.link": { item: record, other, present: false, base },
   "note.create": { note: record, parent: other, values: fields.note },
@@ -106,6 +107,7 @@ const commands: Commands = {
   "record.move": { record, parent: other, base },
   "record.purge": { record, base: "cd".repeat(32) as PurgeDigest },
   "tag.color": { tag: "to read", color: "#ff8800", base: null },
+  "tag.recolor": { tag: "to read", to: "read", color: "#ff8800", base, to_base: null },
 };
 
 const outcomes: { [R in Outcome["result"]]: Extract<Outcome, { result: R }> } = {

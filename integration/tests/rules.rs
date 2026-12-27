@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use crate::{changes, commands, tickets, traces};
+use crate::{changes, commands, retag, tickets, traces};
 
 pub enum Side {
     Server(&'static [fn()]),
@@ -56,6 +56,21 @@ pub const RULES: &[(&str, Side)] = &[
         Side::Server(&[
             commands::an_equal_value_is_applied_with_the_version_of_the_cell,
             traces::edit_on_equal,
+        ]),
+    ),
+    (
+        "renameIsWhole",
+        Side::Server(&[
+            retag::a_rename_is_a_conflict_and_writes_neither_cell_when_one_cell_fits_no_base,
+            traces::rename_refused_whole,
+        ]),
+    ),
+    (
+        "renameWritesEqual",
+        Side::Server(&[
+            retag::a_rename_on_stale_bases_writes_both_cells_when_they_hold_its_values,
+            retag::another_account_takes_the_new_name_off_before_the_rename_and_after_it,
+            traces::late_removal,
         ]),
     ),
     (
@@ -606,12 +621,131 @@ pub const TRACES: &[(&str, Replay)] = &[
         "ownTextStaysTest",
         Replay::Server(&[traces::own_text_stays]),
     ),
+    ("renameTest", Replay::Server(&[traces::rename])),
+    (
+        "renameRefusedWholeTest",
+        Replay::Server(&[traces::rename_refused_whole]),
+    ),
+    (
+        "renameRefusalLostTest",
+        Replay::Server(&[traces::rename_refused_whole]),
+    ),
+    (
+        "renameFromOldDialogTest",
+        Replay::Server(&[traces::rename_refused_whole]),
+    ),
+    (
+        "renameFromOldDialogOldNameTest",
+        Replay::Server(&[traces::rename_refused_whole]),
+    ),
+    ("lateRemovalTest", Replay::Server(&[traces::late_removal])),
+    ("renameTwiceTest", Replay::Server(&[traces::rename_twice])),
+    (
+        "nameTakenOffTest",
+        Replay::Server(&[traces::name_taken_off]),
+    ),
+    (
+        "nameTakenOffAfterRewriteTest",
+        Replay::Server(&[traces::name_taken_off_after_rewrite]),
+    ),
+    (
+        "renameProvedByNewNameTest",
+        Replay::Server(&[traces::rename_proved_by_new_name]),
+    ),
+    (
+        "renameProvedByRemovalTest",
+        Replay::Server(&[traces::rename_proved_by_removal]),
+    ),
+    (
+        "renameProvedThroughRemovalTest",
+        Replay::Server(&[traces::rename_proved_through_removal]),
+    ),
+    (
+        "renameProvedAfterBothCellsChangedTest",
+        Replay::Server(&[traces::rename_proved_after_both_cells_changed]),
+    ),
+    (
+        "renameUnprovedWhenNewNameChangedTest",
+        Replay::Server(&[traces::rename_unproved_when_new_name_changed]),
+    ),
+    (
+        "equalEditOnTheCopyTest",
+        Replay::Server(&[traces::equal_edit_on_the_copy]),
+    ),
+    (
+        "answerAfterWholePageTest",
+        Replay::Server(&[traces::answer_after_whole_page]),
+    ),
+    (
+        "laterEditInTheAnswerTest",
+        Replay::Server(&[traces::later_edit_in_the_answer]),
+    ),
+    (
+        "renameEarlyThenLateTest",
+        Replay::Server(&[traces::rename_early_then_late]),
+    ),
+    (
+        "equalEditAfterRenameTest",
+        Replay::Server(&[traces::equal_edit_after_rename]),
+    ),
+    (
+        "renameProvesNoBaseTest",
+        Replay::Server(&[traces::rename_proves_no_base]),
+    ),
+    (
+        "renameBackHidesAppliedTest",
+        Replay::Server(&[traces::rename_back_hides_applied]),
+    ),
+    (
+        "halfRenameUnderLaterEditTest",
+        Replay::Server(&[traces::half_rename_under_later_edit]),
+    ),
+    (
+        "renameThatWritesNothingTest",
+        Replay::Server(&[traces::rename_twice]),
+    ),
+    (
+        "renameIsNotReplacedTest",
+        Replay::Server(&[traces::rename_is_not_replaced]),
+    ),
+    (
+        "renameHeldBehindNewNameTest",
+        Replay::Server(&[traces::rename_held_behind_new_name]),
+    ),
+    ("renameOnBaseAsideTest", Replay::Client),
+    ("renameFromSecondTabTest", Replay::Client),
 ];
 
-const WITHOUT_A_TWIN: &[(&str, &str)] = &[(
-    "replace",
-    "the client takes the first edit back before it sends one, so the server gets a single edit",
-)];
+const NO_RENAME_YET: &str =
+    "the model server of the client decides no rename until the client sends one";
+
+const WITHOUT_A_TWIN: &[(&str, &str)] = &[
+    (
+        "replace",
+        "the client takes the first edit back before it sends one, so the server gets a single edit",
+    ),
+    ("rename", NO_RENAME_YET),
+    ("rename_refused_whole", NO_RENAME_YET),
+    ("late_removal", NO_RENAME_YET),
+    ("rename_twice", NO_RENAME_YET),
+    ("name_taken_off", NO_RENAME_YET),
+    ("name_taken_off_after_rewrite", NO_RENAME_YET),
+    ("rename_proved_by_new_name", NO_RENAME_YET),
+    ("rename_proved_by_removal", NO_RENAME_YET),
+    ("rename_proved_through_removal", NO_RENAME_YET),
+    ("rename_proved_after_both_cells_changed", NO_RENAME_YET),
+    ("rename_unproved_when_new_name_changed", NO_RENAME_YET),
+    ("equal_edit_on_the_copy", NO_RENAME_YET),
+    ("answer_after_whole_page", NO_RENAME_YET),
+    ("later_edit_in_the_answer", NO_RENAME_YET),
+    ("rename_early_then_late", NO_RENAME_YET),
+    ("equal_edit_after_rename", NO_RENAME_YET),
+    ("half_rename_under_later_edit", NO_RENAME_YET),
+    ("rename_proves_no_base", NO_RENAME_YET),
+    ("rename_back_hides_applied", NO_RENAME_YET),
+    ("rename_is_not_replaced", NO_RENAME_YET),
+    ("rename_held_behind_new_name", NO_RENAME_YET),
+];
 
 fn rules_of_the_model() -> BTreeSet<&'static str> {
     let spec = include_str!("../../spec/sync.qnt");
@@ -679,7 +813,7 @@ fn every_rule_of_the_model_has_a_side_and_a_test() {
     let client = RULES
         .iter()
         .filter(|(_, side)| matches!(side, Side::Client(_)));
-    assert_eq!((server.count(), client.count()), (23, 31));
+    assert_eq!((server.count(), client.count()), (25, 31));
 }
 
 #[test]
@@ -708,7 +842,7 @@ fn every_trace_of_the_model_is_replayed_or_left_to_the_client() {
     let left = TRACES
         .iter()
         .filter(|(_, replay)| matches!(replay, Replay::Client));
-    assert_eq!(left.count(), 1);
+    assert_eq!(left.count(), 3);
 }
 
 #[test]

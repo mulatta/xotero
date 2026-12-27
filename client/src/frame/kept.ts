@@ -127,6 +127,8 @@ export function lineOf({ command, server, entry }: KeptEdit, names: Names): Line
         command.present ? values.added : values.removed,
         flag(present, values.there, values.notThere),
       );
+    case "item.retag":
+      return plainLine(what.tag(plain(command.to, TITLE), named), values.added, null);
     case "item.collect":
       return plainLine(
         what.collect(named, other(command.collection)),
@@ -167,6 +169,8 @@ export function lineOf({ command, server, entry }: KeptEdit, names: Names): Line
         ofTag(command.color),
         present === undefined ? null : ofTag(present),
       );
+    case "tag.recolor":
+      return plainLine(what.color(plain(command.to, TITLE)), ofTag(command.color), null);
     case "attachment.set_file":
       return plainLine(what.file(named), command.filename, null);
     case "item.create":

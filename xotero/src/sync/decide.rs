@@ -4,7 +4,8 @@ use sha2::{Digest as _, Sha256};
 
 use super::model::{
     stamp, Body, Creation, Decision, Field, FileRef, Final, Home, Kind, Millis, Needs, Number,
-    Rule, Sent, Stored, Target, Write, AHEAD, KEPT, PARENT, PURGED, TRASHED, URL, VALID,
+    Rename, Rule, Sent, Stored, Target, Unfit, Write, AHEAD, KEPT, PARENT, PURGED, TRASHED, URL,
+    VALID,
 };
 use crate::domain::{CommandId, Digest, RecordId, UploadId, UserId};
 use crate::limits::MAX_CELLS_READ;
@@ -85,6 +86,29 @@ impl Wanted {
         });
         self.under.push(record);
     }
+
+    fn target(&mut self, target: &Target, library: RecordId, adds: bool) -> RecordId {
+        match *target {
+            Target::Library => library,
+            Target::Record { id, .. } => {
+                self.life(id);
+                if adds && id != library {
+                    self.room(id);
+                }
+                id
+            }
+        }
+    }
+
+    fn cell(&mut self, record: RecordId, field: &Field, value: &Stored, base: Option<CommandId>) {
+        self.cells.push(WantedCell {
+            record,
+            field: field.clone(),
+            base,
+            always: field.as_str() == PARENT,
+            bytes: value.as_str().len(),
+        });
+    }
 }
 
 fn links(field: &Field, value: &Stored) -> bool {
@@ -108,23 +132,8 @@ pub fn wanted(sent: &[Sent], library: RecordId) -> Wanted {
                 }
             }
             Ok(Body::Write(write)) => {
-                let record = match write.target {
-                    Target::Library => library,
-                    Target::Record { id, .. } => {
-                        wanted.life(id);
-                        if write.base.is_none() && id != library {
-                            wanted.room(id);
-                        }
-                        id
-                    }
-                };
-                wanted.cells.push(WantedCell {
-                    record,
-                    field: write.field.clone(),
-                    base: write.base,
-                    always: write.field.as_str() == PARENT,
-                    bytes: write.value.as_str().len(),
-                });
+                let record = wanted.target(&write.target, library, write.base.is_none());
+                wanted.cell(record, &write.field, &write.value, write.base);
                 if let Some(file) = &write.file {
                     wanted.filed.push(record);
                     wanted.digests.push(file.digest.clone());
@@ -151,6 +160,13 @@ pub fn wanted(sent: &[Sent], library: RecordId) -> Wanted {
                     }
                     Some(Needs::Collection(other) | Needs::Item(other)) => wanted.life(other),
                     None => {}
+                }
+            }
+            Ok(Body::Rename(rename)) => {
+                let adds = rename.changes.iter().any(|change| change.base.is_none());
+                let record = wanted.target(&rename.target, library, adds);
+                for change in &rename.changes {
+                    wanted.cell(record, &change.field, &change.value, change.base);
                 }
             }
             Ok(Body::Purge { record, .. }) => wanted.whole.push(*record),
@@ -212,6 +228,14 @@ enum Life {
     Absent,
     Purged,
     Live(Kind),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Fit {
+    Adds,
+    Follows,
+    Holds { number: Number, version: CommandId },
+    Differs,
 }
 
 pub struct Seen {
@@ -342,11 +366,35 @@ impl Seen {
         self.written.insert(key);
     }
 
-    fn full(&self, record: RecordId, field: &Field) -> bool {
+    fn home(&self, target: &Target, library: RecordId) -> Result<(RecordId, Home), Final> {
+        match *target {
+            Target::Library => Ok((library, Home::Library)),
+            Target::Record { id, kinds } => match self.life(id) {
+                Life::Absent | Life::Purged => Err(Final::Gone),
+                Life::Live(kind) if !kinds.contains(&kind) => Err(Final::Invalid(Rule::Kind)),
+                Life::Live(kind) => Ok((id, Home::Record(kind))),
+            },
+        }
+    }
+
+    fn fit(&self, record: RecordId, field: &Field, value: &Stored, base: Option<CommandId>) -> Fit {
+        match self.cells.get(&(record, field.clone())) {
+            None if base.is_none() => Fit::Adds,
+            None => Fit::Differs,
+            Some(cell) if Some(cell.version) == base => Fit::Follows,
+            Some(cell) if cell.value.as_ref() == Some(value) => Fit::Holds {
+                number: cell.number,
+                version: cell.version,
+            },
+            Some(_) => Fit::Differs,
+        }
+    }
+
+    fn full(&self, record: RecordId, adds: &[&Field]) -> bool {
         let trashed = Field::listed(TRASHED);
-        let kept = *field != trashed && !self.cells.contains_key(&(record, trashed));
+        let kept = !adds.contains(&&trashed) && !self.cells.contains_key(&(record, trashed));
         let held = self.held.get(&record).copied().unwrap_or(0);
-        held + 1 + usize::from(kept) > MAX_CELLS_READ
+        held + adds.len() + usize::from(kept) > MAX_CELLS_READ
     }
 
     fn inside(&self, mut at: RecordId, record: RecordId) -> bool {
@@ -420,13 +468,9 @@ impl Seen {
     }
 
     fn write(&mut self, id: CommandId, write: &Write, library: RecordId) -> Final {
-        let (record, home) = match write.target {
-            Target::Library => (library, Home::Library),
-            Target::Record { id, kinds } => match self.life(id) {
-                Life::Absent | Life::Purged => return Final::Gone,
-                Life::Live(kind) if !kinds.contains(&kind) => return Final::Invalid(Rule::Kind),
-                Life::Live(kind) => (id, Home::Record(kind)),
-            },
+        let (record, home) = match self.home(&write.target, library) {
+            Ok(found) => found,
+            Err(refusal) => return refusal,
         };
         let held = self.cells.get(&(record, write.field.clone()));
         let stays = held.is_some_and(|cell| cell.value.as_ref() == Some(&write.value));
@@ -461,35 +505,53 @@ impl Seen {
         }
         let lost =
             write.file.is_some() && self.shelf.own.get(&record).is_some_and(|own| own.missing);
-        match self.cells.get(&(record, write.field.clone())) {
-            Some(cell) if Some(cell.version) != write.base => {
-                if cell.value.as_ref() == Some(&write.value) && !lost {
-                    Final::Applied {
-                        number: cell.number,
-                        version: cell.version,
-                    }
-                } else {
-                    Final::Conflict
-                }
+        let fit = self.fit(record, &write.field, &write.value, write.base);
+        match fit {
+            Fit::Holds { number, version } if !lost => return Final::Applied { number, version },
+            Fit::Holds { .. } | Fit::Differs => return Final::Conflict,
+            Fit::Adds | Fit::Follows => {}
+        }
+        let bound = matches!(home, Home::Record(_));
+        if bound && fit == Fit::Adds && self.full(record, &[&write.field]) {
+            return Final::Invalid(Rule::Cells);
+        }
+        if let Some(file) = &write.file {
+            if let Err(refusal) = self.attach(record, file) {
+                return refusal;
             }
-            None if write.base.is_some() => Final::Conflict,
-            held => {
-                let bound = matches!(home, Home::Record(_));
-                if bound && held.is_none() && self.full(record, &write.field) {
-                    return Final::Invalid(Rule::Cells);
-                }
-                if let Some(file) = &write.file {
-                    if let Err(refusal) = self.attach(record, file) {
-                        return refusal;
-                    }
-                }
-                let number = self.next();
-                self.put(record, write.field.clone(), home, write.value.clone(), id);
-                Final::Applied {
-                    number,
-                    version: id,
-                }
+        }
+        let number = self.next();
+        self.put(record, write.field.clone(), home, write.value.clone(), id);
+        Final::Applied {
+            number,
+            version: id,
+        }
+    }
+
+    fn rename(&mut self, id: CommandId, rename: &Rename, library: RecordId) -> Final {
+        let (record, home) = match self.home(&rename.target, library) {
+            Ok(found) => found,
+            Err(refusal) => return refusal,
+        };
+        let mut adds = Vec::new();
+        for change in &rename.changes {
+            match self.fit(record, &change.field, &change.value, change.base) {
+                Fit::Differs => return Final::Conflict,
+                Fit::Adds => adds.push(&change.field),
+                Fit::Follows | Fit::Holds { .. } => {}
             }
+        }
+        let bound = matches!(home, Home::Record(_));
+        if bound && !adds.is_empty() && self.full(record, &adds) {
+            return Final::Invalid(Rule::Cells);
+        }
+        let number = self.next();
+        for change in &rename.changes {
+            self.put(record, change.field.clone(), home, change.value.clone(), id);
+        }
+        Final::Applied {
+            number,
+            version: id,
         }
     }
 
@@ -616,12 +678,16 @@ struct Chain {
 }
 
 impl Chain {
-    fn leans(&self, body: &Body, seen: &Seen) -> bool {
+    fn leans(&self, body: &Result<Body, Unfit>, seen: &Seen) -> bool {
         match body {
-            Body::Create(creation) => creation
+            Err(unfit) => {
+                let on_early = unfit.bases.iter().any(|base| self.early.contains(base));
+                on_early || unfit.records.iter().any(|id| self.unborn.contains(id))
+            }
+            Ok(Body::Create(creation)) => creation
                 .parent
                 .is_some_and(|parent| self.unborn.contains(&parent)),
-            Body::Write(write) => {
+            Ok(Body::Write(write)) => {
                 let on_early = write.base.is_some_and(|base| self.early.contains(&base));
                 let in_unborn =
                     matches!(write.target, Target::Record { id, .. } if self.unborn.contains(&id));
@@ -633,7 +699,17 @@ impl Chain {
                 };
                 on_early || in_unborn || names_unborn
             }
-            Body::Purge { record, .. } => {
+            Ok(Body::Rename(rename)) => {
+                let on_early = rename
+                    .changes
+                    .iter()
+                    .filter_map(|change| change.base)
+                    .any(|base| self.early.contains(&base));
+                let in_unborn =
+                    matches!(rename.target, Target::Record { id, .. } if self.unborn.contains(&id));
+                on_early || in_unborn
+            }
+            Ok(Body::Purge { record, .. }) => {
                 if self.touched.is_empty() {
                     return false;
                 }
@@ -650,7 +726,7 @@ impl Chain {
         }
     }
 
-    fn note(&mut self, id: CommandId, body: &Result<Body, Rule>, seen: &Seen) {
+    fn note(&mut self, id: CommandId, body: &Result<Body, Unfit>, seen: &Seen) {
         self.early.insert(id);
         match body {
             Ok(Body::Create(creation)) => {
@@ -670,8 +746,14 @@ impl Chain {
                     self.enters.push((*id, *parent));
                 }
             }
+            Ok(Body::Rename(Rename {
+                target: Target::Record { id, .. },
+                ..
+            })) => {
+                self.touched.insert(*id);
+            }
             Ok(Body::Purge { record, .. }) => self.touched.extend(seen.family(*record)),
-            Ok(Body::Write(_)) | Err(_) => {}
+            Ok(Body::Write(_) | Body::Rename(_)) | Err(_) => {}
         }
     }
 }
@@ -702,12 +784,7 @@ pub fn decide(seen: &mut Seen, sent: &[Sent], moment: &Moment) -> Vec<Decision> 
             decisions.push(Decision::Unread(Rule::Id));
             continue;
         };
-        if made > now + AHEAD
-            || command
-                .body
-                .as_ref()
-                .is_ok_and(|body| chain.leans(body, seen))
-        {
+        if made > now + AHEAD || chain.leans(&command.body, seen) {
             chain.note(id, &command.body, seen);
             decisions.push(Decision::Early);
             continue;
@@ -717,7 +794,7 @@ pub fn decide(seen: &mut Seen, sent: &[Sent], moment: &Moment) -> Vec<Decision> 
             continue;
         }
         let result = match &command.body {
-            Err(rule) => Final::Invalid(*rule),
+            Err(unfit) => Final::Invalid(unfit.rule),
             Ok(_) if !moment.may_write => Final::Denied,
             Ok(Body::Create(creation)) if creation.record == moment.library => {
                 Final::Invalid(Rule::Record)
@@ -725,6 +802,7 @@ pub fn decide(seen: &mut Seen, sent: &[Sent], moment: &Moment) -> Vec<Decision> 
             Ok(Body::Create(creation)) => seen.create(id, creation),
             Ok(Body::Write(write)) if write.file.is_some() && !moment.may_file => Final::Denied,
             Ok(Body::Write(write)) => seen.write(id, write, moment.library),
+            Ok(Body::Rename(rename)) => seen.rename(id, rename, moment.library),
             Ok(Body::Purge { record, digest }) => seen.purge(id, *record, digest),
         };
         seen.outcomes.insert(
@@ -843,6 +921,13 @@ mod tests {
                 .iter()
                 .map(|byte| format!("{byte:02x}"))
                 .collect()
+        }
+
+        fn held(&self, record: &str, field: &str) -> Option<(String, String)> {
+            let key = (RecordId::parse(record).unwrap(), Field::listed(field));
+            let cell = self.seen.cells.get(&key)?;
+            let value = cell.value.as_ref()?.as_str().to_owned();
+            Some((value, cell.version.to_string()))
         }
 
         fn lives(&self, record: &str) -> bool {
@@ -2076,20 +2161,499 @@ mod tests {
     fn the_cells_of_a_record_are_counted_for_a_write_without_a_base_and_never_those_of_the_library()
     {
         let library = RecordId::parse(LIBRARY).unwrap();
-        let (item, other) = (record(1), record(2));
+        let (item, other, old, new) = (record(1), record(2), record(3), record(4));
+        let seen = v7(T, 5);
         let sent: Vec<Sent> = [
             coloured(&v7(T, 1), "to read"),
             binned(&v7(T, 2), LIBRARY, true, None),
             tagged(&v7(T, 3), &item, "t", true, None),
-            tagged(&v7(T, 4), &other, "t", false, Some(&v7(T, 5))),
+            tagged(&v7(T, 4), &other, "t", false, Some(&seen)),
+            retagged(&v7(T, 6), &other, "t", "u", Some(&seen), Some(&seen)),
+            retagged(&v7(T, 7), &old, "t", "u", None, Some(&seen)),
+            retagged(&v7(T, 8), &new, "t", "u", Some(&seen), None),
+            retagged(&v7(T, 9), LIBRARY, "t", "u", None, None),
+            recoloured(&v7(T, 10), "t", "u", "#ff8800", None, None),
         ]
         .into_iter()
         .map(|command| one(command).expect("the command is read"))
         .collect();
         assert_eq!(
             wanted(&sent, library).counted,
-            [RecordId::parse(&item).unwrap()]
+            [&item, &old, &new].map(|record| RecordId::parse(record).unwrap())
         );
+    }
+
+    fn retagged(
+        id: &str,
+        item: &str,
+        tag: &str,
+        to: &str,
+        base: Option<&str>,
+        to_base: Option<&str>,
+    ) -> Value {
+        json!({"id": id, "type": "item.retag", "item": item, "tag": tag, "to": to, "base": base, "to_base": to_base})
+    }
+
+    fn recoloured(
+        id: &str,
+        tag: &str,
+        to: &str,
+        color: &str,
+        base: Option<&str>,
+        to_base: Option<&str>,
+    ) -> Value {
+        json!({"id": id, "type": "tag.recolor", "tag": tag, "to": to, "color": color, "base": base, "to_base": to_base})
+    }
+
+    fn painted(id: &str, tag: &str, color: &str, base: Option<&str>) -> Value {
+        json!({"id": id, "type": "tag.color", "tag": tag, "color": color, "base": base})
+    }
+
+    const CONFLICT: Decision = Decision::Final(Final::Conflict);
+    const GONE: Decision = Decision::Final(Final::Gone);
+    const DENIED: Decision = Decision::Final(Final::Denied);
+
+    fn with_tag() -> (Library, String, String) {
+        let (mut library, item, _) = with_item();
+        let on = v7(T, 2);
+        assert_eq!(
+            library.one(tagged(&on, &item, "ice", true, None)),
+            applied(2, &on)
+        );
+        (library, item, on)
+    }
+
+    fn cell(value: &str, version: &str) -> Option<(String, String)> {
+        Some((value.to_owned(), version.to_owned()))
+    }
+
+    #[test]
+    fn a_rename_writes_both_cells_under_one_number_with_its_id_as_their_version() {
+        let (mut library, item, on) = with_tag();
+        let (renamed, back) = (v7(T, 3), v7(T, 4));
+        assert_eq!(
+            library.one(retagged(&renamed, &item, "ice", "snow", Some(&on), None)),
+            applied(3, &renamed)
+        );
+        assert_eq!(library.seen.head, Number(3));
+        assert_eq!(library.held(&item, "tag:ice"), cell("false", &renamed));
+        assert_eq!(library.held(&item, "tag:snow"), cell("true", &renamed));
+        assert_eq!(
+            library.send(&[
+                retagged(&back, &item, "snow", "ice", Some(&renamed), Some(&renamed)),
+                tagged(&v7(T, 5), &item, "ice", false, Some(&renamed)),
+            ]),
+            [applied(4, &back), CONFLICT]
+        );
+        assert_eq!(library.held(&item, "tag:ice"), cell("true", &back));
+        assert_eq!(library.held(&item, "tag:snow"), cell("false", &back));
+    }
+
+    #[test]
+    fn a_rename_is_a_conflict_and_writes_neither_cell_when_one_of_them_fits_no_base() {
+        let (mut library, item, on) = with_tag();
+        let (put, taken) = (v7(T, 3), v7(T, 4));
+        library.send(&[
+            tagged(&put, &item, "snow", true, None),
+            tagged(&taken, &item, "snow", false, Some(&put)),
+        ]);
+        for (n, to_base) in [(0, None), (1, Some(put.as_str()))] {
+            let command = retagged(&v7(T, 5 + n), &item, "ice", "snow", Some(&on), to_base);
+            assert_eq!(library.one(command), CONFLICT, "{to_base:?}");
+        }
+        assert_eq!(library.held(&item, "tag:ice"), cell("true", &on));
+        assert_eq!(library.held(&item, "tag:snow"), cell("false", &taken));
+
+        let (off, again) = (v7(T, 7), v7(T, 8));
+        library.send(&[
+            tagged(&off, &item, "ice", false, Some(&on)),
+            tagged(&again, &item, "ice", true, Some(&off)),
+        ]);
+        for (n, base, to_base) in [(0, &on, None), (1, &again, Some(on.as_str()))] {
+            let command = retagged(&v7(T, 9 + n), &item, "ice", "frost", Some(base), to_base);
+            assert_eq!(library.one(command), CONFLICT, "{base} {to_base:?}");
+        }
+        assert_eq!(library.held(&item, "tag:ice"), cell("true", &again));
+        assert_eq!(library.held(&item, "tag:frost"), None);
+        assert_eq!(library.seen.head, Number(6));
+    }
+
+    #[test]
+    fn a_rename_writes_a_cell_that_holds_its_value_so_a_removal_from_before_is_refused() {
+        let (mut library, item, on) = with_tag();
+        let (also, merged, again) = (v7(T, 3), v7(T, 4), v7(T, 6));
+        library.one(tagged(&also, &item, "snow", true, None));
+        assert_eq!(
+            library.one(retagged(&merged, &item, "ice", "snow", Some(&on), None)),
+            applied(4, &merged)
+        );
+        assert_eq!(library.held(&item, "tag:snow"), cell("true", &merged));
+        assert_eq!(
+            library.one(tagged(&v7(T, 5), &item, "snow", false, Some(&also))),
+            CONFLICT
+        );
+        assert_eq!(
+            library.one(retagged(&again, &item, "ice", "snow", Some(&on), None)),
+            applied(5, &again)
+        );
+        assert_eq!(library.held(&item, "tag:ice"), cell("false", &again));
+        assert_eq!(library.held(&item, "tag:snow"), cell("true", &again));
+    }
+
+    #[test]
+    fn a_rename_does_not_need_the_old_name_on_the_item() {
+        let (mut library, item, on) = with_tag();
+        let (hers, his, blind, off, late) = (v7(T, 3), v7(T, 4), v7(T, 5), v7(T, 6), v7(T, 7));
+        assert_eq!(
+            library.send(&[
+                retagged(&hers, &item, "ice", "snow", Some(&on), None),
+                retagged(&his, &item, "ice", "frost", Some(&on), None),
+                retagged(&blind, &item, "hail", "rain", None, None),
+                tagged(&off, &item, "rain", false, Some(&blind)),
+                retagged(&late, &item, "rain", "mist", Some(&blind), None),
+            ]),
+            [
+                applied(3, &hers),
+                applied(4, &his),
+                applied(5, &blind),
+                applied(6, &off),
+                applied(7, &late),
+            ]
+        );
+        for (name, value) in [
+            ("tag:ice", "false"),
+            ("tag:snow", "true"),
+            ("tag:frost", "true"),
+            ("tag:hail", "false"),
+            ("tag:rain", "false"),
+            ("tag:mist", "true"),
+        ] {
+            let held = library.held(&item, name).map(|(value, _)| value);
+            assert_eq!(held.as_deref(), Some(value), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_repeated_rename_gets_its_first_answer_and_its_id_takes_no_other_names() {
+        let (mut library, item, on) = with_tag();
+        let (renamed, back) = (v7(T, 3), v7(T, 4));
+        let first = retagged(&renamed, &item, "ice", "snow", Some(&on), None);
+        assert_eq!(library.one(first.clone()), applied(3, &renamed));
+        library.one(retagged(
+            &back,
+            &item,
+            "snow",
+            "ice",
+            Some(&renamed),
+            Some(&renamed),
+        ));
+        assert_eq!(
+            library.send(&[
+                first.clone(),
+                retagged(&renamed, &item, "ice", "snow", None, Some(&back)),
+            ]),
+            [applied(3, &renamed); 2]
+        );
+        assert_eq!(library.seen.head, Number(4));
+        assert_eq!(library.held(&item, "tag:ice"), cell("true", &back));
+        assert_eq!(library.held(&item, "tag:snow"), cell("false", &back));
+        for other in [
+            retagged(&renamed, &item, "ice", "sleet", Some(&on), None),
+            retagged(&renamed, &item, "hail", "snow", Some(&on), None),
+            retagged(&renamed, &record(2), "ice", "snow", Some(&on), None),
+            tagged(&renamed, &item, "ice", false, Some(&on)),
+            recoloured(&renamed, "ice", "snow", "#ff8800", None, None),
+        ] {
+            assert_eq!(library.one(other), Decision::Unread(Rule::Reused));
+        }
+        library.account = BOB;
+        assert_eq!(library.one(first), Decision::Unread(Rule::Reused));
+    }
+
+    #[test]
+    fn a_rename_needs_room_for_each_cell_that_it_adds() {
+        let (mut library, item, on) = with_tag();
+        holding(&mut library, &item, MAX_CELLS_READ - 2);
+        assert_eq!(
+            library.one(retagged(&v7(T, 9), &item, "hail", "rain", None, None)),
+            FULL
+        );
+        holding(&mut library, &item, MAX_CELLS_READ - 3);
+        let (two, none, bin) = (v7(T, 3), v7(T, 6), v7(T, 7));
+        assert_eq!(
+            library.send(&[
+                retagged(&two, &item, "hail", "rain", None, None),
+                retagged(&v7(T, 4), &item, "fog", "mist", None, None),
+                retagged(&v7(T, 5), &item, "ice", "snow", Some(&on), None),
+                retagged(&none, &item, "rain", "hail", Some(&two), Some(&two)),
+                binned(&bin, &item, true, None),
+                retagged(&v7(T, 8), &item, "ice", "snow", Some(&on), None),
+            ]),
+            [
+                applied(3, &two),
+                FULL,
+                FULL,
+                applied(4, &none),
+                applied(5, &bin),
+                FULL
+            ]
+        );
+        for never in ["tag:fog", "tag:mist", "tag:snow"] {
+            assert_eq!(library.held(&item, never), None, "{never}");
+        }
+        assert_eq!(library.held(&item, "tag:ice"), cell("true", &on));
+    }
+
+    #[test]
+    fn a_rename_leaves_the_cell_that_is_kept_for_the_trash() {
+        let (mut library, item, on) = with_tag();
+        holding(&mut library, &item, MAX_CELLS_READ - 2);
+        let (one, bin, two) = (v7(T, 4), v7(T, 5), v7(T, 6));
+        assert_eq!(
+            library.send(&[
+                retagged(&v7(T, 3), &item, "hail", "rain", None, None),
+                retagged(&one, &item, "ice", "snow", Some(&on), None),
+                binned(&bin, &item, true, None),
+            ]),
+            [FULL, applied(3, &one), applied(4, &bin)]
+        );
+        holding(&mut library, &item, MAX_CELLS_READ - 2);
+        assert_eq!(
+            library.send(&[
+                retagged(&two, &item, "hail", "rain", None, None),
+                retagged(&v7(T, 7), &item, "fog", "mist", None, None),
+            ]),
+            [applied(5, &two), FULL]
+        );
+    }
+
+    #[test]
+    fn a_rename_that_builds_on_an_early_command_is_early_too() {
+        let (mut library, item, on) = with_tag();
+        let (early, born, tint) = (v7(T + 2 * DAY, 3), v7(T + 2 * DAY, 6), v7(T + 2 * DAY, 8));
+        let (back, other, inside, moved) = (v7(T, 4), v7(T, 5), v7(T, 7), v7(T, 9));
+        let new = record(2);
+        let commands = [
+            retagged(&early, &item, "ice", "snow", Some(&on), None),
+            retagged(&back, &item, "snow", "ice", Some(&early), Some(&early)),
+            retagged(&other, &item, "hail", "snow", None, Some(&early)),
+            create(&born, "item", &new, None, json!({})),
+            retagged(&inside, &new, "ice", "snow", None, None),
+            painted(&tint, "ice", "#ff8800", None),
+            recoloured(&moved, "ice", "snow", "#ff8800", Some(&tint), None),
+        ];
+        assert_eq!(library.send(&commands), [Decision::Early; 7]);
+        let digest = library.digest(&[&item]);
+        assert_eq!(
+            library.send(&[commands[0].clone(), purge(&v7(T, 10), &item, &digest)]),
+            [Decision::Early; 2]
+        );
+        assert_eq!(library.seen.head, Number(2));
+        assert_eq!(library.held(&item, "tag:ice"), cell("true", &on));
+        library.now = T + 2 * DAY;
+        assert_eq!(
+            library.send(&commands),
+            [
+                applied(3, &early),
+                applied(4, &back),
+                CONFLICT,
+                applied(5, &born),
+                applied(6, &inside),
+                applied(7, &tint),
+                applied(8, &moved),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_command_that_breaks_a_rule_of_its_form_is_early_when_it_builds_on_an_early_command() {
+        let (mut library, item, on) = with_tag();
+        let (early, born) = (v7(T + 2 * DAY, 3), v7(T + 2 * DAY, 4));
+        let new = record(2);
+        let id = |n: u16| v7(T, 10 + n);
+        let mut no_item = retagged(&id(5), &item, "ice", "snow", Some(&early), None);
+        no_item["item"] = json!("one");
+        let mut no_base = retagged(&id(6), &item, "ice", "snow", None, Some(&early));
+        no_base["base"] = json!("yesterday");
+        let unknown = json!({"id": id(8), "type": "item.set", "item": new, "field": "colour", "value": "red", "base": null});
+        let commands = [
+            retagged(&early, &item, "ice", "snow", Some(&on), None),
+            create(&born, "item", &new, None, json!({})),
+            retagged(&id(0), &item, "ice", "ice", Some(&on), Some(&early)),
+            retagged(&id(1), &item, "snow", "", Some(&early), None),
+            retagged(&id(2), &new, "ice", "ice", None, None),
+            recoloured(&id(3), "ice", "snow", "red", None, Some(&early)),
+            recoloured(&id(4), "ice", "ice", "#ff8800", Some(&early), None),
+            no_item,
+            no_base,
+            tagged(&id(7), &item, "", true, Some(&early)),
+            unknown,
+            purge(&id(9), &new, "abc"),
+        ];
+        assert_eq!(library.send(&commands), [Decision::Early; 12]);
+        assert_eq!(library.seen.fresh.len(), 2);
+        assert_eq!(library.seen.head, Number(2));
+
+        let alone = [
+            retagged(&id(20), &item, "ice", "ice", Some(&on), None),
+            recoloured(&id(21), "ice", "snow", "red", None, None),
+            purge(&id(22), &item, "abc"),
+        ];
+        let field = Decision::Final(Final::Invalid(Rule::Field));
+        let value = Decision::Final(Final::Invalid(Rule::Value));
+        let base = Decision::Final(Final::Invalid(Rule::Base));
+        let mut request = commands[..2].to_vec();
+        request.extend(alone);
+        assert_eq!(
+            library.send(&request),
+            [Decision::Early, Decision::Early, field, value, base]
+        );
+
+        library.now = T + 2 * DAY;
+        assert_eq!(
+            library.send(&commands),
+            [
+                applied(3, &early),
+                applied(4, &born),
+                field,
+                field,
+                field,
+                value,
+                field,
+                Decision::Final(Final::Invalid(Rule::Record)),
+                base,
+                field,
+                field,
+                base,
+            ]
+        );
+    }
+
+    #[test]
+    fn a_rename_takes_an_item_that_lives_and_an_account_that_may_write() {
+        let (mut library, item, on) = with_tag();
+        let note = record(2);
+        library.one(create(&v7(T, 3), "note", &note, None, json!({})));
+        assert_eq!(
+            library.send(&[
+                retagged(&v7(T, 4), &record(9), "ice", "snow", None, None),
+                retagged(&v7(T, 5), &note, "ice", "snow", None, None),
+                retagged(&v7(T, 6), LIBRARY, "ice", "snow", None, None),
+            ]),
+            [GONE, Decision::Final(Final::Invalid(Rule::Kind)), GONE]
+        );
+        library.may_write = false;
+        let refused = retagged(&v7(T, 7), &item, "ice", "snow", Some(&on), None);
+        assert_eq!(library.one(refused.clone()), DENIED);
+        assert_eq!(
+            library.one(recoloured(&v7(T, 8), "ice", "snow", "#ff8800", None, None)),
+            DENIED
+        );
+        library.may_write = true;
+        assert_eq!(library.one(refused), DENIED);
+        assert_eq!(library.held(&item, "tag:ice"), cell("true", &on));
+        library.may_file = false;
+        let renamed = v7(T, 9);
+        assert_eq!(
+            library.one(retagged(&renamed, &item, "ice", "snow", Some(&on), None)),
+            applied(4, &renamed)
+        );
+        let digest = library.digest(&[&item]);
+        library.one(purge(&v7(T, 10), &item, &digest));
+        assert_eq!(
+            library.one(retagged(
+                &v7(T, 11),
+                &item,
+                "snow",
+                "ice",
+                Some(&renamed),
+                Some(&renamed)
+            )),
+            GONE
+        );
+    }
+
+    #[test]
+    fn a_colour_moves_to_another_name_whole_or_not_at_all() {
+        let mut library = Library::new();
+        holding(&mut library, LIBRARY, MAX_CELLS_READ + 1);
+        let (red, moved) = (v7(T, 1), v7(T, 2));
+        library.one(painted(&red, "ice", "#ff0000", None));
+        assert_eq!(
+            library.one(recoloured(
+                &moved,
+                "ice",
+                "snow",
+                "#ff0000",
+                Some(&red),
+                None
+            )),
+            applied(2, &moved)
+        );
+        assert_eq!(library.held(LIBRARY, "color:ice"), cell("null", &moved));
+        assert_eq!(
+            library.held(LIBRARY, "color:snow"),
+            cell(r##""#ff0000""##, &moved)
+        );
+
+        let blue = v7(T, 3);
+        library.one(painted(&blue, "hail", "#0000ff", None));
+        assert_eq!(
+            library.one(recoloured(
+                &v7(T, 4),
+                "snow",
+                "hail",
+                "#ff0000",
+                Some(&moved),
+                None
+            )),
+            CONFLICT
+        );
+        assert_eq!(
+            library.held(LIBRARY, "color:snow"),
+            cell(r##""#ff0000""##, &moved)
+        );
+        assert_eq!(
+            library.held(LIBRARY, "color:hail"),
+            cell(r##""#0000ff""##, &blue)
+        );
+        assert_eq!(library.seen.head, Number(3));
+
+        let over = v7(T, 9);
+        let onto = |id: &str, to_base: &str| {
+            recoloured(id, "snow", "hail", "#ff0000", Some(&moved), Some(to_base))
+        };
+        assert_eq!(library.one(onto(&v7(T, 10), &red)), CONFLICT);
+        assert_eq!(library.one(onto(&over, &blue)), applied(4, &over));
+        assert_eq!(library.held(LIBRARY, "color:snow"), cell("null", &over));
+        assert_eq!(
+            library.held(LIBRARY, "color:hail"),
+            cell(r##""#ff0000""##, &over)
+        );
+
+        let (same, joined, bare) = (v7(T, 5), v7(T, 6), v7(T, 8));
+        library.one(painted(&same, "rain", "#ff0000", None));
+        assert_eq!(
+            library.one(recoloured(
+                &joined,
+                "hail",
+                "rain",
+                "#ff0000",
+                Some(&over),
+                None
+            )),
+            applied(6, &joined)
+        );
+        assert_eq!(
+            library.one(painted(&v7(T, 7), "rain", "#0000ff", Some(&same))),
+            CONFLICT
+        );
+        assert_eq!(library.held(LIBRARY, "color:hail"), cell("null", &joined));
+        assert_eq!(
+            library.one(recoloured(&bare, "fog", "mist", "#00ff00", None, None)),
+            applied(7, &bare)
+        );
+        assert_eq!(library.held(LIBRARY, "color:fog"), cell("null", &bare));
     }
 
     fn sha(letter: char) -> Digest {

@@ -57,9 +57,11 @@ enum Key {
     Values(Kind),
     Text,
     Name,
+    NewName,
     ContentType,
     Flag,
     Color,
+    Paint,
     Sha256,
     Size,
     Base,
@@ -73,9 +75,10 @@ impl Key {
             Self::Place => "RecordId | null".into(),
             Self::Field(_) | Self::Value => unreachable!("a setting names both"),
             Self::Values(kind) => format!("Values<\"{}\">", kind.name()),
-            Self::Text | Self::Name | Self::ContentType => "string".into(),
+            Self::Text | Self::Name | Self::NewName | Self::ContentType => "string".into(),
             Self::Flag => "boolean".into(),
             Self::Color => "`#${string}` | null".into(),
+            Self::Paint => "`#${string}`".into(),
             Self::Sha256 => "Sha256".into(),
             Self::Size => "number".into(),
             Self::Base => "CommandId | null".into(),
@@ -97,9 +100,11 @@ impl Key {
             }
             Self::Text => values(Form::NoteText),
             Self::Name => vec![json!("to read")],
+            Self::NewName => vec![json!("read")],
             Self::ContentType => vec![json!("application/pdf")],
             Self::Flag => vec![json!(true), json!(false)],
             Self::Color => vec![json!("#ff8800"), Json::Null],
+            Self::Paint => vec![json!("#ff8800")],
             Self::Sha256 | Self::Digest => vec![json!("ab".repeat(32))],
             Self::Size => vec![json!(1), json!(limits::MAX_FILE)],
             Self::Base => vec![json!(COMMAND), Json::Null],
@@ -109,8 +114,8 @@ impl Key {
 
 fn keys(command: (&str, &str)) -> Vec<(&'static str, Key)> {
     use Key::{
-        Base, Color, ContentType, Digest, Field, Flag, Name, Other, Place, Record, Sha256, Size,
-        Text, Value, Values,
+        Base, Color, ContentType, Digest, Field, Flag, Name, NewName, Other, Paint, Place, Record,
+        Sha256, Size, Text, Value, Values,
     };
     match command {
         ("item", "create") => vec![("item", Record), ("values", Values(Kind::Item))],
@@ -173,6 +178,13 @@ fn keys(command: (&str, &str)) -> Vec<(&'static str, Key)> {
             ("present", Flag),
             ("base", Base),
         ],
+        ("item", "retag") => vec![
+            ("item", Record),
+            ("tag", Name),
+            ("to", NewName),
+            ("base", Base),
+            ("to_base", Base),
+        ],
         ("item", "collect") => vec![
             ("item", Record),
             ("collection", Other),
@@ -189,6 +201,13 @@ fn keys(command: (&str, &str)) -> Vec<(&'static str, Key)> {
         ("record", "move") => vec![("record", Record), ("parent", Place), ("base", Base)],
         ("record", "purge") => vec![("record", Record), ("base", Digest)],
         ("tag", "color") => vec![("tag", Name), ("color", Color), ("base", Base)],
+        ("tag", "recolor") => vec![
+            ("tag", Name),
+            ("to", NewName),
+            ("color", Paint),
+            ("base", Base),
+            ("to_base", Base),
+        ],
         (subject, verb) => panic!("the types have no keys for {subject}.{verb}"),
     }
 }
@@ -1002,7 +1021,8 @@ fn the_parser_takes_every_command_of_the_types() {
     for command in COMMANDS {
         for sample in samples(command) {
             let sent = one(sample.clone()).unwrap_or_else(|error| panic!("{error:?}: {sample}"));
-            assert_eq!(sent.body.err(), None, "{sample}");
+            let refused = sent.body.err().map(|unfit| unfit.rule);
+            assert_eq!(refused, None, "{sample}");
         }
     }
 }
@@ -1021,7 +1041,14 @@ fn the_parser_needs_every_key_of_the_types() {
 
 #[test]
 fn the_parser_takes_no_key_that_the_types_lack() {
-    let any = [json!("text"), json!(true), json!(1), json!([]), json!({})];
+    let any = [
+        json!("text"),
+        json!(true),
+        json!(1),
+        json!([]),
+        json!({}),
+        json!(null),
+    ];
     for command in COMMANDS {
         let whole = samples(command).remove(0);
         for key in known_keys() {

@@ -189,11 +189,23 @@ impl Stored {
 #[serde(deny_unknown_fields)]
 pub struct Creator {
     pub role: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "super::parse::given",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub family: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "super::parse::given",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub given: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "super::parse::given",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub name: Option<String>,
 }
 
@@ -339,14 +351,32 @@ pub struct Write {
     pub file: Option<FileRef>,
 }
 
+pub struct Change {
+    pub field: Field,
+    pub value: Stored,
+    pub base: Option<CommandId>,
+}
+
+pub struct Rename {
+    pub target: Target,
+    pub changes: [Change; 2],
+}
+
 pub enum Body {
     Create(Creation),
     Write(Write),
+    Rename(Rename),
     Purge { record: RecordId, digest: [u8; 32] },
+}
+
+pub struct Unfit {
+    pub rule: Rule,
+    pub bases: Vec<CommandId>,
+    pub records: Vec<RecordId>,
 }
 
 pub struct Sent {
     pub id: String,
     pub fingerprint: [u8; 16],
-    pub body: Result<Body, Rule>,
+    pub body: Result<Body, Unfit>,
 }

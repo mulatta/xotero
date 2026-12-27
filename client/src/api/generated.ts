@@ -220,6 +220,7 @@ export interface Commands {
   "item.create": { item: RecordId; values: Values<"item"> };
   "item.set": { item: RecordId; base: CommandId | null } & Setting<"item">;
   "item.tag": { item: RecordId; tag: string; present: boolean; base: CommandId | null };
+  "item.retag": { item: RecordId; tag: string; to: string; base: CommandId | null; to_base: CommandId | null };
   "item.collect": { item: RecordId; collection: RecordId; present: boolean; base: CommandId | null };
   "item.link": { item: RecordId; other: RecordId; present: boolean; base: CommandId | null };
   "note.create": { note: RecordId; parent: RecordId | null; values: Values<"note"> };
@@ -235,6 +236,7 @@ export interface Commands {
   "record.move": { record: RecordId; parent: RecordId | null; base: CommandId | null };
   "record.purge": { record: RecordId; base: PurgeDigest };
   "tag.color": { tag: string; color: `#${string}` | null; base: CommandId | null };
+  "tag.recolor": { tag: string; to: string; color: `#${string}`; base: CommandId | null; to_base: CommandId | null };
 }
 
 export type CommandType = keyof Commands;

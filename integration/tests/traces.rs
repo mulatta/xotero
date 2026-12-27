@@ -865,3 +865,577 @@ pub async fn own_text_stays() {
     assert_eq!(page["changes"][0]["large"], json!(["text"]));
     assert_eq!(play.copy(A, &note, "text"), Some((a1, json!(big("x")))));
 }
+
+const ICE: &str = "tag:ice";
+const SNOW: &str = "tag:snow";
+
+async fn with_ice() -> (Play, String, String) {
+    let (mut play, item) = with_item().await;
+    let on = play.tag(A, &item, "ice", true, None);
+    assert_eq!(play.deliver(A).await, [wrote(&on, 2)]);
+    play.pull(A).await;
+    play.pull(B).await;
+    (play, item, on)
+}
+
+async fn both_written(play: &Play, item: &str, by: &str, number: i64) {
+    for (cell, value) in [(ICE, false), (SNOW, true)] {
+        let held = play.held(item, cell).await.unwrap();
+        assert_eq!(
+            (held.value, held.version, held.number),
+            (json!(value), by.to_owned(), number),
+            "{cell}"
+        );
+    }
+}
+
+#[tokio::test]
+pub async fn rename() {
+    let (mut play, item, on) = with_ice().await;
+    let a1 = play.rename(A, &item, "ice", "snow", Some(&on), None);
+    assert_eq!(play.deliver(A).await, [wrote(&a1, 3)]);
+    let page = play.pull(B).await;
+    let entries = page["changes"].as_array().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(
+        entries[0]["cells"],
+        json!({"tag:ice": false, "tag:snow": true})
+    );
+    both_written(&play, &item, &a1, 3).await;
+    for cell in [ICE, SNOW] {
+        let copied = play.copy(B, &item, cell).map(|(version, _)| version);
+        assert_eq!(copied, Some(a1.clone()), "{cell}");
+    }
+    assert_eq!(play.state(A, &a1), State::Applied);
+}
+
+#[tokio::test]
+pub async fn rename_refused_whole() {
+    let cases = [
+        (false, false, false),
+        (false, true, false),
+        (true, false, false),
+        (true, false, true),
+    ];
+    for (pulled, lost, back) in cases {
+        let (mut play, item, on) = with_ice().await;
+        let (cell, name, first) = if back {
+            (ICE, "ice", false)
+        } else {
+            (SNOW, "snow", true)
+        };
+        let b1 = play.tag(B, &item, name, first, back.then_some(on.as_str()));
+        let b2 = play.tag(B, &item, name, !first, Some(&b1));
+        assert_eq!(play.deliver(B).await, [wrote(&b1, 3), wrote(&b2, 4)]);
+        if pulled {
+            play.pull(A).await;
+            assert_eq!(
+                play.shown(A, &item, cell),
+                Some((b2.clone(), json!(!first)))
+            );
+        }
+        let a1 = play.rename(A, &item, "ice", "snow", Some(&on), None);
+        if lost {
+            assert_eq!(play.lose(A).await, [refused(&a1, "conflict")]);
+            assert_eq!(play.outbox(A), std::slice::from_ref(&a1));
+        }
+        let case = format!("pulled {pulled}, lost {lost}, back {back}");
+        assert_eq!(play.deliver(A).await, [refused(&a1, "conflict")], "{case}");
+        assert_eq!(play.state(A, &a1), State::Refused, "{case}");
+        assert_eq!(play.outbox(A), Vec::<String>::new(), "{case}");
+        let both = vec![
+            (ICE.to_owned(), json!(false)),
+            (SNOW.to_owned(), json!(true)),
+        ];
+        assert_eq!(play.refused(A), [(a1, both)], "{case}");
+        let (ice, snow) = if back {
+            (Some(b2), None)
+        } else {
+            (Some(on), Some(b2))
+        };
+        assert_eq!(version(&play, &item, ICE).await, ice, "{case}");
+        assert_eq!(version(&play, &item, SNOW).await, snow, "{case}");
+        assert_eq!(play.head().await, 4, "{case}");
+    }
+}
+
+#[tokio::test]
+pub async fn late_removal() {
+    let (mut play, item, on) = with_ice().await;
+    let b1 = play.tag(B, &item, "snow", true, None);
+    assert_eq!(play.deliver(B).await, [wrote(&b1, 3)]);
+    let a1 = play.rename(A, &item, "ice", "snow", Some(&on), None);
+    assert_eq!(play.deliver(A).await, [wrote(&a1, 4)]);
+    let b2 = play.tag(B, &item, "snow", false, Some(&b1));
+    assert_eq!(play.deliver(B).await, [refused(&b2, "conflict")]);
+    both_written(&play, &item, &a1, 4).await;
+    assert_eq!(play.state(A, &a1), State::Applied);
+    assert_eq!(play.state(B, &b2), State::Refused);
+}
+
+#[tokio::test]
+pub async fn rename_twice() {
+    let (mut play, item, on) = with_ice().await;
+    let a1 = play.rename(A, &item, "ice", "snow", Some(&on), None);
+    let b1 = play.rename(B, &item, "ice", "snow", Some(&on), None);
+    assert_eq!(play.deliver(A).await, [wrote(&a1, 3)]);
+    assert_eq!(play.deliver(B).await, [wrote(&b1, 4)]);
+    both_written(&play, &item, &b1, 4).await;
+    assert_eq!(play.state(B, &b1), State::Applied);
+}
+
+#[tokio::test]
+pub async fn name_taken_off() {
+    let (mut play, item, on) = with_ice().await;
+    let a1 = play.rename(A, &item, "ice", "snow", Some(&on), None);
+    assert_eq!(play.deliver(A).await, [wrote(&a1, 3)]);
+    play.pull(B).await;
+    let (seen, _) = play.copy(B, &item, SNOW).expect("the new name in the copy");
+    assert_eq!(seen, a1);
+    let b1 = play.tag(B, &item, "snow", false, Some(&seen));
+    assert_eq!(play.deliver(B).await, [wrote(&b1, 4)]);
+    let ice = play.held(&item, ICE).await.unwrap();
+    let snow = play.held(&item, SNOW).await.unwrap();
+    assert_eq!((ice.value, ice.version), (json!(false), a1.clone()));
+    assert_eq!((snow.value, snow.version), (json!(false), b1.clone()));
+    let (seen, _) = play.shown(A, &item, SNOW).expect("the new name");
+    assert_eq!(seen, a1);
+    let a2 = play.tag(A, &item, "snow", false, Some(&seen));
+    assert_eq!(play.deliver(A).await, [applied(&a2, 4, &b1)]);
+    assert_eq!(play.shown(A, &item, SNOW), Some((b1, json!(false))));
+    assert_eq!(play.head().await, 4);
+}
+
+#[tokio::test]
+pub async fn name_taken_off_after_rewrite() {
+    let (mut play, item, on) = with_ice().await;
+    let a1 = play.rename(A, &item, "ice", "snow", Some(&on), None);
+    assert_eq!(play.deliver(A).await, [wrote(&a1, 3)]);
+    play.pull(B).await;
+    let b1 = play.tag(B, &item, "snow", true, Some(&a1));
+    assert_eq!(play.deliver(B).await, [wrote(&b1, 4)]);
+    let b2 = play.tag(B, &item, "snow", false, Some(&b1));
+    assert_eq!(play.deliver(B).await, [wrote(&b2, 5)]);
+    let ice = play.held(&item, ICE).await.unwrap();
+    let snow = play.held(&item, SNOW).await.unwrap();
+    assert_eq!((ice.value, ice.version), (json!(false), a1));
+    assert_eq!((snow.value, snow.version), (json!(false), b2));
+}
+
+fn shows_its_copy(play: &Play, who: usize, item: &str) {
+    for cell in [ICE, SNOW] {
+        assert_eq!(play.shown(who, item, cell), play.copy(who, item, cell));
+    }
+}
+
+#[tokio::test]
+pub async fn rename_proved_by_new_name() {
+    let (mut play, item, on) = with_ice().await;
+    let a1 = play.rename(A, &item, "ice", "snow", Some(&on), None);
+    assert_eq!(play.lose(A).await, [wrote(&a1, 3)]);
+    play.pull(B).await;
+    play.add_tags(B, &item, "other", 20).await;
+    let b1 = play.tag(B, &item, "ice", true, Some(&a1));
+    assert_eq!(play.deliver(B).await, [wrote(&b1, 2004)]);
+    for through in [1002, 2002] {
+        play.pull(A).await;
+        assert_eq!(play.cursor(A), through);
+        assert_eq!(play.state(A, &a1), State::Applied);
+        assert_eq!(play.shown(A, &item, SNOW), Some((a1.clone(), json!(true))));
+        assert_eq!(play.shown(A, &item, ICE), Some((on.clone(), json!(true))));
+    }
+    let (seen, _) = play.shown(A, &item, ICE).expect("the old name");
+    let a2 = play.tag(A, &item, "ice", false, Some(&seen));
+    assert_eq!(play.deliver(A).await, [refused(&a2, "conflict")]);
+    play.pull(A).await;
+    assert_eq!(play.copy(A, &item, ICE), Some((b1, json!(true))));
+    shows_its_copy(&play, A, &item);
+}
+
+async fn with_lost_rename() -> (Play, String, String, String) {
+    let (mut play, item, on) = with_ice().await;
+    play.at(T);
+    let a1 = play.rename(A, &item, "ice", "snow", Some(&on), None);
+    assert_eq!(play.lose(A).await, [wrote(&a1, 3)]);
+    (play, item, on, a1)
+}
+
+async fn with_removal_on_lost_rename() -> (Play, String, String, String) {
+    let (mut play, item, _, a1) = with_lost_rename().await;
+    play.at(T + 60 * DAY);
+    let a2 = play.tag(A, &item, "snow", false, Some(&a1));
+    play.at(T + 91 * DAY);
+    assert_eq!(
+        play.deliver(A).await,
+        [refused(&a1, "expired"), wrote(&a2, 4)]
+    );
+    assert_eq!(
+        (play.state(A, &a1), play.state(A, &a2)),
+        (State::Applied, State::Applied)
+    );
+    (play, item, a1, a2)
+}
+
+#[tokio::test]
+pub async fn rename_proved_by_removal() {
+    let (mut play, item, a1, a2) = with_removal_on_lost_rename().await;
+    assert_eq!(play.cursor(A), 2);
+    assert_eq!(play.shown(A, &item, ICE), play.copy(A, &item, ICE));
+    assert_eq!(play.shown(A, &item, SNOW), Some((a2.clone(), json!(false))));
+    let (seen, _) = play.shown(A, &item, ICE).expect("the old name");
+    let a3 = play.tag(A, &item, "ice", false, Some(&seen));
+    assert_eq!(play.deliver(A).await, [applied(&a3, 3, &a1)]);
+    assert_eq!(play.shown(A, &item, ICE), Some((a1, json!(false))));
+    assert_eq!(play.shown(A, &item, SNOW), Some((a2, json!(false))));
+}
+
+#[tokio::test]
+pub async fn rename_proved_through_removal() {
+    let (mut play, item, _, a1) = with_lost_rename().await;
+    play.at(T + 30 * DAY);
+    let a2 = play.tag(A, &item, "snow", false, Some(&a1));
+    assert_eq!(play.lose(A).await, [wrote(&a1, 3), wrote(&a2, 4)]);
+    play.at(T + 100 * DAY);
+    let a3 = play.tag(A, &item, "snow", true, Some(&a2));
+    play.at(T + 121 * DAY);
+    assert_eq!(
+        play.deliver(A).await,
+        [
+            refused(&a1, "expired"),
+            refused(&a2, "expired"),
+            wrote(&a3, 5)
+        ]
+    );
+    for edit in [&a1, &a2, &a3] {
+        assert_eq!(play.state(A, edit), State::Applied);
+    }
+    assert_eq!(play.shown(A, &item, ICE), play.copy(A, &item, ICE));
+    assert_eq!(play.shown(A, &item, SNOW), Some((a3, json!(true))));
+    play.pull(A).await;
+    assert_eq!(play.copy(A, &item, ICE), Some((a1, json!(false))));
+    shows_its_copy(&play, A, &item);
+}
+
+#[tokio::test]
+pub async fn rename_proved_after_both_cells_changed() {
+    let (mut play, item, on, a1) = with_lost_rename().await;
+    play.pull(B).await;
+    let b1 = play.tag(B, &item, "ice", true, Some(&a1));
+    assert_eq!(play.deliver(B).await, [wrote(&b1, 4)]);
+    play.add_tags(B, &item, "other", 10).await;
+    play.at(T + 60 * DAY);
+    let a2 = play.tag(A, &item, "snow", false, Some(&a1));
+    play.at(T + 91 * DAY);
+    assert_eq!(
+        play.deliver(A).await,
+        [refused(&a1, "expired"), wrote(&a2, 1005)]
+    );
+    assert_eq!(
+        (play.state(A, &a1), play.state(A, &a2)),
+        (State::Applied, State::Applied)
+    );
+    assert_eq!(play.shown(A, &item, ICE), Some((on.clone(), json!(true))));
+    assert_eq!(play.shown(A, &item, SNOW), Some((a2.clone(), json!(false))));
+    let (seen, _) = play.shown(A, &item, ICE).expect("the old name");
+    let a3 = play.tag(A, &item, "ice", false, Some(&seen));
+    assert_eq!(play.deliver(A).await, [refused(&a3, "conflict")]);
+    play.pull(A).await;
+    assert_eq!(play.cursor(A), 1003);
+    assert_eq!(play.shown(A, &item, ICE), Some((b1, json!(true))));
+    assert_eq!(play.shown(A, &item, SNOW), Some((a2, json!(false))));
+    play.pull(A).await;
+    assert_eq!(play.cursor(A), 1005);
+    shows_its_copy(&play, A, &item);
+}
+
+#[tokio::test]
+pub async fn rename_unproved_when_new_name_changed() {
+    let (mut play, item, on, a1) = with_lost_rename().await;
+    play.pull(B).await;
+    play.add_tags(B, &item, "other", 10).await;
+    let b1 = play.tag(B, &item, "snow", true, Some(&a1));
+    assert_eq!(play.deliver(B).await, [wrote(&b1, 1004)]);
+    play.at(T + 60 * DAY);
+    let a2 = play.tag(A, &item, "snow", false, Some(&a1));
+    play.at(T + 91 * DAY);
+    assert_eq!(
+        play.deliver(A).await,
+        [refused(&a1, "expired"), refused(&a2, "conflict")]
+    );
+    assert_eq!(
+        (play.state(A, &a1), play.state(A, &a2)),
+        (State::Expired, State::Refused)
+    );
+    assert_eq!(play.shown(A, &item, ICE), Some((on, json!(true))));
+    assert_eq!(play.shown(A, &item, SNOW), None);
+    assert_eq!(play.head().await, 1004);
+    play.pull(A).await;
+    assert_eq!(play.cursor(A), 1002);
+    assert_eq!(play.state(A, &a1), State::Applied);
+    assert_eq!(play.shown(A, &item, ICE), Some((a1, json!(false))));
+    assert_eq!(play.shown(A, &item, SNOW), None);
+    play.pull(A).await;
+    assert_eq!(play.shown(A, &item, SNOW), Some((b1, json!(true))));
+    shows_its_copy(&play, A, &item);
+}
+
+#[tokio::test]
+pub async fn equal_edit_on_the_copy() {
+    let (mut play, item, on, a1) = with_lost_rename().await;
+    play.pull(B).await;
+    let b1 = play.tag(B, &item, "ice", true, Some(&a1));
+    assert_eq!(play.deliver(B).await, [wrote(&b1, 4)]);
+    play.at(T + 91 * DAY);
+    play.send(A);
+    assert_eq!(
+        play.receive(A, false, true).await,
+        [refused(&a1, "expired")]
+    );
+    let (seen, _) = play.shown(A, &item, SNOW).expect("the new name");
+    assert_eq!(seen, a1);
+    let a2 = play.tag(A, &item, "snow", false, Some(&seen));
+    play.hear(A);
+    assert_eq!(play.state(A, &a1), State::Expired);
+    play.send(A);
+    assert_eq!(play.receive(A, false, true).await, [wrote(&a2, 5)]);
+    let (seen, _) = play.shown(A, &item, ICE).expect("the old name");
+    assert_eq!(seen, on);
+    let a3 = play.tag(A, &item, "ice", true, Some(&seen));
+    play.hear(A);
+    assert_eq!(
+        (play.state(A, &a1), play.state(A, &a2)),
+        (State::Applied, State::Applied)
+    );
+    assert_eq!(play.deliver(A).await, [applied(&a3, 4, &b1)]);
+    assert_eq!(play.shown(A, &item, ICE), Some((b1, json!(true))));
+}
+
+#[tokio::test]
+pub async fn answer_after_whole_page() {
+    let (mut play, item, _, a1) = with_lost_rename().await;
+    play.pull(B).await;
+    let b1 = play.tag(B, &item, "ice", true, Some(&a1));
+    assert_eq!(play.deliver(B).await, [wrote(&b1, 4)]);
+    play.at(T + 60 * DAY);
+    let a2 = play.tag(A, &item, "snow", false, Some(&a1));
+    play.at(T + 91 * DAY);
+    play.send(A);
+    assert_eq!(
+        play.receive(A, false, true).await,
+        [refused(&a1, "expired"), wrote(&a2, 5)]
+    );
+    play.pull(B).await;
+    let b2 = play.tag(B, &item, "snow", true, Some(&a2));
+    assert_eq!(play.deliver(B).await, [wrote(&b2, 6)]);
+    play.pull(A).await;
+    assert_eq!(play.cursor(A), 6);
+    play.hear(A);
+    assert_eq!(
+        (play.state(A, &a1), play.state(A, &a2)),
+        (State::Applied, State::Applied)
+    );
+    assert_eq!(play.shown(A, &item, ICE), Some((b1, json!(true))));
+    assert_eq!(play.shown(A, &item, SNOW), Some((b2, json!(true))));
+    shows_its_copy(&play, A, &item);
+}
+
+#[tokio::test]
+pub async fn later_edit_in_the_answer() {
+    for unrelated in [false, true] {
+        let (mut play, item, _, a1) = with_lost_rename().await;
+        play.at(T + 60 * DAY);
+        let a2 = play.tag(A, &item, "snow", false, Some(&a1));
+        assert_eq!(play.lose(A).await, [wrote(&a1, 3), wrote(&a2, 4)]);
+        play.pull(B).await;
+        let b1 = play.tag(B, &item, "ice", true, Some(&a1));
+        assert_eq!(play.deliver(B).await, [wrote(&b1, 5)]);
+        play.at(T + 91 * DAY);
+        play.read_feed(A).await;
+        let mut answer = vec![refused(&a1, "expired"), wrote(&a2, 4)];
+        if unrelated {
+            let a3 = play.tag(A, &item, "frost", true, None);
+            answer.push(wrote(&a3, 6));
+        }
+        assert_eq!(play.deliver(A).await, answer, "unrelated {unrelated}");
+        assert_eq!(
+            (play.state(A, &a1), play.state(A, &a2)),
+            (State::Applied, State::Applied)
+        );
+        play.take_page(A);
+        assert_eq!(play.cursor(A), 5);
+        assert_eq!(
+            play.shown(A, &item, ICE),
+            Some((b1, json!(true))),
+            "unrelated {unrelated}"
+        );
+        shows_its_copy(&play, A, &item);
+    }
+}
+
+#[tokio::test]
+pub async fn rename_early_then_late() {
+    let (mut play, item, on) = with_ice().await;
+    play.at(T);
+    let a1 = play
+        .made(T + 2 * DAY)
+        .rename(A, &item, "ice", "snow", Some(&on), None);
+    play.send(A);
+    assert_eq!(play.receive(A, true, true).await, [refused(&a1, "early")]);
+    play.hear(A);
+    assert_eq!(play.state(A, &a1), State::Sent);
+    assert_eq!(play.outbox(A), std::slice::from_ref(&a1));
+    assert_eq!(play.shown(A, &item, ICE), Some((a1.clone(), json!(false))));
+    assert_eq!(play.shown(A, &item, SNOW), Some((a1.clone(), json!(true))));
+    play.at(T + DAY);
+    assert_eq!(play.receive(A, true, true).await, [wrote(&a1, 3)]);
+    play.hear(A);
+    assert_eq!(play.state(A, &a1), State::Applied);
+    play.at(T + 93 * DAY);
+    assert_eq!(
+        play.receive(A, false, true).await,
+        [refused(&a1, "expired")]
+    );
+    play.hear(A);
+    assert_eq!(play.state(A, &a1), State::Applied);
+    assert_eq!(play.shown(A, &item, ICE), Some((a1.clone(), json!(false))));
+    both_written(&play, &item, &a1, 3).await;
+}
+
+#[tokio::test]
+pub async fn equal_edit_after_rename() {
+    let (mut play, item, on) = with_ice().await;
+    let a1 = play.rename(A, &item, "ice", "snow", Some(&on), None);
+    assert_eq!(play.deliver(A).await, [wrote(&a1, 3)]);
+    let b1 = play.tag(B, &item, "snow", true, None);
+    assert_eq!(play.deliver(B).await, [applied(&b1, 3, &a1)]);
+    assert_eq!(play.version(B, &b1), Some(a1.clone()));
+    assert_eq!(play.head().await, 3);
+    both_written(&play, &item, &a1, 3).await;
+}
+
+#[tokio::test]
+pub async fn half_rename_under_later_edit() {
+    let (mut play, item, on) = with_ice().await;
+    let a1 = play.tag(A, &item, "snow", true, None);
+    assert_eq!(play.deliver(A).await, [wrote(&a1, 3)]);
+    let b1 = play.rename(B, &item, "ice", "snow", Some(&on), None);
+    let b2 = play.tag(B, &item, "ice", true, Some(&b1));
+    assert_eq!(play.deliver(B).await, [wrote(&b1, 4), wrote(&b2, 5)]);
+    let ice = play.held(&item, ICE).await.unwrap();
+    let snow = play.held(&item, SNOW).await.unwrap();
+    assert_eq!((ice.value, ice.version, ice.number), (json!(true), b2, 5));
+    assert_eq!(
+        (snow.value, snow.version, snow.number),
+        (json!(true), b1, 4)
+    );
+}
+
+#[tokio::test]
+pub async fn rename_proves_no_base() {
+    for third in [false, true] {
+        let (mut play, item, on) = with_ice().await;
+        play.at(T);
+        let a1 = play.rename(A, &item, "ice", "snow", Some(&on), None);
+        let b1 = play.tag(B, &item, "snow", true, None);
+        let b2 = play.tag(B, &item, "snow", false, Some(&b1));
+        assert_eq!(play.deliver(B).await, [wrote(&b1, 3), wrote(&b2, 4)]);
+        play.at(T + 60 * DAY);
+        let (to, to_base) = if third {
+            ("frost", None)
+        } else {
+            ("ice", Some(a1.as_str()))
+        };
+        let a2 = play.rename(A, &item, "snow", to, Some(&a1), to_base);
+        play.at(T + 90 * DAY);
+        assert_eq!(
+            play.deliver(A).await,
+            [refused(&a1, "expired"), wrote(&a2, 5)],
+            "to {to}"
+        );
+        assert_eq!(
+            (play.state(A, &a1), play.state(A, &a2)),
+            (State::Expired, State::Applied),
+            "to {to}"
+        );
+        play.pull(A).await;
+        assert_eq!(play.state(A, &a1), State::Expired, "to {to}");
+        let ice = play.held(&item, ICE).await.unwrap();
+        assert_eq!(ice.value, json!(true), "to {to}");
+        assert_ne!(ice.version, a1, "to {to}");
+        assert_eq!(
+            version(&play, &item, SNOW).await,
+            Some(a2.clone()),
+            "to {to}"
+        );
+        if !third {
+            for (cell, value) in [(ICE, true), (SNOW, false)] {
+                let held = play.held(&item, cell).await.unwrap();
+                let found = (held.value, held.version, held.number);
+                assert_eq!(found, (json!(value), a2.clone(), 5), "{cell}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+pub async fn rename_back_hides_applied() {
+    let (mut play, item, on) = with_ice().await;
+    play.at(T);
+    let a1 = play.rename(A, &item, "ice", "snow", Some(&on), None);
+    assert_eq!(play.lose(A).await, [wrote(&a1, 3)]);
+    play.at(T + 60 * DAY);
+    let a2 = play.rename(A, &item, "snow", "ice", Some(&a1), Some(&a1));
+    play.at(T + 91 * DAY);
+    assert_eq!(
+        play.deliver(A).await,
+        [refused(&a1, "expired"), wrote(&a2, 4)]
+    );
+    play.pull(A).await;
+    assert_eq!(
+        (play.state(A, &a1), play.state(A, &a2)),
+        (State::Expired, State::Applied)
+    );
+    for cell in [ICE, SNOW] {
+        assert_eq!(version(&play, &item, cell).await, Some(a2.clone()));
+    }
+}
+
+#[tokio::test]
+pub async fn rename_is_not_replaced() {
+    let (mut play, item, on) = with_ice().await;
+    let a1 = play.rename(A, &item, "ice", "snow", Some(&on), None);
+    let a2 = play.replace_tag(A, &a1, &item, "ice", true);
+    assert_eq!(play.outbox(A), [a1.clone(), a2.clone()]);
+    assert_eq!(play.state(A, &a1), State::New);
+    assert_eq!(play.deliver(A).await, [wrote(&a1, 3), wrote(&a2, 4)]);
+    let ice = play.held(&item, ICE).await.unwrap();
+    let snow = play.held(&item, SNOW).await.unwrap();
+    assert_eq!((ice.value, ice.version), (json!(true), a2));
+    assert_eq!((snow.value, snow.version), (json!(true), a1));
+}
+
+#[tokio::test]
+pub async fn rename_held_behind_new_name() {
+    let (mut play, item, on) = with_ice().await;
+    let a1 = play.tag(A, &item, "snow", true, None);
+    let a2 = play.rename(A, &item, "ice", "snow", Some(&on), Some(&a1));
+    play.send(A);
+    play.put_aside(A);
+    assert_eq!(
+        (play.state(A, &a1), play.state(A, &a2)),
+        (State::Aside, State::Held)
+    );
+    assert_eq!(play.outbox(A), Vec::<String>::new());
+    assert_eq!(
+        play.receive(A, false, false).await,
+        [wrote(&a1, 3), wrote(&a2, 4)]
+    );
+    play.answer_aside(A).await;
+    assert_eq!(
+        (play.state(A, &a1), play.state(A, &a2)),
+        (State::Applied, State::Held)
+    );
+    play.answer_aside(A).await;
+    assert_eq!(play.state(A, &a2), State::Applied);
+    both_written(&play, &item, &a2, 4).await;
+}

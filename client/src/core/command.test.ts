@@ -67,6 +67,13 @@ const table: Record<CommandType, Expected> = {
     cell: "tag:to read",
     writes: { "tag:to read": true },
   },
+  "item.retag": {
+    draft: { type: "item.retag", item: low, tag: "to read", to: "read", base, to_base: null },
+    record: low,
+    kind: "item",
+    cell: "tag:to read",
+    writes: { "tag:to read": false, "tag:read": true },
+  },
   "item.collect": {
     draft: { type: "item.collect", item: low, collection: high, present: true, base },
     record: low,
@@ -176,6 +183,20 @@ const table: Record<CommandType, Expected> = {
     kind: "library",
     cell: "color:to read",
     writes: { "color:to read": "#ff8800" },
+  },
+  "tag.recolor": {
+    draft: {
+      type: "tag.recolor",
+      tag: "to read",
+      to: "read",
+      color: "#ff8800",
+      base,
+      to_base: null,
+    },
+    record: library,
+    kind: "library",
+    cell: "color:to read",
+    writes: { "color:to read": null, "color:read": "#ff8800" },
   },
 };
 

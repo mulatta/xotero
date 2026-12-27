@@ -552,3 +552,23 @@ module syncAsideHeadOnly {
     RULES = { ...ALL, asideWholeChain: false },
   ).* from "./sync"
 }
+
+module syncRenameTorn {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 1, "b" -> 1),
+    FIELDS = Set("ice", "snow"),
+    USES = { ...PLAIN, texts: Set("on", "off"), start: "on", renames: true },
+    RULES = { ...ALL, renameIsWhole: false },
+  ).* from "./sync"
+}
+
+module syncRenameKeepsEqual {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 1, "b" -> 2),
+    FIELDS = Set("ice", "snow"),
+    USES = { ...PLAIN, texts: Set("on", "off"), start: "on", renames: true },
+    RULES = { ...ALL, renameWritesEqual: false },
+  ).* from "./sync"
+}

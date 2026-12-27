@@ -3,7 +3,9 @@
 // the modules before syncTwoEdits with TLC, and samples the others. An instance with a
 // restore or with answers that overtake is small enough to search, except syncRestorePages
 // and syncEverything, which turns every use on. syncPagesAfterRestore is syncRestorePages
-// from the state right after the restore, and is searched.
+// from the state right after the restore, and is searched. syncRenameForgotten is
+// syncRenameExpires from the state in which the server has forgotten a rename that it
+// applied, with one edit left for the second client, and is searched.
 module syncPages {
   import rules.* from "./sync"
   import sync(
@@ -41,6 +43,16 @@ module syncConverges {
       .then(readFeed("b"))
       .then(takeAnyPage("b", false))
       .expect(finished and server.cells.get("f").version == 21)
+}
+
+module syncRename {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 1, "b" -> 1),
+    FIELDS = Set("ice", "snow"),
+    USES = { ...PLAIN, texts: Set("on", "off"), start: "on", renames: true },
+    RULES = ALL,
+  ).* from "./sync"
 }
 
 module syncRecords {
@@ -215,14 +227,14 @@ module syncPagesAfterRestore {
       highest: CELLS.mapBy(f => if (who == "a" and f == "f") { id: 11, at: 1 } else UNMARKED),
     }),
     logs: CLIENTS.mapBy(who =>
-      if (who == "a") [{ ...draft("a", [], "set", "f", "", NOTHING, Set({ cell: "f", version: 0 }), "", 0), state: "applied", epoch: 0, version: 11 }]
+      if (who == "a") [{ ...draft("a", [], "set", "f", "", NOTHING, 0, Set({ cell: "f", version: 0 }), "", 0), state: "applied", epoch: 0, version: 11 }]
       else []
     ),
     screens: CLIENTS.mapBy(who => {
       val first = CELLS.map(f => { cell: f, known: FIRST.get(f) })
       if (who == "a") first.union(Set({ cell: "f", known: { ...KEPT, at: 0 } }, { cell: "f", known: KEPT })) else first
     }),
-    ghost: { restores: 1, backs: 0, twice: false, lied: false, shut: false, lost: false, order: false, deaf: false, decisions: Set({ id: 11, epoch: 0, applied: true }) },
+    ghost: { restores: 1, backs: 0, twice: false, lied: false, shut: false, lost: false, order: false, deaf: false, nameless: false, unstamped: false, rewrote: false, renamedAt: 0, decisions: Set({ id: 11, epoch: 0, applied: true }) },
   }
 
   action restored = all {
@@ -639,6 +651,116 @@ module syncAsideTwo {
     USES = { ...PLAIN, replace: true, aside: true },
     RULES = ALL,
   ).* from "./sync"
+}
+
+module syncRenameExpires {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 2, "b" -> 2),
+    FIELDS = Set("ice", "snow"),
+    USES = { ...PLAIN, texts: Set("on", "off"), start: "on", renames: true, ticks: 4 },
+    RULES = ALL,
+  ).* from "./sync"
+}
+
+module syncRenameForgotten {
+  import rules.* from "./sync"
+
+  // Client a renamed the tag. The server applied the rename and has forgotten its outcome, and no
+  // answer reached a. A removal of the new name, on the rename, waits behind it. The rename is
+  // too old to be decided, the removal is not, and the time stands. Behind this state the
+  // removal proves the rename without a number, and a shows the old name of its copy, which is
+  // older than the rename. No sampled run of syncRenameExpires gets there, so the search begins
+  // here. The check cuts a module after its import for TLC, so the state stands before it.
+  pure val FORGOTTEN = {
+    server: {
+      epoch: 0,
+      head: 1,
+      time: 4,
+      cells: FIRST.set("ice", { version: 11, text: "off", at: 1 }).set("snow", { version: 11, text: "on", at: 1 }),
+      outcomes: Set(),
+      decided: Set(11),
+      applied: Set(11),
+    },
+    copies: CLIENTS.mapBy(_ => {
+      epoch: 0,
+      cursor: 0,
+      shadow: FIRST,
+      frozen: FIRST,
+      rebuildTo: 0,
+      written: Set(),
+      highest: CELLS.mapBy(_ => UNMARKED),
+    }),
+    logs: CLIENTS.mapBy(who => {
+      val rename = draft("a", [], "rename", "ice", "off", FIRST.get("ice"), 0, Set({ cell: "ice", version: 1 }, { cell: "snow", version: 0 }), "", 0)
+      if (who == "a") [rename, draft("a", [rename], "set", "snow", "off", { version: 11, text: "on", at: 0 }, 0, Set({ cell: "snow", version: 11 }), "on", 2)]
+      else []
+    }),
+    screens: CLIENTS.mapBy(who => {
+      val first = CELLS.map(f => { cell: f, known: FIRST.get(f) })
+      if (who == "a") first.union(Set(
+        { cell: "ice", known: { version: 11, text: "off", at: 0 } },
+        { cell: "snow", known: { version: 11, text: "on", at: 0 } },
+        { cell: "snow", known: { version: 12, text: "off", at: 0 } },
+      ))
+      else first
+    }),
+    ghost: { restores: 0, backs: 0, twice: false, lied: false, shut: false, lost: false, order: false, deaf: false, nameless: false, unstamped: false, rewrote: false, renamedAt: 1, decisions: Set({ id: 11, epoch: 0, applied: true }) },
+  }
+
+  action forgotten = all {
+    server' = FORGOTTEN.server,
+    clock' = 4,
+    copies' = FORGOTTEN.copies,
+    logs' = FORGOTTEN.logs,
+    screens' = FORGOTTEN.screens,
+    requests' = Set(),
+    replies' = Set(),
+    pages' = Set(),
+    texts' = Set(),
+    backup' = Set(),
+    ghost' = FORGOTTEN.ghost,
+  }
+
+  import sync(
+    EDITS = Map("a" -> 2, "b" -> 1),
+    FIELDS = Set("ice", "snow"),
+    USES = { ...PLAIN, texts: Set("on", "off"), start: "on", renames: true, ticks: 4 },
+    RULES = ALL,
+  ).* from "./sync"
+
+  // The model reaches the state that the search begins at.
+  run reachesForgottenTest =
+    init
+      .then(rename("a", "ice", 0))
+      .then(send("a"))
+      .then(receiveAny("a", false, false))
+      .then(2.reps(_ => tick))
+      .then(edit("a", "snow", view(copies.get("a"), logs.get("a"), "snow"), "off", 0))
+      .then(2.reps(_ => tick))
+      .then(nondet o = server.outcomes.oneOf() forget(o))
+      .expect(and {
+        server == FORGOTTEN.server,
+        clock == 4,
+        copies == FORGOTTEN.copies,
+        logs == FORGOTTEN.logs,
+        screens == FORGOTTEN.screens,
+        requests == Set(),
+        replies == Set(),
+        pages == Set(),
+        texts == Set(),
+        backup == Set(),
+        ghost == FORGOTTEN.ghost,
+      })
+
+  // The removal proves the rename, and the old name shows the copy, which is older than the
+  // rename.
+  run oldNameFromTheCopyTest =
+    forgotten
+      .then(send("a"))
+      .then(receiveAny("a", false, true))
+      .then(hearAny("a", false))
+      .expect(view(copies.get("a"), logs.get("a"), "ice") == FIRST.get("ice") and ownWritesStay and knowsApplied)
 }
 
 module syncRestorePages {

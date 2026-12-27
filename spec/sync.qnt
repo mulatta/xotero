@@ -37,8 +37,19 @@
 // it builds on waits, aside or in the outbox. It ends as applied, refused,
 // expired, replaced by a later edit, or local when the device itself refused it.
 // An expired command becomes applied when the feed delivers its id as the version
-// of its cell, when a later command that names it as its base has written, or
-// when the answer comes after all.
+// of a cell that it writes, when a later command that names it as its base has
+// written on that base, or when the answer comes after all. An applied rename shows
+// nothing about its bases, because it writes a cell that holds its value under any
+// version.
+//
+// A client shows its copy with its waiting edits over it. An answer that names a
+// number is a page of one entry for the cells of the command, and its values stay
+// until the copy holds each cell with that number or a higher one. A page or a
+// later command names no number for the other cells of a command, and leaves them
+// to the copy. So a client can show a cell older than a rename of its own that was
+// applied: the other cell of a rename that a page or a later command proved, and
+// both cells of a rename that expired. An edit on such a value names an older
+// version, and the server refuses it or finds the value there already.
 //
 // FIELDS are the cells of one record. With USES.records the cell "life" says
 // whether the record is live or purged. With USES.kid there is a second record,
@@ -48,6 +59,15 @@
 // A purge deletes the first record and the child that is in it, as one command
 // with one number. Its digest names the cells of both. The server deletes both or
 // neither.
+//
+// With USES.renames the two FIELDS are two names of a tag on one item, each "on" or
+// "off". The name "ice" starts with USES.start and the other one is not there. A
+// rename is one command that takes one name off and puts the other one on. It names
+// the version that its user saw of each cell. The server judges each cell as it
+// judges a set: the cell holds that version, or it holds the value of the command
+// already. If one cell fits neither, the server writes nothing. If both fit, it
+// writes both under the id of the command and one number, also a cell that held the
+// value already.
 //
 // A restore takes the server back in time and starts a new epoch. A client that
 // meets it keeps its log unchanged, reads the feed from the start into a second
@@ -77,7 +97,10 @@
 // - feedComplete: a copy equals the server for every cell that last changed at
 //   or before the cursor, and is never ahead of it.
 // - ownWritesStay: the client never shows a value older than a write of its own
-//   that it knows was applied, unless a restore or a purge undid that write.
+//   whose answer named its number, unless a restore or a purge undid that write.
+//   Where it shows a cell older than a rename that was applied, as above,
+//   noLostUpdate, nameStays and nothingDropped hold instead: an edit on that value
+//   is refused or finds the value there, and neither loses a name or a text.
 // - ownTextStays: a copy holds the text of a large note whose version is a
 //   command of its own client.
 // - purgeIsFinal: a client that knows of a purge shows no other cell of the
@@ -86,6 +109,12 @@
 // - wholeFamily: the child is purged only with the record that it was in. No
 //   command of the model purges the child alone, so a purged child beside a live
 //   first record is a deletion of which one half was refused.
+// - nameStays: no decision leaves an item that had one of the two names without
+//   both, unless it sets one cell and names the version that the cell has, and
+//   that version is the one of the last rename or a later one.
+// - renameStamps: a rename that is applied leaves both cells with its id, its
+//   values and one number. The decision is judged, so a later command that writes
+//   over one of the cells hides nothing.
 //
 // Temporal property converges: once edits stop, every command has an end and
 // every copy equals the server. It assumes that a request which is sent again and
@@ -96,8 +125,9 @@
 // They are here for the modules that drop a rule. RULES holds the design choices
 // and USES what an instance lets happen. spec/sync_instances.qnt has the
 // instances with every rule, and spec/sync_variants.qnt has one module for each
-// rule that it drops, which breaks an invariant. equal_test and rebuild_test in
-// spec/sync_test.qnt do the same for keepEqual and goalMoves.
+// rule that it drops, which breaks an invariant. equal_test, rebuild_test and
+// rename_half_test in spec/sync_test.qnt do the same for keepEqual, goalMoves and
+// renameWritesEqual.
 //
 // TLC needs the model as one module, and Apalache, which translates it,
 // refuses more than 20 MB. A module is the model with one instance, so the
@@ -108,7 +138,8 @@
 // takes one instance at a time, without the witnesses.
 //
 // Not covered: permissions, limits, a command on several cells except a
-// creation and a purge, more than two records, a purge of the child alone, a
+// creation, a purge and a rename, a rename beside a purge or a restore, the colour
+// of a tag, more than two records, a purge of the child alone, a
 // family that does not fit one request, the trash,
 // an id that is used for two commands, files, a client that drops the text of an
 // applied command, and time together with the convergence. uploads.qnt covers the
@@ -125,6 +156,8 @@ module rules {
     baseIsId: bool,
     keepEqual: bool,
     outcomeVersion: bool,
+    renameIsWhole: bool,
+    renameWritesEqual: bool,
     wholeDigest: bool,
     tombstone: bool,
     purgeTakesFamily: bool,
@@ -182,6 +215,7 @@ module rules {
     born: bool,
     kid: str,
     large: Set[str],
+    renames: bool,
     replace: bool,
     parts: bool,
     overtake: bool,
@@ -201,6 +235,8 @@ module rules {
     baseIsId: true,
     keepEqual: true,
     outcomeVersion: true,
+    renameIsWhole: true,
+    renameWritesEqual: true,
     wholeDigest: true,
     tombstone: true,
     purgeTakesFamily: true,
@@ -257,6 +293,7 @@ module rules {
     born: false,
     kid: "",
     large: Set(),
+    renames: false,
     replace: false,
     parts: false,
     overtake: false,
@@ -289,6 +326,7 @@ module sync {
     cell: str,
     text: str,
     base: int,
+    toBase: int,
     baseAt: int,
     saw: Set[Seen],
     sawText: str,
@@ -323,6 +361,10 @@ module sync {
     lost: bool,
     order: bool,
     deaf: bool,
+    nameless: bool,
+    unstamped: bool,
+    rewrote: bool,
+    renamedAt: int,
     decisions: Set[Decision],
   }
 
@@ -334,6 +376,7 @@ module sync {
   pure val LIFE: str = "life"
   pure val KID: str = "kid"
   pure val PLACE: str = "place"
+  pure val ICE: str = "ice"
   pure val MISSING: str = "..."
   pure val NOTHING: Known = { version: 0, text: "", at: 0 }
   pure val UNMARKED: Mark = { id: 0, at: 0 }
@@ -369,9 +412,21 @@ module sync {
       else if (USES.kid == "inside") { version: 1, text: "in", at: 0 }
       else NOTHING
     )
-    else if (USES.start != "") { version: 1, text: USES.start, at: 0 }
+    else if (USES.start != "" and (f == ICE or not(USES.renames))) { version: 1, text: USES.start, at: 0 }
     else NOTHING
   )
+
+  pure def other(f: str): str = FIELDS.fold(f, (found, g) => if (g != f) g else found)
+
+  pure def names(x: Command): Set[int] =
+    if (x.kind == "rename") Set(x.base, x.toBase)
+    else if (x.kind == "purge") Set(x.base).union(x.saw.map(d => d.version))
+    else Set(x.base)
+
+  // The versions that a command names for the cells that it sets: one, or two for a rename.
+  pure def bases(x: Command): Set[Seen] =
+    if (x.kind == "rename") Set({ cell: x.cell, version: x.base }, { cell: other(x.cell), version: x.toBase })
+    else Set({ cell: x.cell, version: x.base })
 
   pure def purged(cells: str -> Known, r: str): bool = if (tracked(r)) cells.get(r).text == "purged" else false
 
@@ -399,18 +454,22 @@ module sync {
     open(y),
     y.id != x.id,
     or {
-      y.id == x.base,
-      x.kind == "purge" and x.saw.exists(d => d.version == y.id),
+      names(x).contains(y.id),
       y.kind == "create" and y.cell == home(x.cell),
       y.kind == "create" and y.cell == LIFE and (x.cell == PLACE or x.cell == KID) and x.text == "in",
     },
   })
 
-  pure def writes(x: Command, f: str): bool = x.cell == f or (x.kind == "create" and x.cell == KID and f == PLACE)
+  pure def writes(x: Command, f: str): bool = or {
+    x.cell == f,
+    x.kind == "create" and x.cell == KID and f == PLACE,
+    x.kind == "rename" and f == other(x.cell),
+  }
 
   pure def shows(x: Command, f: str): str =
     if (x.kind == "create") (if (f == PLACE) x.text else "live")
     else if (x.kind == "purge") "purged"
+    else if (x.kind == "rename") (if (f == x.cell) "off" else "on")
     else x.text
 
   pure def rebuilding(c: Copy): bool = c.cursor < c.rebuildTo
@@ -453,6 +512,21 @@ module sync {
     else below.filter(r => versions(s.cells, r).subseteq(c.saw))
   }
 
+  // The cells of a rename that hold the version that it names, or its value.
+  pure def fitting(s: Server, c: Command): Set[str] = FIELDS.filter(f => or {
+    bases(c).contains({ cell: f, version: s.cells.get(f).version }),
+    s.cells.get(f).text == shows(c, f),
+  })
+
+  // The cells that a rename writes: both, or none.
+  pure def rewritten(s: Server, c: Command): Set[str] = {
+    val fit = fitting(s, c)
+    val whole = if (fit == FIELDS or not(RULES.renameIsWhole)) fit else Set()
+    if (c.kind != "rename") Set()
+    else if (RULES.renameWritesEqual) whole
+    else whole.filter(f => bases(c).contains({ cell: f, version: s.cells.get(f).version }))
+  }
+
   pure def verdict(s: Server, c: Command): Verdict = {
     val cell = s.cells.get(c.cell)
     val orphan = (c.cell == PLACE or c.cell == KID) and c.text == "in" and RULES.parentMustLive and not(live(s.cells, LIFE))
@@ -460,6 +534,10 @@ module sync {
       if (cell.version == 0 and not(orphan)) WRITES else REFUSED
     else if (c.kind == "purge")
       if (taken(s, c).contains(LIFE)) WRITES else REFUSED
+    else if (c.kind == "rename")
+      if (rewritten(s, c) != Set()) WRITES
+      else if (fitting(s, c) == FIELDS) { applied: true, writes: false, at: cell.at, version: cell.version }
+      else REFUSED
     else {
       val fits = if (RULES.baseIsId) cell.version == c.base else cell.at <= c.baseAt
       if (not(live(s.cells, home(c.cell))) or orphan) REFUSED
@@ -475,8 +553,7 @@ module sync {
   pure def said(c: Command, result: str): Outcome = { id: c.id, cell: c.cell, result: result, at: 0, version: 0, time: 0 }
 
   pure def leans(c: Command, w: Work): bool = or {
-    w.early.contains(c.base),
-    c.kind == "purge" and c.saw.exists(x => w.early.contains(x.version)),
+    names(c).exists(v => w.early.contains(v)),
     w.unborn.contains(home(c.cell)),
     (c.cell == PLACE or c.cell == KID) and c.text == "in" and w.unborn.contains(LIFE),
   }
@@ -486,6 +563,7 @@ module sync {
     val cell = s.cells.get(c.cell)
     val v = verdict(s, c)
     val gone = taken(s, c)
+    val both = rewritten(s, c)
     val outcome = {
       id: c.id,
       cell: c.cell,
@@ -494,6 +572,19 @@ module sync {
       version: if (v.writes) c.id else v.version,
       time: now,
     }
+    val cells =
+      if (c.kind == "purge")
+        CELLS.mapBy(f =>
+          if (not(gone.contains(home(f)))) s.cells.get(f)
+          else if (f != home(f)) NOTHING
+          else if (RULES.tombstone) { version: c.id, text: "purged", at: at }
+          else { ...NOTHING, at: at }
+        )
+      else if (c.kind == "create" and c.cell == KID)
+        s.cells.set(KID, { version: c.id, text: "live", at: at }).set(PLACE, { version: c.id, text: c.text, at: at })
+      else if (c.kind == "rename")
+        CELLS.mapBy(f => if (both.contains(f)) { version: c.id, text: shows(c, f), at: at } else s.cells.get(f))
+      else s.cells.set(c.cell, { version: c.id, text: if (c.kind == "create") "live" else c.text, at: at })
     val ghostly = {
       ...w.ghost,
       twice: w.ghost.twice or s.decided.contains(c.id),
@@ -502,6 +593,18 @@ module sync {
         not(s.decided.contains(y.id)),
         y.stamp + W > now or not(RULES.expires),
       }).length() > 0,
+      unstamped: w.ghost.unstamped or and {
+        c.kind == "rename",
+        v.applied,
+        FIELDS.exists(f => cells.get(f) != { version: c.id, text: shows(c, f), at: at }),
+      },
+      rewrote: w.ghost.rewrote or and {
+        c.kind == "rename",
+        both.exists(f => and {
+          s.cells.get(f).text == shows(c, f),
+          not(bases(c).contains({ cell: f, version: s.cells.get(f).version })),
+        }),
+      },
     }
     val noted = {
       ...s,
@@ -509,34 +612,36 @@ module sync {
       decided: s.decided.union(Set(c.id)),
       applied: if (v.applied) s.applied.union(Set(c.id)) else s.applied,
     }
+    val bared = and {
+      USES.renames,
+      FIELDS.exists(f => s.cells.get(f).text == "on"),
+      FIELDS.forall(f => cells.get(f).text != "on"),
+    }
+    val takenOff = and {
+      c.kind == "set",
+      c.saw.contains({ cell: c.cell, version: cell.version }),
+      cell.at >= w.ghost.renamedAt,
+    }
     if (not(v.writes) and gone == Set()) { ...w, server: noted, ghost: ghostly, results: w.results.union(Set(outcome)) }
     else {
       ...w,
-      server: {
-        ...noted,
-        head: larger(s.head, at),
-        cells:
-          if (c.kind == "purge")
-            CELLS.mapBy(f =>
-              if (not(gone.contains(home(f)))) s.cells.get(f)
-              else if (f != home(f)) NOTHING
-              else if (RULES.tombstone) { version: c.id, text: "purged", at: at }
-              else { ...NOTHING, at: at }
-            )
-          else if (c.kind == "create" and c.cell == KID)
-            s.cells.set(KID, { version: c.id, text: "live", at: at }).set(PLACE, { version: c.id, text: c.text, at: at })
-          else s.cells.set(c.cell, { version: c.id, text: if (c.kind == "create") "live" else c.text, at: at }),
-      },
+      server: { ...noted, head: larger(s.head, at), cells: cells },
       ghost: {
         ...ghostly,
         lost: w.ghost.lost or (
           if (c.kind == "create") false
           else if (c.kind == "purge") gone.exists(r => not(versions(s.cells, r).subseteq(c.saw)))
+          else if (c.kind == "rename") both.exists(f => and {
+            s.cells.get(f).text != shows(c, f),
+            not(c.saw.contains({ cell: f, version: s.cells.get(f).version })),
+          })
           else and {
             c.text == "" or c.text != cell.text,
             not(c.saw.contains({ cell: c.cell, version: cell.version })) or c.sawText != cell.text,
           }
         ),
+        nameless: w.ghost.nameless or (bared and not(takenOff)),
+        renamedAt: if (c.kind == "rename") at else w.ghost.renamedAt,
       },
       results: w.results.union(Set(outcome)),
     }
@@ -588,6 +693,10 @@ module sync {
     open(x) or (x.state == "expired" and RULES.lateAnswerCounts and (o.result == "applied" or o.result == "refused")),
   }
 
+  // An applied command with its own id as its version wrote on its base, so the base was
+  // applied. A rename also writes a cell that holds its value under another version.
+  pure def wroteOnBase(y: Command): bool = y.version == y.id and y.kind != "rename"
+
   pure def proved(log: List[Command], epoch: int): List[Command] =
     if (not(RULES.baseProves)) log
     else log.foldl([], (l, x) => l.append(
@@ -597,7 +706,7 @@ module sync {
           y.state == "applied",
           y.epoch == epoch,
           y.base == x.id,
-          y.version == y.id or not(RULES.equalProvesNothing),
+          wroteOnBase(y) or not(RULES.equalProvesNothing),
         }).length() > 0,
       }) { ...x, state: "applied", epoch: epoch, version: x.id }
       else x
@@ -678,7 +787,7 @@ module sync {
     val first =
       if (not(RULES.feedProves)) log
       else log.foldl([], (l, x) => l.append(
-        if ((open(x) or x.state == "expired") and p.changes.exists(ch => ch.cell == x.cell and ch.known.version == x.id))
+        if ((open(x) or x.state == "expired") and p.changes.exists(ch => writes(x, ch.cell) and ch.known.version == x.id))
           { ...x, state: "applied", epoch: p.epoch, version: x.id }
         else x
       ))
@@ -743,13 +852,21 @@ module sync {
     pages' = Set(),
     texts' = Set(),
     backup' = Set(),
-    ghost' = { restores: 0, backs: 0, twice: false, lied: false, shut: false, lost: false, order: false, deaf: false, decisions: Set() },
+    ghost' = { restores: 0, backs: 0, twice: false, lied: false, shut: false, lost: false, order: false, deaf: false, nameless: false, unstamped: false, rewrote: false, renamedAt: 0, decisions: Set() },
   }
 
   pure def add(log: List[Command], x: Command): List[Command] = {
     val pending = pendingOn(log, x.cell)
-    val unknown = log.select(y => y.id == x.base and (y.state == "aside" or y.state == "held" or y.state == "replaced")).length() > 0
+    val unknown = log.select(y => and {
+      bases(x).exists(b => b.version == y.id),
+      y.state == "aside" or y.state == "held" or y.state == "replaced",
+    }).length() > 0
+    val behind = bases(x).exists(b => {
+      val waiting = pendingOn(log, b.cell)
+      waiting.length() > 0 and waiting.nth(waiting.length() - 1).id != b.version
+    })
     if (RULES.baseIsKnown and unknown) log.append({ ...x, state: "local" })
+    else if (USES.replace and x.kind == "rename" and RULES.replaceOwnBase and behind) log.append({ ...x, state: "local" })
     else if (not(USES.replace) or x.kind != "set" or pending.length() == 0) log.append(x)
     else {
       val last = pending.nth(pending.length() - 1)
@@ -764,7 +881,7 @@ module sync {
     }
   }
 
-  pure def draft(who: str, log: List[Command], kind: str, cell: str, text: str, base: Known, saw: Set[Seen], sawText: str, stamp: int): Command = {
+  pure def draft(who: str, log: List[Command], kind: str, cell: str, text: str, base: Known, toBase: int, saw: Set[Seen], sawText: str, stamp: int): Command = {
     val x = {
       id: idOf(who, log.length() + 1),
       stamp: stamp,
@@ -772,6 +889,7 @@ module sync {
       cell: cell,
       text: text,
       base: base.version,
+      toBase: toBase,
       baseAt: base.at,
       saw: saw,
       sawText: sawText,
@@ -799,7 +917,7 @@ module sync {
       live(looks, home(f)),
       seen.text != MISSING or not(RULES.editNeedsText),
       if (f == PLACE) (text == "top" or (text == "in" and live(looks, LIFE))) else USES.texts.contains(text),
-      issue(who, draft(who, log, "set", f, text, if (RULES.baseIsSeen) seen else looks.get(f), Set({ cell: f, version: seen.version }), seen.text, now + d)),
+      issue(who, draft(who, log, "set", f, text, if (RULES.baseIsSeen) seen else looks.get(f), 0, Set({ cell: f, version: seen.version }), seen.text, now + d)),
     }
   }
 
@@ -810,7 +928,7 @@ module sync {
       who == "a",
       log.length() == 0,
       not(USES.born),
-      issue(who, draft(who, log, "create", LIFE, "live", NOTHING, Set(), "", now + d)),
+      issue(who, draft(who, log, "create", LIFE, "live", NOTHING, 0, Set(), "", now + d)),
     }
   }
 
@@ -822,7 +940,7 @@ module sync {
       looks.get(KID).version == 0,
       log.select(y => y.kind == "create" and y.cell == KID).length() == 0,
       place == "top" or live(looks, LIFE),
-      issue(who, draft(who, log, "create", KID, place, NOTHING, Set(), "", now + d)),
+      issue(who, draft(who, log, "create", KID, place, NOTHING, 0, Set(), "", now + d)),
     }
   }
 
@@ -836,9 +954,21 @@ module sync {
     all {
       USES.records,
       live(looks, LIFE),
-      issue(who, draft(who, log, "purge", LIFE, "purged", latest, named(looks), "", now + d)),
+      issue(who, draft(who, log, "purge", LIFE, "purged", latest, 0, named(looks), "", now + d)),
     }
   }
+
+  action renameFrom(who: str, f: str, dialog: str -> Known, d: int): bool = {
+    val log = logs.get(who)
+    val g = other(f)
+    all {
+      USES.renames,
+      dialog.get(f).text == "on",
+      issue(who, draft(who, log, "rename", f, "off", dialog.get(f), dialog.get(g).version, FIELDS.map(h => { cell: h, version: dialog.get(h).version }), "", now + d)),
+    }
+  }
+
+  action rename(who: str, f: str, d: int): bool = renameFrom(who, f, sight(copies.get(who), logs.get(who)), d)
 
   action editAny(who: str, f: str, d: int): bool = {
     nondet seen = screens.get(who).filter(x => x.cell == f).oneOf()
@@ -894,8 +1024,7 @@ module sync {
   }
 
   pure def buildsOn(x: Command, on: Set[int]): bool = or {
-    on.contains(x.base),
-    x.kind == "purge" and x.saw.exists(d => on.contains(d.version)),
+    names(x).exists(v => on.contains(v)),
     RULES.recordChain and x.after.exists(d => on.contains(d)),
   }
 
@@ -1135,7 +1264,7 @@ module sync {
     server' = { ...kept, epoch: if (RULES.epochIsNew) server.epoch + 1 else kept.epoch + 1 },
     backup' = if (again) backup else Set(),
     clock' = clock,
-    ghost' = { ...ghost, restores: ghost.restores + 1 },
+    ghost' = { ...ghost, restores: ghost.restores + 1, renamedAt: 0 },
     keepClients,
     keepNetwork,
   }
@@ -1189,6 +1318,8 @@ module sync {
         createKid(who, place, d),
         nondet f = CELLS.oneOf()
         editAny(who, f, d),
+        nondet name = FIELDS.oneOf()
+        rename(who, name, d),
       },
       nondet f = CELLS.oneOf()
       askText(who, f),
@@ -1247,8 +1378,8 @@ module sync {
     log.select(x => and {
       open(x) or x.state == "expired",
       or {
-        c.shadow.get(x.cell).version == x.id,
-        log.select(y => y.state == "applied" and y.epoch == c.epoch and y.base == x.id and y.version == y.id).length() > 0,
+        CELLS.exists(f => writes(x, f) and c.shadow.get(f).version == x.id),
+        log.select(y => y.state == "applied" and y.epoch == c.epoch and y.base == x.id and wroteOnBase(y)).length() > 0,
       },
     }).length() == 0
   })
@@ -1288,6 +1419,8 @@ module sync {
   })
   val noOrphan = if (inside(server.cells)) live(server.cells, LIFE) else true
   val wholeFamily = if (USES.kid == "") true else purged(server.cells, KID) implies not(live(server.cells, LIFE))
+  val nameStays = not(ghost.nameless)
+  val renameStamps = not(ghost.unstamped)
   val ownTextStays = CLIENTS.forall(who => USES.large.forall(f => {
     val k = copies.get(who).shadow.get(f)
     owner(k.version) == who implies k.text != MISSING
@@ -1382,6 +1515,15 @@ module sync {
   })
   val textAfterPurge = texts.exists(t => purged(copies.get(t.to).shadow, home(t.cell)))
   val textAfterRestore = texts.exists(t => t.epoch < copies.get(t.to).epoch)
+  val renameApplied = CLIENTS.exists(who => logs.get(who).select(x => x.kind == "rename" and x.state == "applied").length() > 0)
+  val renameRefused = CLIENTS.exists(who => logs.get(who).select(x => x.kind == "rename" and x.state == "refused").length() > 0)
+  val renameWroteEqual = ghost.rewrote
+  val nameTakenOff = ghost.renamedAt != 0 and not(ghost.nameless) and FIELDS.forall(f => server.cells.get(f).text != "on")
+  val oneCellDelivered = CLIENTS.exists(who => copies.get(who).written.exists(w => and {
+    w.version == w.id,
+    w.cell != home(w.cell),
+    CELLS.exists(f => f != w.cell and copies.get(who).shadow.get(f).version == w.id),
+  }))
   val textArrived = CLIENTS.exists(who => USES.large.exists(f => {
     val k = copies.get(who).shadow.get(f)
     k.version != 0 and owner(k.version) != who and k.text != MISSING

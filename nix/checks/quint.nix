@@ -30,7 +30,7 @@ let
   '';
 
   syncInstance = ''
-    invariants="exactlyOnce finalAnswers validIsDecided noLostUpdate nothingDropped inOrder feedComplete ownWritesStay purgeIsFinal knowsApplied appliedNamesVersion noOrphan ownTextStays wholeFamily"
+    invariants="exactlyOnce finalAnswers validIsDecided noLostUpdate nothingDropped inOrder feedComplete ownWritesStay purgeIsFinal knowsApplied appliedNamesVersion noOrphan ownTextStays wholeFamily nameStays renameStamps"
     # quint reads every module of a file, and Apalache refuses a spec over 20 MB of JSON. So each
     # instance runs alone: "whole" with the witnesses and its own traces, "alone" without both, for TLC.
     whole() {
@@ -170,6 +170,17 @@ let
         Early
       '';
     };
+    renames = {
+      tested = [ "RenameForgotten" ];
+      sampled = ''
+        Rename 2000 renameApplied renameRefused nameTakenOff renameWroteEqual
+        RenameExpires 5000 renameApplied renameRefused nameTakenOff renameWroteEqual expiredKnown oneCellDelivered
+      '';
+      searched = ''
+        Rename
+        RenameForgotten --init=forgotten
+      '';
+    };
     families = {
       tested = [
         "Note"
@@ -303,7 +314,7 @@ assert lib.assertMsg (
         "sync_test.qnt" = ../../spec/sync_test.qnt;
       }
       ''
-        for main in sync_test rebuildTestMoves record_test creation_test move_test familyTestCreated familyTestMoved whole_test ticket_test note_test equalTestKept; do
+        for main in sync_test rebuildTestMoves record_test creation_test move_test familyTestCreated familyTestMoved whole_test ticket_test note_test equalTestKept rename_test rename_half_test rename_outbox_test; do
           quint test sync_test.qnt --main "$main" --seed=1 --max-samples=100
         done
         while read -r main trace; do
@@ -378,6 +389,10 @@ assert lib.assertMsg (
         TextAfterPurge purgeIsFinal
         EditWithoutText noLostUpdate
         ForgetsOwnText ownTextStays
+        RenameTorn nameStays
+        RenameTorn renameStamps
+        RenameKeepsEqual nameStays
+        RenameKeepsEqual renameStamps
         EOF
         while read -r variant property; do
           alone sync_variants "sync$variant"

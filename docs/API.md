@@ -409,7 +409,8 @@ the library.
 A record is an item, a note, an attachment, an annotation or a collection.
 The client makes the ID of a record, which is a UUID. A cell is one field of
 a record and has a name and a value. A command creates a record with its
-first cells, sets one cell or purges a record. The ID of the command that
+first cells, sets one cell, [renames a tag](#renaming-a-tag) in two cells or
+purges a record. The ID of the command that
 last wrote a cell is the version of that cell. Each command that writes
 takes the next number of the library, and `head` is the last number taken.
 [Changes](#changes) lists the names of the cells and the forms of their
@@ -467,6 +468,11 @@ order.
 
 The body is a JSON object with `epoch` and `commands` and no other key.
 Every command has `id`, `type` and the keys of its type, and no other key.
+A key that holds `null` is a key that the command has. So `null` does not
+stand for a key that is left out, and a key that the type does not take
+makes the request malformed with `null` as with any other value. Only
+`parent`, `color`, `base` and `to_base` take `null` as a value, where the
+list below says so.
 The `id` is a UUIDv7 that the client makes at the time of the edit. An
 outcome repeats the `id` as the request wrote it.
 
@@ -481,12 +487,14 @@ outcome repeats the `id` as the request wrote it.
 | `note.set_text` | `note`, `text`, `base` | Sets the cell `text` of the note. |
 | `attachment.set_file` | `attachment`, `sha256`, `size`, `filename`, `content_type`, `base` | Sets the cell `file` of the attachment to a [stored file](#the-command-that-attaches-a-file). |
 | `item.tag` | `item`, `tag`, `present`, `base` | Sets the cell `tag:<tag>` of the item to `present`. |
+| `item.retag` | `item`, `tag`, `to`, `base`, `to_base` | [Renames a tag](#renaming-a-tag) on the item. Sets the cell `tag:<tag>` to `false` and the cell `tag:<to>` to `true`, both or neither. |
 | `item.collect` | `item`, `collection`, `present`, `base` | Sets the cell `collection:<collection>` of the item to `present`. |
 | `item.link` | `item`, `other`, `present`, `base` | Sets the link between the two items to `present`. |
 | `record.trash` | `record`, `trashed`, `base` | Sets the cell `trashed` of a record of any kind. |
 | `record.move` | `record`, `parent`, `base` | Sets the cell `parent` of a note, an attachment or a collection. |
 | `record.purge` | `record`, `base` | Deletes the cells of the record and of every record below it, and sets the cell `purged` of each to `true`. |
 | `tag.color` | `tag`, `color`, `base` | Sets the cell `color:<tag>` of the library. |
+| `tag.recolor` | `tag`, `to`, `color`, `base`, `to_base` | [Moves the colour of a tag](#renaming-a-tag) to another name. Sets the cell `color:<tag>` of the library to `null` and the cell `color:<to>` to `color`, both or neither. |
 
 - `item`, `note`, `attachment`, `annotation`, `collection`, `record` and
   `other` each hold the ID of a record. The key of a creation holds the ID
@@ -527,13 +535,19 @@ outcome repeats the `id` as the request wrote it.
 
   The server does not read the text of a note, so an image that the text
   does not name stays under the note. No attachment has a tag, a
-  collection or a link, because `item.tag`, `item.collect` and `item.link`
-  change an item only.
+  collection or a link, because `item.tag`, `item.retag`, `item.collect` and
+  `item.link` change an item only.
 - `present` and `trashed` are booleans.
 - `tag` is the name of a tag. It is text of 1 to 1,024 bytes without
   control characters. A tag is its name, so two clients that add the same
-  tag set the same cell.
+  tag set the same cell. `to` is the name of another tag, under the same
+  rules.
+- Two names are the same name when their texts have the same bytes in
+  UTF-8, after the JSON string is decoded. So `\u0069ce` is `ice`. The
+  server folds no case and normalizes no Unicode. `Ice` and `ice` are two
+  tags, and so are `é` as the one character U+00E9 and as `e` with U+0301.
 - `color` is `#` and six lowercase hexadecimal digits, or `null`.
+  `tag.recolor` takes no `null`.
 - `sha256` is the SHA-256 of the bytes of a file as 64 lowercase
   hexadecimal digits, and `size` is their number, from 1 to 4,294,967,295.
   `filename` is text of 1 to 1,024 bytes without control characters.
@@ -543,11 +557,14 @@ outcome repeats the `id` as the request wrote it.
   command that takes `base` must send the key, also for `null`. The `base`
   of `record.purge` is the [digest of the record and of the records below
   it](#digest-of-a-purge).
+- `to_base` is the version of the cell that `to` names, as `base` is the
+  version of the cell that `tag` names. A cell that holds `false` or `null`
+  has a version too. A rename must send both keys, also for `null`.
 - `item.link` writes one cell for both directions. The cell is on the item
   with the lower ID and has the name `link:<ID of the other item>`. IDs
   compare as their lowercase text.
-- `item.tag`, `item.collect` and `item.link` change an item only.
-  `item.collect` and `item.link` with `present` set to `true` need the
+- `item.tag`, `item.retag`, `item.collect` and `item.link` change an item
+  only. `item.collect` and `item.link` with `present` set to `true` need the
   collection or the other item to exist. With `false` the server checks only
   the item that holds the cell. For a link that is the item with the lower
   ID.
@@ -616,7 +633,7 @@ Every outcome has `id` and `result`.
 | Result | Meaning |
 | --- | --- |
 | `applied` | The cell holds the value of the command. The outcome also has `number` and `version`. |
-| `conflict` | The cell has another version than `base` and another value, or `base` names a version and no such cell exists. For a creation, the record exists. For a purge, the digest differs, and the purge deletes no record. |
+| `conflict` | The cell has another version than `base` and another value, or `base` names a version and no such cell exists. For a rename, one of its two cells does so, and the server writes neither. For a creation, the record exists. For a purge, the digest differs, and the purge deletes no record. |
 | `gone` | The record does not exist in this library or was purged. The same holds for a parent, a collection or another item that the command names. A creation is `gone` when a record with its ID was purged. |
 | `denied` | The credential may not write to the library, or the command is `attachment.set_file` and the credential may not change the files of the library. [Permissions](#permissions) has the rules. |
 | `file_missing` | The command is `attachment.set_file`, and the server holds neither a file with that SHA-256 nor a finished upload of it by this account in this library. |
@@ -629,7 +646,9 @@ the command. When the command wrote the cell, `version` is the `id` of the
 command and `number` is the number that it took. When the cell already held
 the same value under another version, the command writes nothing, and the
 outcome names the number and the version that the cell has. The client
-takes `version` as the base of its next edit of the cell.
+takes `version` as the base of its next edit of the cell. An applied
+[rename](#renaming-a-tag) always writes both of its cells, so its `version`
+is its own `id`.
 
 A `denied` outcome is final like every other one. The server decides a
 command with the permission of the moment at which it arrives, and stores
@@ -648,25 +667,28 @@ An `invalid` outcome names one of these rules in `rule`.
 | `id` | The `id` of the command is not a UUIDv7 in lowercase. |
 | `reused` | The server holds an outcome for this `id` from another account, or for another type, record, field or value. |
 | `record` | A key that holds the ID of a record holds another text, `item.link` names one item twice, or a creation names the ID of the library. |
-| `field` | The kind of the record has no such field, `values` names a field twice, or the name of a tag is empty or has a control character. |
+| `field` | The kind of the record has no such field, `values` names a field twice, the name of a tag is empty or has a control character, or `tag` and `to` of a rename are [the same name](#command-types). |
 | `value` | The value has the wrong form: an array for a text or a text for `creators`, an unknown item type, a creator outside the rules above, or a colour that is not `#` and six lowercase hexadecimal digits. For `attachment.set_file`, `sha256`, `filename` or `content_type` has another form than the one above, or the stored file or the upload has another size than `size`. |
-| `base` | `base` is neither `null` nor a UUID in lowercase, or the digest of a purge is not 64 lowercase hexadecimal digits. |
+| `base` | `base` or `to_base` is neither `null` nor a UUID in lowercase, or the digest of a purge is not 64 lowercase hexadecimal digits. |
 | `limit` | A value is over one of the [limits](#limits). |
 | `kind` | The record has another kind than the command takes. `record.move` takes no item and no annotation. The collection of `item.collect` is no collection, or the other record of `item.link` is no item. |
 | `parent` | `annotation.create` has `null` as its parent, or the parent has a kind that cannot hold the record. The command breaks a rule for an [attachment under a note](#command-types): it moves an attachment to a note or away from one, sets a file that is no image there, gives the attachment a `url`, or creates an annotation there. |
 | `cycle` | `record.move` would put a record under itself or under a record below it. |
-| `cells` | The command would add a cell to a record that has [no room](#limits) for it. A command adds a cell when it sets a field, the text of a note, a file, a tag, a collection, a link or `trashed` for the first time. |
+| `cells` | The command would add a cell to a record that has [no room](#limits) for it. A command adds a cell when it sets a field, the text of a note, a file, a tag, a collection, a link or `trashed` for the first time. `item.retag` adds up to two. |
 
 #### How a command is decided
 
 The server takes each command through these steps and stops at the first
-that gives a result.
+that gives a result. A request that is
+[malformed or too large](#answers-to-a-whole-request) decides no command. So
+a command with a missing key, with a key that its type does not take, or
+with `null` where no `null` belongs never reaches step 1.
 
 1. An `id` that is not a UUID is `invalid` with the rule `id`.
 2. When the server holds an outcome for the `id`, it answers with that
    outcome and changes nothing. If the outcome is from another account or
    for another type, record, field or value, the result is `invalid` with
-   the rule `reused`. The comparison leaves `base` out.
+   the rule `reused`. The comparison leaves `base` and `to_base` out.
 3. An `id` that is a UUID of another version than 7 is `invalid` with the
    rule `id`.
 4. A command dated too far ahead is `early`, and so is a command that
@@ -683,6 +705,8 @@ that gives a result.
    whatever their `base` is.
 9. The `base` decides next. A cell with another version than `base` gives
    `applied` when it holds the same value and `conflict` when it does not.
+   A [rename](#renaming-a-tag) is `conflict` when one of its two cells gives
+   `conflict`.
 10. A command that would add a cell to a record that has no room for it is
     `invalid` with the rule `cells`.
 11. `attachment.set_file` then needs its file, and is `file_missing` or
@@ -699,6 +723,83 @@ them for 91 days. Such an outcome is final. A `denied` stays a denial when
 the account can write again, and a repeated command never writes twice.
 The server stores nothing for `early`, for `expired` and for the rules `id`
 and `reused`.
+
+#### Renaming a tag
+
+`item.retag` renames a tag on one item, and `tag.recolor` moves the colour of
+a tag to another name. Each is one command on two cells.
+
+| Command | First cell | Second cell |
+| --- | --- | --- |
+| `item.retag` | `tag:<tag>` of the item gets `false`, on `base` | `tag:<to>` of the item gets `true`, on `to_base` |
+| `tag.recolor` | `color:<tag>` of the library gets `null`, on `base` | `color:<to>` of the library gets `color`, on `to_base` |
+
+```json
+{"id": "01a28dc1-52e7-7a3b-9c40-3f8a6d2e1b57", "type": "item.retag",
+ "item": "01a28dbe-7900-7c1a-9e44-2b7d5f8a1c03",
+ "tag": "to read", "to": "read",
+ "base": "01a28dbf-63a9-7e20-b46c-1d8f3a5c7e92", "to_base": null}
+```
+
+```json
+{"id": "01a28dc1-52e7-7a3b-9c40-3f8a6d2e1b57", "result": "applied",
+ "number": 1015, "version": "01a28dc1-52e7-7a3b-9c40-3f8a6d2e1b57"}
+```
+
+- The server judges each cell as it judges `item.tag` or `tag.color` with
+  that value and that base. A cell fits when it has the version that the
+  command names, when it holds the value already, or when it does not exist
+  and the command names `null`.
+- When one cell does not fit, the result is `conflict` and the server writes
+  neither cell.
+- When both fit, the server writes both cells under one number, with the
+  `id` of the command as their version. It also writes a cell that holds its
+  value under another version than the command names, which `item.tag` and
+  `tag.color` leave as it is.
+- A removal of the new name is applied when it names the version that the
+  cell has, that of the rename or that of a later command. Such a removal
+  can leave the item without both names. The device that sent it saw the
+  cell as it is.
+- A removal of the new name that names an older version is decided as an
+  `item.tag` on an older version. The older version can be the one from
+  before the rename, or that of the rename after another command wrote the
+  cell again. While the name is on, also with the same value `true`, the
+  removal is `conflict`. While the name is off, because a later rename or
+  removal took it off, the removal is `applied` with the number and the
+  version that the cell has, whichever older version it names, and it
+  writes nothing.
+- Both cells have one number and one record, so [the feed](#changes) holds
+  them in one entry and on one page.
+- The old name does not have to be on the item. Two devices that rename one
+  tag to two names leave both names on the item. A rename that arrives
+  after another device took the old name off puts the new name on.
+- The item is checked as for `item.tag`. An unknown or purged item gives
+  `gone`, a record of another kind gives `invalid` with the rule `kind`, and
+  an item in the trash is renamed.
+- A rename counts twice in the [limit](#limits) on the commands, entries and
+  creators of a request. A rename that would add a cell to an item that has
+  no room for it is `invalid` with the rule `cells` and writes neither cell.
+  A rename adds a cell for each of its two cells that does not exist.
+- `tag.recolor` takes a colour and no `null`. A tag without a colour needs
+  no such command.
+
+A rename is read and refused in this order.
+
+1. The request is malformed, with `400`, when a rename lacks one of its
+   keys, has another key, or holds a value of the wrong JSON type. `item`,
+   `tag`, `to` and `color` are strings and never `null`. `base` and
+   `to_base` are strings or `null`. No key may be left out.
+2. Steps 1 to 5 of [the decision](#how-a-command-is-decided) come next: the
+   `id`, a stored outcome, `early` and `expired`. A rename builds on an
+   `early` command through `base`, through `to_base` or through its item,
+   whatever its other keys hold.
+3. Step 6 judges the form. `tag` and `to` are names of 1 to 1,024 bytes
+   without control characters, and they are not the same name. `color` is a
+   colour. `item` is a UUID in lowercase. `base` and `to_base` are `null` or
+   UUIDs in lowercase.
+4. Steps 7 to 10 follow: `denied`, then `gone` or the rule `kind` for the
+   item, then `conflict` when one cell does not fit, then the rule `cells`.
+   A rename that passes them is `applied`.
 
 #### Time of the library and the ticket of a command
 
@@ -721,11 +822,18 @@ With `now` as the time of the library, the bounds are these.
   decided on its last valid day gets the same answer a day later.
 
 A command builds on an `early` command that comes before it in the request
-in three cases. Its `base` is the `id` of that command. Or that command
-creates the record that it changes or names as parent, collection or other
-item. Or it is a purge, and the `early` command changes a record that the
-purge takes, creates or moves a record below one of them, or is a purge
-that takes one of them.
+in three cases. Its `base` or its `to_base` is the `id` of that command. Or
+that command creates the record that it changes or names as parent,
+collection or other item. Or it is a purge, and the `early` command changes
+a record that the purge takes, creates or moves a record below one of them,
+or is a purge that takes one of them.
+
+The server reads the first two cases from the keys of the command before
+step 6 judges its form. So a command that breaks a rule of its form is
+`early` in these two cases too. Sent again after the other command was
+decided, it gets `invalid` while it is younger than 90 days and `expired`
+after that. A purge whose `base` is no digest takes no record, so the third
+case never holds for it.
 
 #### Digest of a purge
 
@@ -784,7 +892,7 @@ purges it gets `413`.
 | --- | --- | --- |
 | Request body, after decoding when it is sent with gzip | 16 MiB | `413` |
 | Commands in a request | 100 | `413` |
-| Commands, entries of `values` and creators in a request, counted together | 20,000 | `413` |
+| Commands, the second cells of renames, entries of `values` and creators in a request, counted together | 20,000 | `413` |
 | Cells of the records that the commands of a request purge, the records below them included | 10,000 | `413` |
 | Records above the records that the commands of a request move or create | 10,000 | `413` |
 | Cells of one record, those of removed tags, collections and links included | 10,000 | `invalid` with the rule `cells` |
@@ -821,7 +929,7 @@ after `409` with the new epoch, after `413` in smaller requests and after
 
 | Status | Body | Cause |
 | --- | --- | --- |
-| `400` | `{"code":"malformed"}` | The body is not JSON, lacks `epoch` or `commands`, or has another key. The epoch is not a UUID in lowercase. A command lacks `id`, `type` or a key of its type, has a key that its type does not take, has a value of a JSON type that the key never takes, such as a number in `value`, or has a type that the table above does not list. |
+| `400` | `{"code":"malformed"}` | The body is not JSON, lacks `epoch` or `commands`, or has another key. The epoch is not a UUID in lowercase. A command lacks `id`, `type` or a key of its type, has a key that its type does not take, has a value of a JSON type that the key never takes, such as a number in `value`, or has a type that the table above does not list. `null` is such a value for every key but `parent`, `color`, `base` and `to_base`, and a key that the type does not take is refused with `null` too. |
 | `404` | Empty | The library is unknown, or the credential does not reach it. The server decides this before it reads the body and before it compares the epoch. |
 | `409` | `{"code":"epoch_changed"}` | The request names another epoch than the server has. |
 | `413` | Empty | The request is over one of the first five [limits](#limits). |
@@ -885,7 +993,11 @@ again. The feed holds the present cells only, so a cell that changed twice
 appears once, at its last number. In the example the title is no longer in
 the entry of the creation. A purge writes to its record and to every record
 below it, so these records have an entry each with the number of the purge.
-No other command gives two entries one number.
+No other command gives two entries one number. The two cells of a
+[rename](#renaming-a-tag) are in one entry. When a later command wrote one of
+them again, that cell is in the entry of the later command, and the entry of
+the rename holds the other cell alone. A page can end between the two
+entries, and whole pages of other entries can lie between them.
 
 | Key | Value |
 | --- | --- |
@@ -1415,7 +1527,9 @@ and from being applied twice. The client in `client/` follows them, and
   An editor that has been open for an hour sends the version from an hour
   ago. If the user was looking at an edit of their own that is still in the
   outbox, the base is the ID of that command. Each tab keeps the base of its
-  own editors.
+  own editors. A page that arrives while an editor is open never changes its
+  base. An editor that showed no cell sends `null`, also when a page has
+  brought the cell since.
 - An edit of a value of one's own that was applied, and that the feed has
   not delivered yet, has the `version` of the outcome as its base. An editor
   that was open before keeps the base it had.
@@ -1424,11 +1538,18 @@ and from being applied twice. The client in `client/` follows them, and
   one and nothing else, so it has an ID and a time of its own. A creation is
   never replaced. Saving a note every few seconds while offline leaves one
   command.
+- Only a command that sets one cell replaces, and only such a command is
+  replaced. A rename sets two cells, so no edit takes its place and it takes
+  the place of none. An edit of one of its two cells is a command of its own
+  with the rename as its base, and is sent after it. An edit that took the
+  place of an unsent `tag.recolor` would set the colour of the old name and
+  lose the colour that the new name was to get.
 - An edit with another base, for example from a second tab, is not merged.
   The client treats it as a conflict at once and keeps both texts. It does
   the same when the base is a command that was replaced or put aside,
   because the server does not have that version. For the text of a note it
-  also does the same when the base is a text that was refused.
+  also does the same when the base is a text that was refused. For a rename
+  each of these holds for `base` and for `to_base`, each with its own cell.
 - A later save of the same open editor takes the place of its own refused
   save. So a refused note that the user goes on writing stays one change to
   decide, with its latest text. The text that the user saw as saved before
@@ -1437,6 +1558,18 @@ and from being applied twice. The client in `client/` follows them, and
 - The outbox belongs to one library and one account. It is never sent with
   the session of another account. One tab sends at a time, and a request
   begins with the oldest command in the outbox.
+- A client renames a tag on an item with one `item.retag`, and moves the
+  colour with one `tag.recolor`. It never sends two `item.tag` or two
+  `tag.color` for a rename. The server decides each of those alone, so a
+  removal that another device sends between the two leaves the item without
+  both names.
+- `base` and `to_base` of `item.retag` and `tag.recolor` follow the rule
+  for `base` above, each for its own cell. They are the versions of the two
+  cells that the editor showed when the user began the edit. `to_base` is
+  `null` when the editor showed no cell for the new name, also when a page
+  has brought one since. A cell that holds `false` or `null` has a version,
+  and the client sends it. When the editor showed an unsent command of the
+  client for one of the two cells, its ID is the version of that cell.
 - A command counts as sent once the client has recorded that locally, before
   the request leaves.
 - The client stores an answer in one local transaction. It removes the
@@ -1454,42 +1587,88 @@ Two devices that hold a copy of one local database need no rule. Both may
 send the commands they share, and the server applies each once. New commands
 have new IDs.
 
-A command builds on another when it names it as its base or in the digest of
-a purge, or when the other one creates the record that it changes or the
-parent that it names.
+A command builds on another when it names it as its `base`, as its `to_base`
+or in the digest of a purge, or when the other one creates the record that it
+changes or the parent that it names.
 
 ### What a client does with a result
 
-| Result | What the client does |
-| --- | --- |
-| `applied` | Shows the value until the feed delivers the cell. |
-| `conflict` | Keeps the text and shows both versions. |
-| `gone` | Keeps the text and offers a new record. A restore can have removed the record. |
-| `denied` | Keeps the text and says so. |
-| `invalid` | Keeps the text and says which rule. |
-| `file_missing` | Uploads the file again and sends a new command with the same base, while the first command is still valid. |
-| `expired` | Keeps the text and offers to apply it as a new edit. |
-| `early` | Keeps the command, tells the user that the clock of the device is wrong, and sends the command again. |
+Every result but `early` and `expired` is final. A command with a final
+result is applied, or it never will be under its ID. `early` and `expired`
+are not final. `early` says that the server has decided nothing yet.
+`expired` says only that the server holds no outcome for the command.
 
-A refused text goes to a local list until the user decides. The screen then
-shows the value of the server for that cell, with a mark that a text of
-one's own is kept. It does the same for a text that was put aside. Keeping
-one's own version is a new command whose base is the version that was shown
-beside it.
+| Result | Final | What the client does |
+| --- | --- | --- |
+| `applied` | Yes | Shows the value until the feed delivers the cell. |
+| `conflict` | Yes | Keeps the text and shows both versions. |
+| `gone` | Yes | Keeps the text and offers a new record. A restore can have removed the record. |
+| `denied` | Yes | Keeps the text and says so. |
+| `invalid` | Yes | Keeps the text and says which rule. |
+| `file_missing` | Yes | Uploads the file again and sends a new command with the same base, while the first command is still valid. |
+| `early` | No | Keeps the command, tells the user that the clock of the device is wrong, and sends the command again with the same ID. |
+| `expired` | No | Sends the command no more. Keeps the text and offers to apply it as a new edit, unless a page or a later command [shows](#a-lost-answer) that the command was applied. |
 
-An `expired` command may have been applied long ago, if its answer was lost.
-Two things tell. The feed delivers the cell that the command sets, with the
-ID of the command as its version. Or a later command of the same client that
-names it as its base is `applied` and has written, which its own ID as the
-`version` of the outcome shows. An `applied` for an equal value shows
-nothing. In both cases the client treats the command as `applied`, also when
-the `expired` came first. So it keeps the ID of an expired command and still
-stores a late answer for it. If someone changed the cell again since, the
-client cannot know, and shows the text as expired.
+A command with a final result other than `applied` is refused. A refused text
+goes to a local list until the user decides, and so do a text that was put
+aside and an expired one. The screen then shows the value of the server for
+that cell, with a mark that a text of one's own is kept. Keeping one's own
+version is a new command with a new ID, whose base is the version that was
+shown beside the text. The client sends a refused, an expired or an applied
+command never again under its ID. Of the results only `early` is answered
+with the same command.
 
-An expired text goes to the list of refused texts. The commands that build
-on it are sent and decided on their own. They apply if the expired one had
-been applied, and are refused with their texts if not.
+A refused rename wrote neither cell, and its outcome does not say which cell
+stood against it. The client keeps it as one text with both names and shows
+what the server holds for both cells. Keeping one's own version is a new
+rename on the two versions that are shown.
+
+#### A lost answer
+
+For each cell the screen shows the copy. An outcome with a `number` is a
+page of one entry for each cell that the command sets, which are both cells
+for a rename. That holds also for a cell that held the value already, where
+the server wrote nothing and answered with the number and the version that
+the cell has. The client takes that number and that version for the cell,
+and the value goes over the copy until the copy holds the cell with that
+number or a higher one. The last command of the client that waits
+goes over both.
+
+A command whose answer was lost waits and is sent again with its ID. The
+server answers a repeat with the outcome that it stored, so every final
+result ends the wait as the first answer would, a refusal too. The command
+leaves the outbox. With `applied` its values go over the copy as above, and
+with a refusal it is refused like any other, so a refused rename is one text
+with both names. `early` leaves the command waiting. `expired` ends the wait
+without an outcome. The client sends the command no more, and whether it was
+applied is not known. A page that names the ID of the command as the version
+of a cell that the command sets shows that it was applied, also after
+`expired`.
+
+A later command of the client that sets one cell, names the command as its
+`base` and is `applied` with its own ID as the `version` wrote on that base,
+so the command was applied too. A rename shows nothing about the commands
+that it names, because it writes a cell that holds its value under any
+version. So a rename back proves nothing of the rename before it. A page
+puts the cell that it carries into the copy with its number. It holds no
+value for the other cell of a rename, and a later command names no number of
+the command. So the client shows no value of the command over a cell of the
+copy. The other cell of a rename shows the copy, which can be older than the
+rename. A command that is known to be applied is never sent again, and its
+text is not offered.
+
+So the screen can show a cell that is older than the server, also older than
+an applied rename of the client. An edit of it names the version that is on
+the screen. An edit of one cell on an older version is `applied` with the
+number and the version that the cell has when the cell holds the value
+already, and it writes nothing. It is `conflict` when the cell holds another
+value. A rename on older versions is decided as in
+[renaming a tag](#renaming-a-tag). When each cell has the version that the
+rename names or holds its value already, the server writes both cells under
+the ID of the rename and a new number. Otherwise it is `conflict`. Neither
+replaces a value that the user did not see. A command that names an expired
+command as its `base` or `to_base` is decided in the same way, whether or
+not the expired command was applied.
 
 ### A request that fails as a whole
 
@@ -1576,7 +1755,18 @@ warn.
   has reached the `head` of the first page.
 - An applied value of its own stays visible until the copy holds the cell
   with that number or a higher one. The cursor alone does not tell, because
-  a page leaves out a cell that changed again later.
+  a page leaves out a cell that changed again later. The two values of an
+  applied rename are judged apart, each by its own cell.
+- A page promises the two cells of a rename together only while no later
+  command has written one of them. After that the entry of the rename holds
+  one cell, and the other cell comes with the entry of the later command, at
+  a higher number. A copy whose cursor is between the two numbers can hold
+  a state of the two cells that the server never had. It can hold the item
+  without both names when the later command wrote the new name, and with
+  both names when it wrote the old one. The next page need not end that. As
+  many pages as the entries between the two numbers fill come first, and the
+  state ends when the copy receives the entry of the later command. The copy
+  is whole only when `through` equals `head`.
 - When a page delivers a record as purged, the client drops the other cells
   of the record, its own applied values among them. It shows no waiting edit
   of the record, which stays in the outbox until its answer. An answer that

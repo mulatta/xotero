@@ -138,6 +138,16 @@ const rules: CommandRules = {
     cell: ({ tag }) => `tag:${tag}`,
     value: ({ present }) => present,
   }),
+  "item.retag": {
+    record: ({ item }) => item,
+    kind: "item",
+    cell: ({ tag }) => `tag:${tag}`,
+    writes: ({ item, tag, to }) => [
+      { record: item, cell: `tag:${tag}`, value: false },
+      { record: item, cell: `tag:${to}`, value: true },
+    ],
+    names: () => [],
+  },
   "item.collect": change({
     record: ({ item }) => item,
     kind: "item",
@@ -212,6 +222,16 @@ const rules: CommandRules = {
     cell: ({ tag }) => `color:${tag}`,
     value: ({ color }) => color,
   }),
+  "tag.recolor": {
+    record: (_, library) => library,
+    kind: "library",
+    cell: ({ tag }) => `color:${tag}`,
+    writes: ({ tag, to, color }, library) => [
+      { record: library, cell: `color:${tag}`, value: null },
+      { record: library, cell: `color:${to}`, value: color },
+    ],
+    names: () => [],
+  },
 };
 
 function ruleOf(command: Command): CommandRule<CommandType> {

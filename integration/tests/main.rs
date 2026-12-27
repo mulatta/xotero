@@ -28,6 +28,7 @@ mod passwords;
 mod permissions;
 mod restored;
 mod restores;
+mod retag;
 mod routes;
 mod rules;
 mod session_credential;

@@ -25,11 +25,20 @@ pub enum State {
     Replaced,
 }
 
+type Cell = (String, String);
+
+struct Write {
+    cell: Cell,
+    value: Value,
+    version: String,
+    number: i64,
+}
+
 struct Edit {
     id: String,
-    number: Option<i64>,
     command: Value,
-    cells: Vec<(String, String)>,
+    cells: Vec<Cell>,
+    values: Vec<Value>,
     creates: Option<String>,
     names: Vec<String>,
     state: State,
@@ -39,6 +48,16 @@ struct Edit {
 impl Edit {
     fn base(&self) -> Option<&str> {
         self.command["base"].as_str()
+    }
+
+    fn bases(&self) -> impl Iterator<Item = &str> {
+        ["base", "to_base"]
+            .into_iter()
+            .filter_map(|key| self.command[key].as_str())
+    }
+
+    fn renames(&self) -> bool {
+        self.command.get("to_base").is_some()
     }
 
     fn waits(&self) -> bool {
@@ -54,7 +73,49 @@ struct Client {
     desk: Desk,
     log: Vec<Edit>,
     cursor: i64,
-    copy: BTreeMap<(String, String), (String, Value, i64)>,
+    copy: BTreeMap<Cell, (String, Value, i64)>,
+    writes: Vec<Write>,
+}
+
+impl Client {
+    fn sight(&self) -> BTreeMap<Cell, (String, Value)> {
+        let mut numbered = self.copy.clone();
+        for write in &self.writes {
+            if numbered
+                .get(&write.cell)
+                .is_none_or(|held| held.2 < write.number)
+            {
+                let held = (write.version.clone(), write.value.clone(), write.number);
+                numbered.insert(write.cell.clone(), held);
+            }
+        }
+        let mut seen: BTreeMap<Cell, (String, Value)> = numbered
+            .into_iter()
+            .map(|(cell, (version, value, _))| (cell, (version, value)))
+            .collect();
+        for edit in self.log.iter().filter(|edit| edit.waits()) {
+            for (cell, value) in edit.cells.iter().zip(&edit.values) {
+                seen.insert(cell.clone(), (edit.id.clone(), value.clone()));
+            }
+        }
+        seen.retain(|(record, field), _| field == "purged" || !self.gone(record));
+        seen
+    }
+
+    fn gone(&self, record: &str) -> bool {
+        let life = (record.to_owned(), "purged".to_owned());
+        self.copy
+            .get(&life)
+            .is_some_and(|held| held.1 == json!(true))
+    }
+
+    fn prune(&mut self) {
+        let copy = &self.copy;
+        self.writes.retain(|write| {
+            copy.get(&write.cell)
+                .is_none_or(|held| held.2 < write.number)
+        });
+    }
 }
 
 struct Request {
@@ -75,6 +136,12 @@ struct Text {
     note: String,
     version: String,
     text: Value,
+}
+
+struct Page {
+    to: usize,
+    after: i64,
+    page: Value,
 }
 
 pub fn save(server: &Server<'_>) {
@@ -102,6 +169,7 @@ pub struct Play {
     requests: Vec<Request>,
     replies: Vec<Reply>,
     texts: Vec<Text>,
+    pages: Vec<Page>,
     now: Option<i64>,
     stamp: Option<i64>,
 }
@@ -114,6 +182,7 @@ impl Play {
             log: Vec::new(),
             cursor: 0,
             copy: BTreeMap::new(),
+            writes: Vec::new(),
         };
         Self {
             server: shared.server,
@@ -121,6 +190,7 @@ impl Play {
             requests: Vec::new(),
             replies: Vec::new(),
             texts: Vec::new(),
+            pages: Vec::new(),
             now: None,
             stamp: None,
         }
@@ -167,7 +237,7 @@ impl Play {
         who: usize,
         id: String,
         command: Value,
-        cells: &[(&str, &str)],
+        cells: &[(&str, &str, Value)],
         creates: Option<&str>,
         names: &[&str],
     ) -> String {
@@ -176,13 +246,13 @@ impl Play {
             command,
             cells: cells
                 .iter()
-                .map(|(record, field)| ((*record).to_owned(), (*field).to_owned()))
+                .map(|(record, field, _)| ((*record).to_owned(), (*field).to_owned()))
                 .collect(),
+            values: cells.iter().map(|(_, _, value)| value.clone()).collect(),
             creates: creates.map(str::to_owned),
             names: names.iter().map(|name| (*name).to_owned()).collect(),
             state: State::New,
             version: None,
-            number: None,
         });
         id
     }
@@ -197,20 +267,80 @@ impl Play {
     ) -> String {
         let id = self.fresh();
         let command = set(&id, item, field, value, base);
-        self.issue(who, id, command, &[(item, field)], None, &[item])
+        self.issue(
+            who,
+            id,
+            command,
+            &[(item, field, json!(value))],
+            None,
+            &[item],
+        )
+    }
+
+    pub fn tag(
+        &mut self,
+        who: usize,
+        item: &str,
+        name: &str,
+        present: bool,
+        base: Option<&str>,
+    ) -> String {
+        let id = self.fresh();
+        let command = tag(&id, item, name, present, base);
+        let cell = format!("tag:{name}");
+        self.issue(
+            who,
+            id,
+            command,
+            &[(item, &cell, json!(present))],
+            None,
+            &[item],
+        )
+    }
+
+    pub fn rename(
+        &mut self,
+        who: usize,
+        item: &str,
+        name: &str,
+        to: &str,
+        base: Option<&str>,
+        to_base: Option<&str>,
+    ) -> String {
+        let id = self.fresh();
+        let command = json!({"id": id, "type": "item.retag", "item": item, "tag": name, "to": to, "base": base, "to_base": to_base});
+        let (old, new) = (format!("tag:{name}"), format!("tag:{to}"));
+        self.issue(
+            who,
+            id,
+            command,
+            &[(item, &old, json!(false)), (item, &new, json!(true))],
+            None,
+            &[item],
+        )
     }
 
     pub fn write(&mut self, who: usize, note: &str, base: Option<&str>, value: &str) -> String {
         let id = self.fresh();
         let command = text(&id, note, value, base);
-        self.issue(who, id, command, &[(note, "text")], None, &[note])
+        self.issue(
+            who,
+            id,
+            command,
+            &[(note, "text", json!(value))],
+            None,
+            &[note],
+        )
     }
 
     pub fn create(&mut self, who: usize, kind: &str, parent: Option<&str>) -> (String, String) {
         let (record, id) = (self.fresh(), self.fresh());
         let command = create(&id, kind, &record, parent, json!({}));
         let names: Vec<&str> = parent.into_iter().collect();
-        let cells = [(record.as_str(), "purged"), (record.as_str(), "parent")];
+        let cells = [
+            (record.as_str(), "purged", json!(false)),
+            (record.as_str(), "parent", json!(parent)),
+        ];
         let cells = if kind == "item" {
             &cells[..1]
         } else {
@@ -234,7 +364,14 @@ impl Play {
         let id = self.fresh();
         let command = moved(&id, record, parent, base);
         let names: Vec<&str> = [record].into_iter().chain(parent).collect();
-        self.issue(who, id, command, &[(record, "parent")], None, &names)
+        self.issue(
+            who,
+            id,
+            command,
+            &[(record, "parent", json!(parent))],
+            None,
+            &names,
+        )
     }
 
     pub async fn add_tags(&self, who: usize, item: &str, name: &str, hundreds: usize) {
@@ -258,42 +395,15 @@ impl Play {
     }
 
     pub fn purge(&mut self, who: usize, record: &str) -> String {
-        let client = &self.clients[who];
-        let mut seen: BTreeMap<(&str, &str), (&str, Option<&Value>)> = client
-            .copy
-            .iter()
-            .map(|((of, field), (version, value, _))| {
-                (
-                    (of.as_str(), field.as_str()),
-                    (version.as_str(), Some(value)),
-                )
-            })
-            .collect();
-        for edit in &client.log {
-            let (Some(number), Some(version)) = (edit.number, &edit.version) else {
-                continue;
-            };
-            for cell in &edit.cells {
-                if client.copy.get(cell).is_none_or(|(_, _, at)| *at < number) {
-                    let value = edit.command.get(&cell.1);
-                    seen.insert((&cell.0, &cell.1), (version, value));
-                }
-            }
-        }
-        for edit in client.log.iter().filter(|edit| edit.waits()) {
-            for cell in &edit.cells {
-                let value = edit.command.get(&cell.1);
-                seen.insert((&cell.0, &cell.1), (&edit.id, value));
-            }
-        }
+        let seen = self.clients[who].sight();
         let mut family = vec![record];
         let mut at = 0;
         while at < family.len() {
             let inside = json!(family[at]);
             let below = seen
                 .iter()
-                .filter(|((_, field), (_, value))| *field == "parent" && *value == Some(&inside))
-                .map(|((child, _), _)| *child);
+                .filter(|((_, field), (_, value))| field == "parent" && *value == inside)
+                .map(|((child, _), _)| child.as_str());
             family.extend(below.collect::<Vec<&str>>());
             at += 1;
         }
@@ -311,15 +421,12 @@ impl Play {
             }
         }
         let digest: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
-        let cells: Vec<(String, &str)> = family
-            .iter()
-            .map(|member| ((*member).to_owned(), "purged"))
-            .collect();
+        let family: Vec<String> = family.iter().map(|member| (*member).to_owned()).collect();
         let id = self.fresh();
         let command = purge(&id, record, &digest);
-        let cells: Vec<(&str, &str)> = cells
+        let cells: Vec<(&str, &str, Value)> = family
             .iter()
-            .map(|(member, field)| (member.as_str(), *field))
+            .map(|member| (member.as_str(), "purged", json!(true)))
             .collect();
         self.issue(who, id, command, &cells, None, &[record])
     }
@@ -334,6 +441,18 @@ impl Play {
     ) -> String {
         let base = self.take_back(who, old);
         self.edit(who, item, field, base.as_deref(), value)
+    }
+
+    pub fn replace_tag(
+        &mut self,
+        who: usize,
+        old: &str,
+        item: &str,
+        name: &str,
+        present: bool,
+    ) -> String {
+        let base = self.take_back(who, old);
+        self.tag(who, item, name, present, base.as_deref())
     }
 
     pub fn replace_move(
@@ -353,6 +472,9 @@ impl Play {
             .iter_mut()
             .find(|edit| edit.id == old && edit.state == State::New)
             .expect("an edit that was never sent");
+        if replaced.renames() {
+            return Some(old.to_owned());
+        }
         replaced.state = State::Replaced;
         replaced.base().map(str::to_owned)
     }
@@ -431,15 +553,29 @@ impl Play {
             let Some(edit) = heard else { continue };
             match result {
                 "applied" => {
+                    let version = outcome["version"].as_str().expect("version").to_owned();
+                    let at = number(&outcome["number"]);
                     edit.state = State::Applied;
-                    edit.version = outcome["version"].as_str().map(str::to_owned);
-                    edit.number = outcome["number"].as_i64();
+                    edit.version = Some(version.clone());
+                    for (cell, value) in edit.cells.iter().zip(&edit.values) {
+                        let life = (cell.0.clone(), "purged".to_owned());
+                        let gone = |held: &(String, Value, i64)| held.1 == json!(true);
+                        if cell.1 == "purged" || !client.copy.get(&life).is_some_and(gone) {
+                            client.writes.push(Write {
+                                cell: cell.clone(),
+                                value: value.clone(),
+                                version: version.clone(),
+                                number: at,
+                            });
+                        }
+                    }
                 }
                 "expired" => edit.state = State::Expired,
                 "early" => {}
                 _ => edit.state = State::Refused,
             }
         }
+        client.prune();
         self.proved(who);
     }
 
@@ -451,6 +587,7 @@ impl Play {
                 .filter(|edit| {
                     edit.state == State::Applied && edit.version.as_deref() == Some(&edit.id)
                 })
+                .filter(|edit| !edit.renames())
                 .filter_map(|edit| edit.base().map(str::to_owned))
                 .collect();
             for edit in log.iter_mut() {
@@ -462,14 +599,32 @@ impl Play {
         }
     }
 
-    pub async fn pull(&mut self, who: usize) -> Value {
+    pub async fn read_feed(&mut self, who: usize) {
+        let client = &self.clients[who];
+        let after = client.cursor;
+        let page = client.desk.page(after).await;
+        self.pages.push(Page {
+            to: who,
+            after,
+            page,
+        });
+    }
+
+    pub fn take_page(&mut self, who: usize) -> Value {
+        let index = self.pages.iter().position(|page| page.to == who);
+        let Page { after, page, .. } = self.pages.remove(index.expect("a page in flight"));
         let client = &mut self.clients[who];
-        let page = client.desk.page(client.cursor).await;
+        if page["epoch"] != json!(client.desk.epoch) || after != client.cursor {
+            return page;
+        }
         for entry in page["changes"].as_array().expect("changes") {
             let record = entry["record"].as_str().expect("record").to_owned();
             let version = entry["command"].as_str().expect("command").to_owned();
             if entry["cells"]["purged"] == json!(true) {
                 client.copy.retain(|(of, _), _| *of != record);
+                client
+                    .writes
+                    .retain(|write| write.cell.0 != record || write.cell.1 == "purged");
             }
             let at = number(&entry["number"]);
             for (field, value) in entry["cells"].as_object().expect("cells") {
@@ -496,8 +651,14 @@ impl Play {
                 edit.version = Some(edit.id.clone());
             }
         }
+        client.prune();
         self.proved(who);
         page
+    }
+
+    pub async fn pull(&mut self, who: usize) -> Value {
+        self.read_feed(who).await;
+        self.take_page(who)
     }
 
     pub async fn deliver(&mut self, who: usize) -> Vec<Value> {
@@ -524,9 +685,7 @@ impl Play {
         let mut on = vec![first.clone()];
         let mut unborn: Vec<String> = Vec::new();
         for edit in log.iter_mut().filter(|edit| edit.waits()) {
-            let builds = edit
-                .base()
-                .is_some_and(|base| on.iter().any(|id| id == base))
+            let builds = edit.bases().any(|base| on.iter().any(|id| id == base))
                 || edit.names.iter().any(|name| unborn.contains(name));
             if edit.id == first || builds {
                 on.push(edit.id.clone());
@@ -622,6 +781,7 @@ impl Play {
         client.desk = client.desk.fresh(&self.server).await;
         client.cursor = 0;
         client.copy.clear();
+        client.writes.clear();
     }
 
     pub fn state(&self, who: usize, id: &str) -> State {
@@ -645,6 +805,21 @@ impl Play {
         log.filter(|edit| edit.waits())
             .map(|edit| edit.id.clone())
             .collect()
+    }
+
+    pub fn refused(&self, who: usize) -> Vec<(String, Vec<(String, Value)>)> {
+        let log = self.clients[who].log.iter();
+        log.filter(|edit| edit.state == State::Refused)
+            .map(|edit| {
+                let fields = edit.cells.iter().map(|(_, field)| field.clone());
+                (edit.id.clone(), fields.zip(edit.values.clone()).collect())
+            })
+            .collect()
+    }
+
+    pub fn shown(&self, who: usize, record: &str, field: &str) -> Option<(String, Value)> {
+        let cell = (record.to_owned(), field.to_owned());
+        self.clients[who].sight().remove(&cell)
     }
 
     pub fn copy(&self, who: usize, record: &str, field: &str) -> Option<(String, Value)> {

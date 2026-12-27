@@ -157,7 +157,7 @@ fn the_reference_names_the_limits_of_the_code() {
     for named in [
         format!("| Commands in a request | {} |", count(MAX_COMMANDS)),
         format!(
-            "| Commands, entries of `values` and creators in a request, counted together | {} |",
+            "| Commands, the second cells of renames, entries of `values` and creators in a request, counted together | {} |",
             count(MAX_NAMES_AND_CELLS)
         ),
         format!(

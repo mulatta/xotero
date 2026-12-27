@@ -242,6 +242,9 @@ export function workOf(command: Command, library: LibraryId): Work {
       return { does: "purge", record: command.record, base: command.base };
     case "tag.color":
       return set(["library"], library, `color:${command.tag}`, command.color, command);
+    case "item.retag":
+    case "tag.recolor":
+      throw new Error(`the model server decides no ${command.type}`);
   }
 }
 
