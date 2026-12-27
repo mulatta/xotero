@@ -1,3 +1,4 @@
+import gzip
 import http.client
 import json
 import os
@@ -93,15 +94,28 @@ for path in (
     assert answer.status == 404, (path, answer.status)
     check_headers(path, answer, {})
 
-# nginx compresses no answer below 20 bytes (gzip_min_length).
-for suffix in (".css", ".js", ".svg", ".wasm"):
-    path = next(
-        f"/{name}"
-        for name in assets
-        if name.endswith(suffix) and (files / name).stat().st_size >= 20
+page = (files / "index.html").read_text()
+first = ["index.html", *(name for name in assets if name in page)]
+largest = [
+    max(
+        (name for name in names if name.endswith(suffix)),
+        key=lambda name: (files / name).stat().st_size,
     )
+    for suffix in (".css", ".html", ".js", ".svg", ".wasm")
+]
+sent = {}
+for name in {*first, *largest}:
+    content = (files / name).read_bytes()
+    path = "/" if name == "index.html" else f"/{name}"
     zipped = ask(CLIENT, path, sent={"Accept-Encoding": "gzip"})
-    assert zipped.headers["Content-Encoding"] == "gzip", path
+    assert zipped.headers["Content-Encoding"] == "gzip", name
+    assert gzip.decompress(zipped.content) == content, name
+    sent[name] = len(zipped.content)
+    print(f"{name}: {len(content)} bytes, {sent[name]} with gzip")
+print(f"the page and the files it names: {sum(sent[name] for name in first)} bytes with gzip")
+for name, size in sent.items():
+    bound = len(gzip.compress((files / name).read_bytes(), 6)) * 1.05 + 50
+    assert size <= bound, (name, size, bound)
 
 assert ask(API, "/health/live").status == 204
 for path in ("/", "/index.html", "/sw.js", "/config.json", f"/{assets[0]}"):
