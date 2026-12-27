@@ -51,6 +51,8 @@ const names = [
   "images",
   "a newer version",
   "a note that goes away",
+  "an address without its link",
+  "an address beside another link",
   "conflicts",
   "no text is lost",
   "a kill while typing",
@@ -205,6 +207,11 @@ const drop = (tab: Tab, files: readonly Dropped[], html?: string) =>
     },
     { files, html },
   );
+
+const versionOf = async (to: Server, library: LibraryId, note: RecordId) => {
+  const read = await call(to, "noteText", { params: { library, note } });
+  return read.ok ? read.answer.version : null;
+};
 
 const textOf = async (to: Server, library: LibraryId, note: RecordId): Promise<string | null> => {
   const read = await call(to, "noteText", { params: { library, note } });
@@ -1208,6 +1215,226 @@ async function away(at: Trial): Promise<void> {
   at.equal(await decideOf(tab).count(), 0, "nothing waits for a decision");
 }
 
+async function typedAddress(at: Trial): Promise<void> {
+  const { library, send } = await program(at.user);
+  await send({ type: "item.create", item: newId(), values: { type: "book", title: "Alpha" } });
+  const device = at.device(0);
+  const tab = await device.open(at.user);
+  await newNote(tab);
+  await tab.keyboard.type("Tides");
+  await saved(tab);
+  await synced(tab);
+  const address = tab.getByLabel("Address of the link");
+  const mayClose = () =>
+    tab.evaluate(() => window.dispatchEvent(new Event("beforeunload", { cancelable: true })));
+  await tab.keyboard.press(`${MOD}+k`);
+  await address.waitFor();
+  at.equal(await mayClose(), true, "a field without a text holds nothing");
+  await address.fill("https://example.org/typed");
+  at.equal(await mayClose(), false, "an address that is typed holds the tab");
+
+  const second = await device.newTab();
+  await isOpen(second);
+  await press(second, "Sign out");
+  const question = second.getByRole("dialog", { name: /^Sign out/ });
+  await at.becomesEqual(
+    () => question.getByText("1 text in other tabs that could not be saved").count(),
+    1,
+    "a sign-out in another tab counts it",
+  );
+  await question.getByRole("button", { name: "Cancel", exact: true }).click();
+  await second.close();
+
+  await select(tab, "Alpha");
+  at.equal(await mayClose(), false, "it is no less there when the user leaves the note");
+  await openNote(tab, "Tides");
+  await at.becomesEqual(
+    async () => ((await address.count()) === 0 ? null : address.inputValue()),
+    "https://example.org/typed",
+    "and is in its field when the user comes back",
+  );
+  at.equal(
+    await address.evaluate((field) => field === document.activeElement),
+    false,
+    "which does not take the focus from the list",
+  );
+  await paneOf(tab).getByRole("button", { name: "Link", exact: true }).click();
+  at.equal(
+    await address.inputValue(),
+    "https://example.org/typed",
+    "the button of the field does not empty it",
+  );
+  await editorOf(tab).press(`${MOD}+End`);
+  await paneOf(tab).getByRole("button", { name: "Set the link", exact: true }).click();
+  await at.becomes(
+    () => htmlOfEditor(tab),
+    (html) => html.includes('<a href="https://example.org/typed">'),
+    "its own button puts it into the note",
+  );
+  await saved(tab);
+  await at.becomesEqual(mayClose, true, "and then it holds nothing");
+  await editorOf(tab).press(`${MOD}+End`);
+  await tab.keyboard.press(`${MOD}+k`);
+  await address.fill("https://example.org/given-up");
+  await address.press("Escape");
+  await at.becomesEqual(
+    async () => [await address.count(), await mayClose()],
+    [0, true],
+    "Escape in the field gives the address up",
+  );
+  await synced(tab);
+
+  const edit = paneOf(tab).getByRole("button", { name: "Edit without these parts" });
+  const set = paneOf(tab).getByRole("button", { name: "Set the link", exact: true });
+  const reader = await programOf(at.user);
+  const note = (await lineOf(tab, "Tides").getAttribute("data-record")) as RecordId;
+  const stored = await call(reader, "noteText", { params: { library, note } });
+  if (!stored.ok) {
+    throw new Error("the note is not at the server");
+  }
+  const { version, text } = stored.answer;
+  const withParts = `${text.replace("Tides", "High tides")}<table><tr><td>12</td></tr></table><hr>`;
+  await tab.keyboard.press(`${MOD}+k`);
+  await address.fill("https://example.org/late");
+  await select(tab, "Alpha");
+  await send({ type: "note.set_text", note, text: withParts, base: version });
+  await lineOf(tab, "High tides").waitFor({ timeout: limits.sync });
+  await openNote(tab, "High tides");
+  await edit.waitFor();
+  at.equal(await editorOf(tab).count(), 0, "an address does not answer the question about parts");
+  at.equal(
+    [await address.inputValue(), await address.isEditable(), await set.count()],
+    ["https://example.org/late", false, 0],
+    "beside the question it can be read and not applied",
+  );
+  await at.named(tab, "an address beside the question about parts");
+  await at.picture(tab, "address-beside-parts");
+  at.equal(await textOf(reader, library, note), withParts, "and the note keeps its parts");
+  await edit.click();
+  await editorOf(tab).press(`${MOD}+Home`);
+  await set.click();
+  await at.becomes(
+    () => htmlOfEditor(tab),
+    (html) => html.includes('<a href="https://example.org/late">'),
+    "it is applied after the user chose to edit",
+  );
+}
+
+async function addressBesideLink(at: Trial): Promise<void> {
+  const { library, send } = await program(at.user);
+  const reader = await programOf(at.user);
+  const note = newId<RecordId>();
+  const source = '<a href="https://example.org/old">Source</a>';
+  const text = `<p>${source} Tides</p><pre>code</pre>`;
+  const twins = newId<RecordId>();
+  const [first, second] = ["First", "Second"].map((label) => source.replace("Source", label));
+  const both = `<p>${first} and ${second}</p>`;
+  const more = "<p>From another device</p>";
+  await send(
+    { type: "note.create", note: twins, parent: null, values: { text: both } },
+    { type: "note.create", note: newId(), parent: null, values: { text: "<pre>Only code</pre>" } },
+    { type: "item.create", item: newId(), values: { type: "book", title: "Alpha" } },
+    { type: "note.create", note, parent: null, values: { text } },
+  );
+  const tab = await at.device(0).open(at.user);
+  await synced(tab);
+  const address = tab.getByLabel("Address of the link");
+  const pane = paneOf(tab);
+  const set = pane.getByRole("button", { name: "Set the link", exact: true });
+  const place = pane.getByText("Put the cursor in the text");
+  const leaveWith = async (href: string, title = "Source Tides") => {
+    await tab.keyboard.press(`${MOD}+k`);
+    await address.fill(href);
+    await select(tab, "Alpha");
+    await openNote(tab, title);
+    await address.waitFor();
+  };
+  await openNote(tab, "Source Tides");
+  await editorOf(tab).press(`${MOD}+Home`);
+  await tab.keyboard.press("End");
+  await leaveWith("https://example.org/new");
+  await set.click();
+  at.equal(
+    [await address.inputValue(), await htmlOfEditor(tab)],
+    ["https://example.org/new", text],
+    "an address that came back changes no link before the user puts the cursor somewhere",
+  );
+  await place.waitFor();
+  await editorOf(tab).press(`${MOD}+Home`);
+  await set.click();
+  const made = '<a href="https://example.org/new">https://example.org/new</a>';
+  await at.becomesEqual(
+    () => htmlOfEditor(tab),
+    text.replace(source, `${made}${source}`),
+    "beside another link it becomes a link of its own",
+  );
+  await tab.keyboard.press(`${MOD}+z`);
+  await at.becomesEqual(() => htmlOfEditor(tab), text, "which can be taken back");
+  await tab.keyboard.press(`${MOD}+Home`);
+  await leaveWith("https://example.org/newer");
+  await editorOf(tab).press(`${MOD}+Home`);
+  await set.click();
+  const newer = text.replace("/old", "/newer");
+  await at.becomesEqual(
+    () => htmlOfEditor(tab),
+    newer,
+    "the link that the address was typed for gets it",
+  );
+  for (const key of ["End", "ArrowLeft", "ArrowLeft", `${MOD}+k`]) {
+    await tab.keyboard.press(key);
+  }
+  at.equal(await address.inputValue(), "", "a cursor in the text after a link is not in the link");
+  await address.press("Escape");
+  const inCode = async (about: string) => {
+    await tab.keyboard.press(`${MOD}+k`);
+    await address.fill("https://example.org/code");
+    const before = await htmlOfEditor(tab);
+    await set.click();
+    await pane.getByText("Nothing here can have a link").waitFor();
+    at.equal(
+      [await address.inputValue(), await htmlOfEditor(tab)],
+      ["https://example.org/code", before],
+      `an address stays in its field with ${about}`,
+    );
+    await address.press("Escape");
+  };
+  await tab.keyboard.press(`${MOD}+End`);
+  await inCode("a cursor in code");
+  await saved(tab);
+  await synced(tab);
+  at.equal(await textOf(reader, library, note), newer, "the server has the same note");
+
+  await openNote(tab, "Only code");
+  await editorOf(tab).press(`${MOD}+End`);
+  await tab.keyboard.press(`${MOD}+Enter`);
+  await tab.keyboard.press(`${MOD}+a`);
+  await inCode("a selection of code and an empty paragraph");
+  await tab.keyboard.press(`${MOD}+End`);
+  await tab.keyboard.press("Shift+Enter");
+  at.holds((await htmlOfEditor(tab)).includes("<br>"), "the note has a line break");
+  await tab.keyboard.press(`${MOD}+a`);
+  await inCode("a selection of code and a line break");
+  await saved(tab);
+
+  await openNote(tab, "First and Second");
+  await editorOf(tab).press(`${MOD}+End`);
+  await leaveWith("https://example.org/new", "First and Second");
+  await editorOf(tab).press(`${MOD}+End`);
+  await address.click();
+  const version = await versionOf(reader, library, twins);
+  await send({ type: "note.set_text", note: twins, text: both + more, base: version });
+  await at.becomesEqual(() => htmlOfEditor(tab), both + more, "a newer text comes in");
+  await address.press("Enter");
+  await place.waitFor();
+  at.equal(await htmlOfEditor(tab), both + more, "the cursor from before it counts no more");
+  await editorOf(tab).press(`${MOD}+Home`);
+  await tab.keyboard.press("End");
+  await set.click();
+  const wanted = `${both.replace(`${second}`, `${second}`.replace("/old", "/new"))}${more}`;
+  await at.becomesEqual(() => htmlOfEditor(tab), wanted, "the second link has the new address");
+  await saved(tab);
+}
+
 async function conflicts(at: Trial): Promise<void> {
   const [one, two] = [at.device(0), at.device(1)];
   const to = await program(at.user);
@@ -2081,6 +2308,8 @@ const scenarios: Partial<Record<Name, (at: Trial) => Promise<void>>> = {
   images,
   "a newer version": newer,
   "a note that goes away": away,
+  "an address without its link": typedAddress,
+  "an address beside another link": addressBesideLink,
   conflicts,
   "no text is lost": nothingLost,
   "a kill while typing": killed,

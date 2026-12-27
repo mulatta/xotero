@@ -9,7 +9,7 @@ import {
 } from "prosemirror-commands";
 import { history, redo, undo } from "prosemirror-history";
 import { keymap } from "prosemirror-keymap";
-import type { Node as Doc, MarkType, NodeType, ResolvedPos, Slice } from "prosemirror-model";
+import type { Node as Doc, MarkType, NodeType, Slice } from "prosemirror-model";
 import { liftListItem, sinkListItem, splitListItem, wrapInList } from "prosemirror-schema-list";
 import { type Command, EditorState, Selection } from "prosemirror-state";
 import { EditorView } from "prosemirror-view";
@@ -21,13 +21,15 @@ import {
   useLayoutEffect,
   useReducer,
   useRef,
-  useState,
 } from "react";
+import type { Form } from "../ui/form.ts";
 import { shared } from "../ui/texts.ts";
 import { styleOptions } from "./bar.tsx";
 import { isEmpty, schema, sliceOf, sliceOfPlain } from "./doc.ts";
 import type { Early } from "./early.tsx";
 import { fromData, type Picture, type Pictures, pictureOf, readType } from "./images.ts";
+import { LinkField, type Linking } from "./link.tsx";
+import { linkedOf, relink } from "./relink.ts";
 import { texts } from "./texts.ts";
 import { clean, linkOf } from "./tree.ts";
 
@@ -43,6 +45,7 @@ export interface EditorProps {
   readonly canAddPictures: boolean;
   readonly handle: RefObject<Handle | null>;
   readonly early: Early;
+  readonly linking: Form<Linking | null>;
   onChange(doc: Doc): void;
   onLeave(): void;
   addPicture(file: Blob, name: string, type: Picture): string;
@@ -85,74 +88,6 @@ const lineBreak: Command = chainCommands(exitCode, (state, dispatch) => {
   return true;
 });
 
-interface Linked {
-  readonly from: number;
-  readonly to: number;
-  readonly href: string;
-}
-
-function linkAround($pos: ResolvedPos): Linked | null {
-  const { parent } = $pos;
-  const index = $pos.index();
-  const at = [index, index - 1].find(
-    (each) => each >= 0 && each < parent.childCount && marks.link.isInSet(parent.child(each).marks),
-  );
-  if (at === undefined) {
-    return null;
-  }
-  const mark = marks.link.isInSet(parent.child(at).marks);
-  const has = (each: number) =>
-    each >= 0 &&
-    each < parent.childCount &&
-    mark !== undefined &&
-    mark.isInSet(parent.child(each).marks);
-  let first = at;
-  let last = at;
-  while (has(first - 1)) {
-    first -= 1;
-  }
-  while (has(last + 1)) {
-    last += 1;
-  }
-  let from = $pos.start();
-  for (let each = 0; each < first; each += 1) {
-    from += parent.child(each).nodeSize;
-  }
-  let to = from;
-  for (let each = first; each <= last; each += 1) {
-    to += parent.child(each).nodeSize;
-  }
-  return { from, to, href: String(mark?.attrs["href"] ?? "") };
-}
-
-function linkedOf(state: EditorState): Linked | null {
-  const { from, to, empty, $from } = state.selection;
-  if (empty) {
-    return linkAround($from);
-  }
-  let href: string | null = null;
-  state.doc.nodesBetween(from, to, (node) => {
-    href ??= (marks.link.isInSet(node.marks)?.attrs["href"] as string | undefined) ?? null;
-  });
-  return href === null ? null : { from, to, href };
-}
-
-function link(view: EditorView, href: string | null): void {
-  const { state } = view;
-  const { from, to, empty } = state.selection;
-  const around = empty ? linkAround(state.selection.$from) : { from, to };
-  const tr = state.tr;
-  if (around !== null) {
-    tr.removeMark(around.from, around.to, marks.link);
-    if (href !== null) {
-      tr.addMark(around.from, around.to, marks.link.create({ href }));
-    }
-  } else if (href !== null) {
-    tr.replaceSelectionWith(schema.text(href, [marks.link.create({ href })]), false);
-  }
-  view.dispatch(tr.scrollIntoView());
-}
-
 function styleOf(state: EditorState): string {
   const { parent } = state.selection.$from;
   const level = parent.type === nodes.heading ? Math.min(3, Number(parent.attrs["level"])) : null;
@@ -194,6 +129,7 @@ export function Editor({
   canAddPictures,
   handle,
   early,
+  linking,
   onChange,
   onLeave,
   addPicture,
@@ -202,10 +138,11 @@ export function Editor({
   const mount = useRef<HTMLDivElement>(null);
   const bar = useRef<HTMLDivElement>(null);
   const shown = useRef<EditorView | null>(null);
+  const isPlaced = useRef(false);
   const chooser = useId();
   const address = useId();
+  const [asked, askAgain] = useReducer((count: number) => count + 1, 0);
   const [, redraw] = useReducer((count: number) => count + 1, 0);
-  const [linking, setLinking] = useState<{ href: string; why: string | null } | null>(null);
   const hooks = useRef({ onChange, onLeave, addPicture, say, canAddPictures });
   hooks.current = { onChange, onLeave, addPicture, say, canAddPictures };
 
@@ -279,16 +216,22 @@ export function Editor({
     }
   };
 
+  const ask = (view: EditorView) => {
+    if (!linking.isOpen) {
+      const href = linkedOf(view.state)?.href ?? "";
+      linking.change({ first: href, href });
+      isPlaced.current = true;
+    }
+    askAgain();
+    return true;
+  };
+
   useLayoutEffect(() => {
     const place = mount.current;
     if (place === null) {
       return;
     }
     let isShiftDown = false;
-    const ask = (view: EditorView) => {
-      setLinking({ href: linkedOf(view.state)?.href ?? "", why: null });
-      return true;
-    };
     const mark = (type: MarkType) => toggleMark(type);
     const view = new EditorView(place, {
       state: EditorState.create({
@@ -368,6 +311,9 @@ export function Editor({
         redraw();
       },
       handleDOMEvents: {
+        focus: () => {
+          isPlaced.current = true;
+        },
         keydown: (_view, event) => {
           isShiftDown = event.shiftKey;
           return false;
@@ -402,6 +348,7 @@ export function Editor({
     handle.current = {
       replace: (next) => {
         view.updateState(EditorState.create({ doc: next, plugins: view.state.plugins }));
+        isPlaced.current = false;
         redraw();
       },
       hasFocus: () => view.hasFocus() || bar.current?.contains(document.activeElement) === true,
@@ -415,12 +362,11 @@ export function Editor({
     };
   }, []);
 
-  const isLinking = linking !== null;
   useEffect(() => {
-    if (isLinking) {
+    if (asked > 0) {
       document.getElementById(address)?.focus();
     }
-  }, [isLinking, address]);
+  }, [asked, address]);
 
   const view = shown.current;
   const state = view?.state;
@@ -454,19 +400,23 @@ export function Editor({
     ["sub", marks.sub],
     ["sup", marks.sup],
   ];
-  const applyLink = () => {
-    if (linking === null || view === null || view === undefined) {
-      return;
-    }
-    const typed = linking.href.trim();
+  const applyLink = (typed: string): string | null => {
     const href = typed === "" ? null : (linkOf(typed) ?? linkOf(`https://${typed}`));
     if (typed !== "" && href === null) {
-      setLinking({ ...linking, why: texts.link.wrong });
-      return;
+      return texts.link.wrong;
     }
-    link(view, href);
-    setLinking(null);
-    view.focus();
+    if (view !== null && view !== undefined) {
+      const done = isPlaced.current
+        ? relink(view.state, href, linking.value?.first ?? "")
+        : "place";
+      if (typeof done === "string") {
+        return texts.link[done];
+      }
+      view.dispatch(done.scrollIntoView());
+      linking.cancel();
+      view.focus();
+    }
+    return null;
   };
 
   return (
@@ -509,11 +459,7 @@ export function Editor({
           aria-pressed={state !== undefined && linkedOf(state) !== null}
           title={texts.link.title}
           onMouseDown={(event) => event.preventDefault()}
-          onClick={() =>
-            view !== null &&
-            view !== undefined &&
-            setLinking({ href: linkedOf(view.state)?.href ?? "", why: null })
-          }
+          onClick={() => view !== null && view !== undefined && ask(view)}
         >
           {texts.link.button}
         </button>
@@ -585,40 +531,7 @@ export function Editor({
           }}
         />
       </div>
-      {linking !== null && (
-        <div className="note-link">
-          <label htmlFor={address}>{texts.link.address}</label>
-          <input
-            id={address}
-            value={linking.href}
-            inputMode="url"
-            aria-invalid={linking.why !== null}
-            aria-describedby={linking.why === null ? undefined : `${address}-why`}
-            onChange={({ target }) => setLinking({ href: target.value, why: null })}
-            onKeyDown={(event) => {
-              if (event.nativeEvent.isComposing) {
-                return;
-              }
-              if (event.key === "Enter") {
-                event.preventDefault();
-                applyLink();
-              } else if (event.key === "Escape") {
-                event.stopPropagation();
-                setLinking(null);
-                view?.focus();
-              }
-            }}
-          />
-          <button type="button" className="text-button" onClick={applyLink}>
-            {linking.href.trim() === "" ? texts.link.remove : texts.link.apply}
-          </button>
-          {linking.why !== null && (
-            <p id={`${address}-why`} className="why" role="alert">
-              {linking.why}
-            </p>
-          )}
-        </div>
-      )}
+      <LinkField id={address} linking={linking} onApply={applyLink} onLeave={() => view?.focus()} />
       <div ref={mount} className="note-text" dir="auto" />
     </div>
   );

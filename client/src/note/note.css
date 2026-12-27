@@ -64,11 +64,16 @@
   pointer-events: none;
 }
 
-.note-early.has-text textarea:read-only:not(:placeholder-shown) {
-  position: static;
-  height: auto;
+.note-early.has-text textarea:not(:placeholder-shown) {
+  height: 4.5rem;
+  border-color: var(--border);
+  background: var(--background);
   opacity: 1;
   pointer-events: auto;
+}
+
+.note-early.has-text textarea:read-only:not(:placeholder-shown) {
+  position: static;
 }
 
 .ProseMirror[data-empty] > p:first-child::before {

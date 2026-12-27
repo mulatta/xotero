@@ -39,6 +39,8 @@ export const texts = {
     apply: "Set the link",
     remove: "Remove the link",
     wrong: "A link needs a web address, such as https://example.org.",
+    place: "Put the cursor in the text at the place of the link. Then press the button again.",
+    none: "Nothing here can have a link. A text in code cannot have one.",
   },
   undo: { button: "Undo", title: "Undo (Ctrl+Z)" },
   redo: { button: "Redo", title: "Redo (Ctrl+Y)" },

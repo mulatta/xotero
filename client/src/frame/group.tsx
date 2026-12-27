@@ -361,10 +361,10 @@ function Details({
   const invited = useForm(typed, "person", "");
   const [draft, newcomer] = [settings.value, invited.value];
   useLayoutEffect(() => {
-    if (isBehind(draft, team)) {
+    if (!isBusy && isBehind(draft, team)) {
       settings.change(comparedWith(draft, team));
     }
-  }, [settings, draft, team]);
+  }, [settings, draft, team, isBusy]);
   const shown = { ...team, ...draft?.now };
   const now = theirs(draft);
   const write = (change: Settings) => settings.change(typedIn(settings.value, team, change));

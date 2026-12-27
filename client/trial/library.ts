@@ -16,7 +16,9 @@ import {
   isOpen,
   lineOf,
   linesOf,
+  mayHoldSaves,
   newId,
+  onScreen,
   paneOf,
   programIn,
   type Sent,
@@ -59,6 +61,8 @@ const names = [
   "a text in a tab that slept through a sign-out",
   "a name that is typed beside a late answer",
   "a note whose save has no answer",
+  "a paragraph that comes back beside another",
+  "a paragraph in a note with other parts",
   "typing while another tab signs out",
 
   "parts that were never opened",
@@ -2633,15 +2637,7 @@ async function unansweredSave(at: Trial): Promise<void> {
   const device = at.device(0);
   const one = await device.open(at.user);
   await synced(one);
-  await device.context.addInitScript(() => {
-    const { postMessage } = BroadcastChannel.prototype;
-    BroadcastChannel.prototype.postMessage = function (message) {
-      const isSave = message.is === "asked" && message.ask.do === "edit";
-      if (!isSave || !("holdsSaves" in window)) {
-        postMessage.call(this, message);
-      }
-    };
-  });
+  await mayHoldSaves(device);
   const two = await device.newTab();
   await isOpen(two);
   await two.evaluate(() => Object.assign(window, { holdsSaves: true }));
@@ -2663,6 +2659,147 @@ async function unansweredSave(at: Trial): Promise<void> {
   await press(one, "Sign out");
   await question.getByText("Everything is on the server.").waitFor();
   editor.resolve();
+}
+
+async function cameBack(at: Trial): Promise<void> {
+  const editor = Promise.withResolvers<void>();
+  at.site.slow = (path) => (/\/assets\/note-/.test(path) ? editor.promise : null);
+  const { send } = await program(at.user);
+  await send(...books("Alpha"), {
+    type: "note.create",
+    note: newId<RecordId>(),
+    parent: null,
+    values: { text: `<p>${brook}</p>` },
+  });
+  const device = at.device(0);
+  await synced(await device.open(at.user));
+  await mayHoldSaves(device);
+  const tab = await device.newTab();
+  await isOpen(tab);
+  const { keyboard } = tab;
+  const box = earlyOf(tab).locator("textarea");
+  const tooLong = paneOf(tab).getByText("This note is too long to be saved.");
+  const long = "Too long. ".repeat(counts.noteTextBytes / 10 + 1);
+  const shown = () => box.evaluate((field) => (field as HTMLTextAreaElement).value.slice(-20));
+  const comeBack = async (typed: string) => {
+    await tab.evaluate(() => Object.assign(window, { holdsSaves: true }));
+    await box.fill(long);
+    await lineOf(tab, "Alpha").click();
+    await earlyOf(tab).waitFor({ state: "detached" });
+    await lineOf(tab, brook).click();
+    await box.focus();
+    await keyboard.type(typed);
+  };
+  const letGo = () => tab.evaluate(() => Reflect.deleteProperty(window, "holdsSaves"));
+  await lineOf(tab, brook).click();
+  await comeBack("BD");
+  await keyboard.press("ArrowLeft");
+  const isChromium = stage.browser.name === "chromium";
+  const session = isChromium ? await tab.context().newCDPSession(tab) : null;
+  await session?.send("Input.imeSetComposition", {
+    text: "하",
+    selectionStart: 1,
+    selectionEnd: 1,
+  });
+  await letGo();
+  if (session !== null) {
+    await sleep(3_000);
+    at.equal(await shown(), "B하D", "a letter in the making is left alone");
+    await session.send("Input.insertText", { text: "하천" });
+  }
+  const typed = isChromium ? "B하천D" : "BD";
+  await at.becomesEqual(
+    shown,
+    `${long}${typed}`.slice(-20),
+    "a paragraph that was not saved comes back before what was typed since",
+  );
+  await at.becomesEqual(
+    async () => [await onScreen(box), await onScreen(tooLong)],
+    [true, true],
+    "both are on the screen, with the reason",
+  );
+  await at.picture(tab, "f-a-paragraph-that-came-back");
+  await keyboard.type("C");
+  const whole = `${long}${typed.replace("D", "CD")}`;
+  at.equal(await shown(), whole.slice(-20), "the cursor stays where the user types");
+  await lineOf(tab, "Alpha").click();
+  await earlyOf(tab).waitFor({ state: "detached" });
+  await lineOf(tab, brook).click();
+  await at.becomes(
+    () => box.inputValue(),
+    (value) => value === whole,
+    "the next key drops nothing",
+  );
+  for (const [about, before, after, wanted] of [
+    ["a cursor at the start", ["Home"], ["C"], "CBDF"],
+    ["a cursor in the middle", ["Home", "ArrowRight"], ["C"], "BCDF"],
+    ["a selection at the start", ["Home", "Shift+ArrowRight"], ["C"], "CDF"],
+    ["a selection in the middle", ["ArrowLeft", "Shift+ArrowLeft"], ["C"], "BCF"],
+    ["a selection over everything", ["Control+a"], ["C"], "C"],
+    ["a selection to the left", ["Shift+ArrowLeft"], ["Shift+ArrowLeft", "C"], "BC"],
+  ] as const) {
+    await comeBack("BDF");
+    for (const key of before) {
+      await keyboard.press(key);
+    }
+    await letGo();
+    await at.becomesEqual(
+      shown,
+      `${long}BDF`.slice(-20),
+      `the paragraph comes back beside ${about}`,
+    );
+    for (const key of after) {
+      await keyboard.press(key);
+    }
+    at.equal(await shown(), `${long}${wanted}`.slice(-20), `${about} stays where it was`);
+  }
+  await box.fill("");
+  await at.becomesEqual(() => mayClose(tab), true, "a text that is taken back holds nothing");
+  editor.resolve();
+}
+
+async function besideParts(at: Trial): Promise<void> {
+  const editor = Promise.withResolvers<void>();
+  at.site.slow = (path) => (/\/assets\/note-/.test(path) ? editor.promise : null);
+  const { send } = await program(at.user);
+  await send(...books("Alpha"), {
+    type: "note.create",
+    note: newId<RecordId>(),
+    parent: null,
+    values: { text: `<p>${brook}</p><!--a remark-->` },
+  });
+  const tab = await at.device(0).open(at.user);
+  await synced(tab);
+  const pane = paneOf(tab);
+  const box = earlyOf(tab).locator("textarea");
+  const why = pane.getByText("This text is not saved, because the note has parts");
+  await lineOf(tab, brook).click();
+  await box.fill("Typed early");
+  at.equal(await onScreen(box), true, "what is typed while the editor loads is on the screen");
+  await lineOf(tab, "Alpha").click();
+  await earlyOf(tab).waitFor({ state: "detached" });
+  await lineOf(tab, brook).click();
+  await at.becomesEqual(
+    async () => [await box.inputValue(), await onScreen(box), await onScreen(why)],
+    ["Typed early", true, true],
+    "a paragraph that would remove a part is there again with the reason",
+  );
+  editor.resolve();
+  const edit = pane.getByRole("button", { name: "Edit without these parts" });
+  await edit.waitFor();
+  at.equal(await mayClose(tab), false, "it counts beside the question about the parts");
+  await at.becomesEqual(
+    async () => [await box.inputValue(), await box.isEditable(), await onScreen(box)],
+    ["Typed early", false, true],
+    "and is on the screen there",
+  );
+  at.equal(await onScreen(why), true, "with its reason");
+  await at.named(tab, "a paragraph beside the question about the parts");
+  await at.picture(tab, "g-a-paragraph-beside-the-question");
+  await edit.click();
+  await editorOf(tab).getByText("Typed early").waitFor();
+  await atServer("Typed early");
+  await at.becomesEqual(() => mayClose(tab), true, "it is saved once the user edits the note");
 }
 
 async function typingAtTheEnd(at: Trial): Promise<void> {
@@ -3034,6 +3171,7 @@ async function doesNotLoad(at: Trial): Promise<void> {
     "Kept words. ",
     "the typed text is shown while the editor is away",
   );
+  at.equal(await onScreen(earlyOf(tab).locator("textarea")), true, "and can be seen");
   await at.picture(tab, "d-the-server-did-not-answer");
   await site.start();
   await again.click();
@@ -3107,6 +3245,8 @@ const scenarios: Partial<Record<Name, (at: Trial) => Promise<void>>> = {
   "a text in a tab that slept through a sign-out": lateText,
   "a name that is typed beside a late answer": lateAnswer,
   "a note whose save has no answer": unansweredSave,
+  "a paragraph that comes back beside another": cameBack,
+  "a paragraph in a note with other parts": besideParts,
   "typing while another tab signs out": typingAtTheEnd,
   "parts that were never opened": neverOpened,
   "files that a device does not keep": notKept,

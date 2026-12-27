@@ -77,7 +77,7 @@ export function List({
     marks.reduce((sum, { record }) => sum + (refused.get(record)?.length ?? 0), 0);
   const alive = marks.filter(({ isDeleted }) => !isDeleted);
   const deleted = marks.filter(({ isDeleted }) => isDeleted);
-  const listed = new Set<string>(alive.map(({ record }) => record));
+  const listed = new Set<string>(alive.filter(canChange).map(({ record }) => record));
   const homeless = [...unsaved].filter(([record]) => !listed.has(record));
   const row = (mark: Mark) => (
     <Row
@@ -89,7 +89,7 @@ export function List({
       canChange={canChange(mark)}
       hasPage={mark.place === null || isOnPages(mark.place, pages)}
       refused={refused.get(mark.record)}
-      unsaved={unsaved.get(mark.record)?.why}
+      unsaved={listed.has(mark.record) ? unsaved.get(mark.record)?.why : undefined}
       changes={changes}
       onChoose={onChoose}
     />

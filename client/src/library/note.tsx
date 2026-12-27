@@ -2,11 +2,12 @@ import type { Node as Doc } from "prosemirror-model";
 import { useLayoutEffect, useRef, useState } from "react";
 import { limits } from "../api/generated.ts";
 import { docOf, treeOf } from "../note/doc.ts";
-import type { Early } from "../note/early.tsx";
+import { type Early, NoEditor } from "../note/early.tsx";
 import { Editor, type Handle } from "../note/editor.tsx";
 import type { Picture, Pictures } from "../note/images.ts";
-import { Shown as ShownNote } from "../note/show.tsx";
+import type { Linking } from "../note/link.tsx";
 import { clean, htmlOf } from "../note/tree.ts";
+import type { Form } from "../ui/form.ts";
 import { type Here, type Kind, useTyping } from "../ui/typing.ts";
 import { useDesk } from "./desk.ts";
 import { addImage, saveText } from "./edits.ts";
@@ -45,13 +46,17 @@ export const noteText: Kind<Doc, string> = {
 export function Written({
   answer,
   cell,
+  isReadOnly,
   pictures,
   early,
+  linking,
 }: {
   answer: Shown<"note">;
   cell: Here<string>;
+  isReadOnly: boolean;
   pictures: Pictures;
   early: Early;
+  linking: Form<Linking | null>;
 }) {
   const { client, row, typed, say, decide } = useDesk();
   const { note } = texts;
@@ -97,16 +102,30 @@ export function Written({
     return attachment;
   };
 
-  if (parts !== null) {
+  if (isReadOnly || parts !== null) {
     return (
       <>
-        <ShownNote nodes={nodes} pictures={pictures} />
-        <p className="kept">
-          {note.lossy} {note.lossyParts(parts)}{" "}
-          <button type="button" className="text-button" onClick={() => setIsAsked(false)}>
-            {note.edit}
-          </button>
-        </p>
+        <NoEditor
+          early={early}
+          linking={linking}
+          nodes={typing.value === doc ? nodes : treeOf(typing.value)}
+          label={note.label}
+          pictures={pictures}
+          canAddPictures={row.rights.files}
+        />
+        {shown.why !== null && (
+          <p className="why" role="alert">
+            {shown.why}
+          </p>
+        )}
+        {!isReadOnly && parts !== null && (
+          <p className="kept">
+            {note.lossy} {note.lossyParts(parts)}{" "}
+            <button type="button" className="text-button" onClick={() => setIsAsked(false)}>
+              {note.edit}
+            </button>
+          </p>
+        )}
       </>
     );
   }
@@ -138,6 +157,7 @@ export function Written({
         canAddPictures={row.rights.files}
         handle={handle}
         early={early}
+        linking={linking}
         onChange={(doc) => typing.change(doc)}
         onLeave={() => void typing.save()}
         addPicture={addPicture}

@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import { Early } from "../note/early.tsx";
 import { clean } from "../note/tree.ts";
-import { heldTexts, saveTexts, textsOf } from "../ui/typing.ts";
+import { heldTexts, saveTexts, Texts, textsOf } from "../ui/typing.ts";
 import { partsOf } from "./note-text.tsx";
 
 test("what an edit removes is named in words, each kind once", () => {
@@ -34,14 +34,14 @@ test("a text that is typed before the editor is here counts until its write has 
   const client = {};
   const early = textsOf(client, "home").of("note early", () => new Early());
   const send = () => {
-    const { promise, resolve } = Promise.withResolvers<boolean>();
+    const { promise, resolve } = Promise.withResolvers<string | null>();
     const sent: string[] = [];
     const sending = early.send((text) => {
       sent.push(text);
       return promise;
     });
-    const end = async (isStored: boolean) => {
-      resolve(isStored);
+    const end = async (why: string | null) => {
+      resolve(why);
       await sending;
     };
     return { sent, end };
@@ -55,12 +55,34 @@ test("a text that is typed before the editor is here counts until its write has 
 
   early.put({ text: "second" });
   const second = send();
-  await second.end(true);
+  await second.end(null);
   expect(heldTexts(client).open).toBe(1);
   early.put({ text: ", third" });
-  await first.end(false);
+  await first.end("It is too long.");
   expect(early.text).toBe("first, third");
   const third = send();
-  await third.end(true);
+  await third.end(null);
   expect(heldTexts(client).open).toBe(0);
+});
+
+test("a paragraph that was not saved keeps its reason until the editor takes it or it is saved", async () => {
+  const texts = new Texts();
+  const early = texts.of("note early", () => new Early());
+  const why = () => [...texts.refused().values()].map((refused) => refused.why);
+  early.put({ text: "Too long" });
+  await early.send(async () => "It is too long.");
+  expect(why()).toEqual(["It is too long."]);
+  early.put({ text: "Too long, and more" });
+  expect(why()).toEqual(["It is too long."]);
+  await early.send(async () => null);
+  expect(why()).toEqual([]);
+  early.put({ text: "Too long" });
+  await early.send(async () => "It is too long.");
+  early.take();
+  expect(why()).toEqual([]);
+  early.put({ text: "Too long" });
+  await early.send(async () => "It is too long.");
+  early.put({ text: "" });
+  early.put({ text: "A" });
+  expect(why()).toEqual([]);
 });

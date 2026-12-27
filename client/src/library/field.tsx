@@ -1,6 +1,6 @@
 import { type KeyboardEvent, type ReactNode, useId } from "react";
 import type { Cell } from "../core/cells.ts";
-import { field, type Here, type Store, useText, useTyping } from "../ui/typing.ts";
+import { field, type Here, type Store, useIsRefused, useText, useTyping } from "../ui/typing.ts";
 import { useDesk } from "./desk.ts";
 import { cleaned } from "./edits.ts";
 import { texts } from "./texts.ts";
@@ -54,12 +54,13 @@ export function Field({
   after?: ReactNode;
 }) {
   const input = useId();
-  if (cell.text !== "here" || (isReadOnly && !cell.value && cell.kept.length === 0)) {
+  const isRefused = useIsRefused(useDesk().typed, id);
+  if (cell.text !== "here" || (isReadOnly && !isRefused && !cell.value && cell.kept.length === 0)) {
     return null;
   }
   return (
     <div className="field">
-      {isReadOnly ? (
+      {isReadOnly && !isRefused ? (
         <>
           <span className="field-label">{label}</span>
           <bdi className="field-text">{cell.value}</bdi>
@@ -69,7 +70,7 @@ export function Field({
           <label className="field-label" htmlFor={input}>
             {label}
           </label>
-          <Input id={id} input={input} cell={cell} isLong={isLong} store={store} />
+          <Input {...{ id, input, cell, isLong, isReadOnly, store }} />
         </>
       )}
       {after}
@@ -83,12 +84,14 @@ function Input({
   input,
   cell,
   isLong,
+  isReadOnly,
   store,
 }: {
   id: string;
   input: string;
   cell: Here<string>;
   isLong: boolean;
+  isReadOnly: boolean;
   store: Store<string>;
 }) {
   const { typed } = useDesk();
@@ -100,6 +103,7 @@ function Input({
     value,
     dir: "auto",
     spellCheck: isLong,
+    readOnly: isReadOnly,
     "aria-invalid": why !== null,
     "aria-describedby": why === null ? undefined : `${input}-why`,
     onChange: ({ target }: { target: { value: string } }) => typing.change(target.value),

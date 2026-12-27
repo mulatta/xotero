@@ -70,7 +70,7 @@ export function changeOf(draft: Draft): GroupChange | null {
 }
 
 export const isBehind = (draft: Draft | null, team: Team): draft is Draft =>
-  draft?.at === "sent" && team.version > draft.version;
+  draft !== null && draft.at !== "typed" && team.version > draft.version;
 
 export const comparedWith = ({ now }: Draft, team: Team): Draft | null =>
   changed({ version: team.version, at: "compared", seen: team, now });

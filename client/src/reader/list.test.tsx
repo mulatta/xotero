@@ -46,6 +46,7 @@ const shown = ({
   edits?: readonly KeptEdit[];
   chosen?: RecordId;
   unsaved?: ReadonlyMap<string, Refused<string>>;
+  canChange?: () => boolean;
   onDecide?: () => void;
 }) => {
   const html = renderToStaticMarkup(
@@ -216,5 +217,13 @@ describe("a text that was not saved", () => {
       expect(text).toContain("It is too long.");
       expect(text).toContain("A long text");
     }
+  });
+
+  test("is there as a whole when the user may no longer change its annotation", () => {
+    const rows = [row("a", { type: "note" })];
+    const text = shown({ rows, unsaved, chosen: "a" as RecordId, canChange: () => false });
+    expect(text.filter((line) => line === "It is too long.")).toHaveLength(1);
+    expect(text).toContain("A long text");
+    expect(text.join()).not.toContain("still in the field");
   });
 });

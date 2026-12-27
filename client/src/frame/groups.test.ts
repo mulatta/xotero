@@ -154,7 +154,20 @@ describe("a change of the settings", () => {
     expect(both).toMatchObject({ version: 5 });
     expect(sentIn(both)).toEqual({ description: "Mine", libraryEditing: "admins" });
     expect(theirs(both)).toEqual({ description: "Theirs", libraryEditing: "members" });
-    expect(isBehind(both, team({ version: 6 }))).toBe(false);
+    expect(isBehind(both, newer)).toBe(false);
+  });
+
+  test("goes onto each version that comes after a comparison together with what is shown", () => {
+    const [newer, newest] = [
+      team({ version: 5, description: "Theirs" }),
+      team({ version: 6, description: "Theirs again" }),
+    ];
+    const both = comparedWith(sent(typed({ description: "Mine" })), newer);
+    expect(isBehind(both, newest)).toBe(true);
+    const again = both && comparedWith(both, newest);
+    expect(again).toMatchObject({ version: 6, at: "compared" });
+    expect(theirs(again)).toEqual({ description: "Theirs again" });
+    expect(sentIn(again)).toEqual({ description: "Mine" });
   });
 
   test("leaves alone what somebody else changed and the user typed back", () => {

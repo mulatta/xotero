@@ -406,6 +406,11 @@ export function useTyping<V, C>(
   return typing;
 }
 
+export function useIsRefused(texts: Texts, key: string): boolean {
+  const get = () => texts.refused().has(key);
+  return useSyncExternalStore(texts.subscribe, get, get);
+}
+
 export function useText<V>(typing: Pick<Typing<V>, "value" | "subscribe">): V {
   const get = () => typing.value;
   return useSyncExternalStore(typing.subscribe, get, get);

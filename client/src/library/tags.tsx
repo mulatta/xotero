@@ -1,7 +1,7 @@
 import { type RefObject, useId, useRef, useState } from "react";
 import { unset } from "../host/tab.ts";
 import { useAnswer } from "../ui/live.ts";
-import { field, type Here, useText, useTyping } from "../ui/typing.ts";
+import { field, type Here, useIsRefused, useText, useTyping } from "../ui/typing.ts";
 import { useLast } from "./ask.ts";
 import { useChain } from "./chain.ts";
 import { useDesk } from "./desk.ts";
@@ -17,8 +17,9 @@ const nothing: Here<string> = { text: "here", value: "", base: unset, from: "own
 
 export function Tags({ answer, isReadOnly }: { answer: Shown<"item">; isReadOnly: boolean }) {
   const { record: item, tags: cells } = answer;
-  const { client, row } = useDesk();
+  const { client, row, typed } = useDesk();
   const { tags: said } = texts;
+  const isRefused = useIsRefused(typed, `${item} tag`);
   const heading = useId();
   const input = useRef<HTMLInputElement>(null);
   const [why, setWhy] = useState<string | null>(null);
@@ -29,7 +30,7 @@ export function Tags({ answer, isReadOnly }: { answer: Shown<"item">; isReadOnly
   const set = useChain(cells, answer.unset, (tag, present: boolean, base) =>
     store({ client, library: row.library }, { type: "item.tag", item, tag, present, base }),
   );
-  if (isReadOnly && held.length === 0 && !hasKept(cells.values())) {
+  if (isReadOnly && !isRefused && held.length === 0 && !hasKept(cells.values())) {
     return null;
   }
   return (
@@ -60,11 +61,12 @@ export function Tags({ answer, isReadOnly }: { answer: Shown<"item">; isReadOnly
           );
         })}
       </ul>
-      {!isReadOnly && (
+      {(!isReadOnly || isRefused) && (
         <AddTag
           input={input}
           id={`${item} tag`}
           held={held}
+          isReadOnly={isReadOnly}
           add={(tag) => set(tag, true)}
           why={why}
           onTyped={() => setWhy(null)}
@@ -78,6 +80,7 @@ function AddTag({
   input,
   id,
   held,
+  isReadOnly,
   add,
   why: stays,
   onTyped,
@@ -85,6 +88,7 @@ function AddTag({
   input: RefObject<HTMLInputElement | null>;
   id: string;
   held: readonly string[];
+  isReadOnly: boolean;
   add: (tag: string) => Promise<string | null>;
   why: string | null;
   onTyped: () => void;
@@ -116,11 +120,18 @@ function AddTag({
           list={known}
           aria-invalid={why !== null}
           value={words}
+          readOnly={isReadOnly}
           onChange={({ target }) => {
             typing.change(target.value);
             onTyped();
           }}
           onBlur={() => void typing.save()}
+          onKeyDown={(event) => {
+            if (isReadOnly && event.key === "Escape") {
+              event.stopPropagation();
+              typing.cancel();
+            }
+          }}
         />
         {words !== "" && <Known id={known} words={words} without={held} />}
       </form>

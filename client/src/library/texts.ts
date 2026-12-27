@@ -194,6 +194,7 @@ export const texts = {
     lossy: "This note has parts that the editor cannot hold. They stay until you edit the note.",
     lossyParts: (parts: string) => `Editing removes: ${parts}.`,
     edit: "Edit without these parts",
+    lossyEarly: "This text is not saved, because the note has parts that the editor cannot hold.",
     parts: {
       "<!--": "comments",
       "<": "the text after a tag that does not end",

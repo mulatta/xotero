@@ -22,13 +22,15 @@ import {
   gridOf,
   isOpen,
   lineOf,
+  mayHoldSaves,
   newId,
+  onScreen,
   paneOf,
   press,
   ScreenTrial as Trial,
 } from "./devices.ts";
 import { limits, until } from "./limits.ts";
-import { options, report, Stage, synced } from "./stage.ts";
+import { options, report, say, Stage, synced } from "./stage.ts";
 
 const { values: given } = parseArgs({ options });
 
@@ -46,6 +48,8 @@ const names = [
   "a new group without an answer",
   "a group with too many files",
   "an owner no more",
+  "a text without the right to save it",
+  "two texts of a note without the right",
   "a removed member",
   "a deleted group",
   "without a connection",
@@ -189,6 +193,17 @@ async function again(device: Device, tab: Tab): Promise<void> {
   await device.connect(tab, false);
   await sleep(300);
   await device.connect(tab, true);
+}
+
+async function asksForGroups(device: Device, tab: Tab): Promise<void> {
+  const { asked, answers } = device.way;
+  const list = /^GET \/v1\/groups( 200)?$/;
+  const count = (all: readonly string[]) => all.filter((what) => list.test(what)).length;
+  const before = count(asked);
+  await say(tab, false);
+  await say(tab, true);
+  await until("the list of the groups", async () => count(answers) > before);
+  await synced(tab);
 }
 
 const personIn = (dialog: Locator, name: string) =>
@@ -1067,12 +1082,27 @@ async function closedWithText(at: Trial): Promise<void> {
   await button("Go back").click();
   at.equal(await stored("description"), "Theirs", "also when the dialog is asked to close");
   await describe(made, "Theirs again");
-  await button("Save").click();
+  await asksForGroups(device, tab);
   await at.becomesEqual(
-    () => both("Theirs again").count(),
-    1,
-    "a text that changed once more is shown first too",
+    async () => [await both("Theirs").count(), await both("Theirs again").count()],
+    [0, 1],
+    "a text that changes once more after the comparison is shown without a press",
   );
+  at.equal(await field("Description").inputValue(), "Mine", "beside what the user typed");
+  const change = device.way.hold(/^PATCH \/v1\/groups/);
+  await button("Save").click();
+  await change.caught;
+  await describe(made, "Theirs at last");
+  await asksForGroups(device, tab);
+  await sleep(1_000);
+  at.equal(
+    await both("Theirs again").count(),
+    1,
+    "what the user saw at the press stays until the press has its answer",
+  );
+  change.release();
+  await at.becomesEqual(() => both("Theirs at last").count(), 1, "and then the newer text comes");
+  at.equal(await stored("description"), "Theirs at last", "which the press did not replace");
   await button("Save").click();
   await at.becomesEqual(
     () => stored("description"),
@@ -1576,6 +1606,167 @@ async function formerOwner(at: Trial): Promise<void> {
   );
 }
 
+async function withoutTheRight(at: Trial): Promise<void> {
+  const every = { libraryEditing: "members", fileEditing: "members" } as const;
+  const { made, tab, device } = await withItem(at, every);
+  const pane = paneOf(tab);
+  const long = "x".repeat(70_000);
+  const [extra, given, address] = [
+    pane.getByLabel("Extra", { exact: true }),
+    pane.getByLabel("Given name of creator 1"),
+    pane.getByLabel("Address of the link"),
+  ];
+  const shownIn = async (field: Locator) =>
+    (await count(field)) ? [await field.inputValue(), await field.isEditable()] : [];
+  const question = tab.getByRole("dialog", { name: /^Sign out and lose/ });
+
+  await extra.fill(long);
+  await extra.press("Tab");
+  await pane.getByText("This is too long. The server does not take it.").waitFor();
+  await pane.getByRole("button", { name: "Add a creator", exact: true }).click();
+  await at.becomesEqual(
+    () => focusedName(tab),
+    "Family name of creator 1",
+    "a new creator has the focus",
+  );
+  await given.fill("Mei");
+  await extra.focus();
+  await pane.getByText("A creator with a given name also needs a family name.").waitFor();
+  await rule(made, { libraryEditing: "admins" });
+  await again(device, tab);
+  await pane.getByLabel("Title", { exact: true }).waitFor({ state: "detached" });
+  await at.becomesEqual(
+    async () => [await shownIn(extra), await shownIn(given)],
+    [
+      [long, false],
+      ["Mei", false],
+    ],
+    "a text that was not saved stays to be read when the right goes",
+  );
+  at.equal(
+    await count(pane.getByRole("button", { name: /creator/ })),
+    false,
+    "without a button that changes it",
+  );
+  await at.named(tab, "typed texts in a library to read");
+  await given.evaluate((field) => field.scrollIntoView({ block: "center" }));
+  await at.picture(tab, "entry-text-without-a-right");
+  await press(tab, "Sign out");
+  await question.getByText("2 texts that could not be saved").waitFor();
+  await question.getByRole("button", { name: "Cancel", exact: true }).click();
+  await extra.press("Escape");
+  await given.press("Escape");
+  await at.becomesEqual(
+    async () => [await count(extra), await count(given), await mayClose(tab)],
+    [false, false, true],
+    "Escape discards it, and the field goes with it",
+  );
+
+  await rule(made, { libraryEditing: "members" });
+  await again(device, tab);
+  await press(tab, "Add a note");
+  const editor = pane.locator(".ProseMirror");
+  await editor.click();
+  await tab.keyboard.type("Beside the tide");
+  await pane.getByText("Saved on this device").waitFor();
+  await tab.keyboard.press("Control+k");
+  await address.fill("https://example.org/typed");
+  await rule(made, { libraryEditing: "admins" });
+  await again(device, tab);
+  await editor.waitFor({ state: "detached" });
+  await at.becomesEqual(
+    () => shownIn(address),
+    ["https://example.org/typed", false],
+    "so does an address that was typed for a link of a note",
+  );
+  await pane.getByText("Beside the tide").waitFor();
+  await at.picture(tab, "note-text-without-a-right");
+  at.equal(await mayClose(tab), false, "and it holds the tab");
+  await address.press("Escape");
+  await at.becomesEqual(
+    async () => [await count(address), await mayClose(tab)],
+    [false, true],
+    "until Escape discards it",
+  );
+  await pane.getByText("Beside the tide").waitFor();
+}
+
+async function besideAnAddress(at: Trial): Promise<void> {
+  const editor = Promise.withResolvers<void>();
+  at.device(1).site.slow = (path) => (/\/assets\/note-/.test(path) ? editor.promise : null);
+  const every = { libraryEditing: "members", fileEditing: "members" } as const;
+  const { made, device, item } = await withItem(at, every);
+  const create = {
+    id: newId<CommandId>(),
+    type: "note.create",
+    note: newId<RecordId>(),
+    parent: item,
+    values: { text: "<p>Beside the tide</p>" },
+  } as const;
+  const body = { epoch: await epochOf(made.owner), commands: [create] };
+  await settled(call(made.owner, "commands", { params: { library: made.library }, body }));
+  await mayHoldSaves(device);
+  const tab = await device.newTab();
+  const pane = paneOf(tab);
+  const [box, address, typed] = [
+    pane.locator(".note-early textarea"),
+    pane.getByLabel("Address of the link"),
+    pane.locator(".ProseMirror"),
+  ];
+  const paragraph = "Typed before the editor. ".repeat(atMost.noteTextBytes / 25 + 1);
+  const note = pane.locator("[data-child]").filter({ hasText: "Beside the tide" });
+  await isOpen(tab);
+  await entryOf(tab, "Shores").click();
+  await lineOf(tab, "A shared title").click();
+  await note.click();
+  await tab.evaluate(() => Object.assign(window, { holdsSaves: true }));
+  await box.fill(paragraph);
+  await tab.locator("#pane-back").click();
+  await note.click();
+  editor.resolve();
+  await typed.click();
+  await tab.keyboard.press("Control+k");
+  await address.fill("https://example.org/typed");
+  await tab.evaluate(() => Reflect.deleteProperty(window, "holdsSaves"));
+  await sleep(5_000);
+  await rule(made, { libraryEditing: "admins" });
+  await again(device, tab);
+  await typed.waitFor({ state: "detached" });
+  await at.becomesEqual(
+    async () => [
+      [await onScreen(address), (await count(address)) && (await address.isEditable())],
+      [await onScreen(box), (await count(box)) && (await box.isEditable())],
+    ],
+    [
+      [true, false],
+      [true, false],
+    ],
+    "an address and a paragraph of one note are both on the screen without the right",
+  );
+  at.equal(
+    [await address.inputValue(), (await box.inputValue()) === paragraph],
+    ["https://example.org/typed", true],
+    "each as it was typed",
+  );
+  at.equal(
+    await onScreen(pane.getByText("This note is too long to be saved.")),
+    true,
+    "the paragraph has its reason",
+  );
+  await at.named(tab, "an address and a paragraph in a note to read");
+  await at.picture(tab, "note-texts-without-a-right");
+  await press(tab, "Sign out");
+  const question = tab.getByRole("dialog", { name: /^Sign out and lose/ });
+  await question.getByText("2 texts that could not be saved").waitFor();
+  await question.getByRole("button", { name: "Cancel", exact: true }).click();
+  await address.press("Escape");
+  await at.becomesEqual(
+    async () => [await count(address), await onScreen(box), await mayClose(tab)],
+    [false, true, false],
+    "Escape discards the address and leaves the paragraph",
+  );
+}
+
 async function lost(at: Trial, end: (made: Made, member: string) => Promise<void>): Promise<void> {
   const every = { libraryEditing: "members", fileEditing: "members" } as const;
   const { made, member, tab, device, item } = await withItem(at, every);
@@ -1749,6 +1940,8 @@ const scenarios: Record<Name, (at: Trial) => Promise<void>> = {
   "a new group without an answer": unanswered,
   "a group with too many files": tooLarge,
   "an owner no more": formerOwner,
+  "a text without the right to save it": withoutTheRight,
+  "two texts of a note without the right": besideAnAddress,
   "a removed member": removed,
   "a deleted group": deleted,
   "without a connection": offline,

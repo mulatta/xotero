@@ -7,7 +7,7 @@ import type {
   LibraryId,
   RecordId,
 } from "../src/api/generated.ts";
-import type { Tab } from "./browser.ts";
+import type { Locator, Tab } from "./browser.ts";
 import { limits, until } from "./limits.ts";
 import { Device, type Stage, say, Trial } from "./stage.ts";
 
@@ -138,6 +138,21 @@ export class ScreenTrial extends Trial {
     return this.becomesEqual(nameless, [], `each control has a name: ${about}`);
   }
 }
+
+export const mayHoldSaves = (device: Device): Promise<void> =>
+  device.context.addInitScript(() => {
+    const { postMessage } = BroadcastChannel.prototype;
+    BroadcastChannel.prototype.postMessage = function (message) {
+      const isSave = message.is === "asked" && message.ask.do === "edit";
+      if (!isSave || !("holdsSaves" in window)) {
+        postMessage.call(this, message);
+      }
+    };
+  });
+
+export const onScreen = async (shown: Locator): Promise<boolean> =>
+  (await shown.count()) > 0 &&
+  shown.evaluate((element) => element.checkVisibility({ opacityProperty: true }));
 
 export const gridOf = (tab: Tab) => tab.getByRole("grid");
 export const isOpen = (tab: Tab) => gridOf(tab).waitFor({ timeout: limits.sync });

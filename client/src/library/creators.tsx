@@ -2,7 +2,14 @@ import { type FocusEvent, useId, useRef, useState } from "react";
 import { type Creator, type CreatorRole, creatorRoles } from "../api/generated.ts";
 import type { Cell } from "../core/cells.ts";
 import { MenuButton } from "../ui/menu.tsx";
-import { type Here, type Kind, type Store, useText, useTyping } from "../ui/typing.ts";
+import {
+  type Here,
+  type Kind,
+  type Store,
+  useIsRefused,
+  useText,
+  useTyping,
+} from "../ui/typing.ts";
 import { useDesk } from "./desk.ts";
 import { cleanedCreators } from "./edits.ts";
 import { About } from "./field.tsx";
@@ -36,16 +43,20 @@ export function Creators({
 }) {
   const { creators: said } = texts;
   const heading = useId();
-  if (cell.text !== "here" || (isReadOnly && !cell.value?.length && cell.kept.length === 0)) {
+  const isRefused = useIsRefused(useDesk().typed, id);
+  if (
+    cell.text !== "here" ||
+    (isReadOnly && !isRefused && !cell.value?.length && cell.kept.length === 0)
+  ) {
     return null;
   }
   return (
     <section className="part" aria-labelledby={heading}>
       <h3 id={heading}>{said.title}</h3>
-      {isReadOnly ? (
+      {isReadOnly && !isRefused ? (
         <Names creators={cell.value ?? []} />
       ) : (
-        <Editor id={id} cell={cell} store={store} />
+        <Editor id={id} cell={cell} isReadOnly={isReadOnly} store={store} />
       )}
       <About cell={cell} />
     </section>
@@ -86,10 +97,12 @@ function Names({ creators }: { creators: readonly Creator[] }) {
 function Editor({
   id,
   cell,
+  isReadOnly,
   store,
 }: {
   id: string;
   cell: Here<Creator[]>;
+  isReadOnly: boolean;
   store: Store<Creator[]>;
 }) {
   const { creators: said } = texts;
@@ -143,6 +156,7 @@ function Editor({
       ref={group}
       aria-label={said.title}
       className="creators"
+      tabIndex={isReadOnly && value.length === 0 ? 0 : undefined}
       onBlur={blur}
       onKeyDown={(event) => {
         if (event.nativeEvent.isComposing) {
@@ -165,6 +179,7 @@ function Editor({
             <select
               aria-label={said.role(at)}
               value={role}
+              disabled={isReadOnly}
               onChange={({ target }) =>
                 set(n, { ...creator, role: target.value as CreatorRole } as Creator)
               }
@@ -182,6 +197,7 @@ function Editor({
                   aria-label={said.family(at)}
                   placeholder={said.familyHint}
                   value={family}
+                  readOnly={isReadOnly}
                   onChange={({ target }) =>
                     set(n, { role, family: target.value, ...(given && { given }) })
                   }
@@ -191,6 +207,7 @@ function Editor({
                   aria-label={said.given(at)}
                   placeholder={said.givenHint}
                   value={given ?? ""}
+                  readOnly={isReadOnly}
                   onChange={({ target }) =>
                     set(n, {
                       role,
@@ -207,22 +224,25 @@ function Editor({
                 aria-label={said.whole(at)}
                 placeholder={said.wholeHint}
                 value={name}
+                readOnly={isReadOnly}
                 onChange={({ target }) => set(n, { role, name: target.value })}
               />
             )}
-            <MenuButton
-              label="⋯"
-              name={said.actions(at)}
-              variant="ghost"
-              choices={[
-                name === undefined
-                  ? { label: said.one, run: () => join(n) }
-                  : { label: said.two, run: () => split(n, name) },
-                ...(n > 0 ? [{ label: said.up, run: () => move(n, -1) }] : []),
-                ...(at < value.length ? [{ label: said.down, run: () => move(n, 1) }] : []),
-                { label: said.remove, run: () => remove(n) },
-              ]}
-            />
+            {!isReadOnly && (
+              <MenuButton
+                label="⋯"
+                name={said.actions(at)}
+                variant="ghost"
+                choices={[
+                  name === undefined
+                    ? { label: said.one, run: () => join(n) }
+                    : { label: said.two, run: () => split(n, name) },
+                  ...(n > 0 ? [{ label: said.up, run: () => move(n, -1) }] : []),
+                  ...(at < value.length ? [{ label: said.down, run: () => move(n, 1) }] : []),
+                  { label: said.remove, run: () => remove(n) },
+                ]}
+              />
+            )}
           </div>
         );
       })}
@@ -243,19 +263,21 @@ function Editor({
           {why}
         </p>
       )}
-      <button
-        ref={adding}
-        type="button"
-        className="text-button"
-        onClick={() => {
-          const role = value.at(-1)?.role ?? "author";
-          setIsWhole(isWhole || value.length >= SHOWN);
-          change([...value, { role, family: "" }]);
-          focus(value.length, "input");
-        }}
-      >
-        {said.add}
-      </button>
+      {!isReadOnly && (
+        <button
+          ref={adding}
+          type="button"
+          className="text-button"
+          onClick={() => {
+            const role = value.at(-1)?.role ?? "author";
+            setIsWhole(isWhole || value.length >= SHOWN);
+            change([...value, { role, family: "" }]);
+            focus(value.length, "input");
+          }}
+        >
+          {said.add}
+        </button>
+      )}
     </fieldset>
   );
 }
