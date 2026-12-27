@@ -2029,16 +2029,39 @@ the user types it stays until the next answer, because it would come and go with
 `Texts` holds the open texts of one library, of one open file or of one dialog. A text that could not be
 saved is still there when the user comes back to its place. A text counts from its first key until the
 device has it. What is typed into a note before the editor is here counts until the editor holds it, or
-until its own save has ended. `watchTexts` looks after all texts of
-an account. The tab objects to being closed while one of them is open, on every screen. The texts are
-saved while the browser asks, and when the tab is hidden. An update asks the same question by a script.
-It saves nothing then, because the user may be in the middle of a word. `watchTexts` also saves and counts
-them for [a tab that signs out](#texts-at-a-sign-out).
+until its own save has ended. When that save fails and the editor is still not here, the paragraph comes back
+with its reason, in front of what the user has typed since. The cursor or the selection stays at its letters.
+During a composition of an input method the paragraph waits for the end of the composition. When the save fails
+after the editor has opened, the paragraph counts, and the editor takes it when the user comes back to the note
+while no save of the paragraph is under way.
+
+`watchTexts` looks after all texts of an account. The tab objects to being closed while one of them is open,
+on every screen. The texts are saved while the browser asks, and when the tab is hidden. An update asks the
+same question by a script. It saves nothing then, because the user may be in the middle of a word. `watchTexts`
+also saves and counts them for [a tab that signs out](#texts-at-a-sign-out).
+
+When the user may no longer change an entry, a text of it that could not be saved stays on the screen with its
+reason. A field, the creators and the field for a tag take no input then, and Escape discards the text. A comment
+of an annotation is at the top of the list in the reader.
+
+`NoEditor` in `note/early.tsx` is what the pane of a note shows while there is no editor: while it loads, when it
+did not load, while the note [asks about parts that an edit removes](#notes), and when the right to change the note
+went while something typed is not saved. It shows the address that was typed for a link, the text of the note, the
+paragraph that was typed before the editor was here, and the reason why that paragraph is not saved. When the text
+from the editor could not be saved, that text stands in the place of the stored one.
 
 **A text with a button.** What is typed into the dialog of a group, the dialog for a new group, the dialogs
 for the name of a collection and the dialog for a link is a `Form` of `ui/form.ts`. It is in `Texts` like
 every other text, so it holds the tab, and a sign-out in any tab counts it. Only its button saves it.
-Closing the dialog, hiding the tab and a count send nothing.
+Closing the dialog, hiding the tab and a count send nothing. The address that is typed for a link of a note is a
+`Form` without a dialog. It is in its field again when the user comes back to the note, and Escape in the field
+discards it. The editor does not know then where the address belongs, so "Set the link" asks for a cursor in the text
+first, and again when a newer text of the note came in. With a selection it links the selected text. With a cursor it
+changes only a link that has the address from which the user started, and makes a new link anywhere else. `relink` in
+`note/relink.ts` first tries this on a copy of the note, with an address that nothing else has, writes the copy and reads it again. When no link is left there, as
+in a block of code or on a line break, the note stays as it is and the address stays in its field with a reason.
+Without the right to change the note, and while the note asks about its parts, the address can only be read, copied
+or discarded.
 
 - Cancel, Close, Escape, and "Leave the group" and "Delete the group" first ask whether to discard what was
   typed. "Go back" leaves everything as it is. `useGuard` and `Dialog` in `ui/dialog.tsx` do this for every
@@ -2058,15 +2081,15 @@ because they are one change with one version at the server:
 | --- | --- | --- |
 | `typed` | The version that the dialog showed at the first key | That version. A newer one that arrives changes nothing |
 | `sent` | The same | The same version. The server did not take the change, or gave no answer |
-| `compared` | The version of the newer group, once the device has it | That version. The dialog shows what the group has now under each field that the user changed |
+| `compared` | The newest version of the group that the device has. It moves on with each newer one, but not while a save is on its way | That version. The dialog shows what the group has in it under each field that the user changed |
 
 A field that the user has not changed shows the newest group. The draft keeps what each field showed when the
 user began to change it, and Save sends the fields that differ from that. A description that somebody else wrote
 after the first key and that the user then cleared is therefore sent as an empty one.
 
 Only a press of Save leads from `typed` to `sent`, so no text goes onto a version that the user did not see.
-A change of the members makes a new version too, also when the user makes it in the same dialog. Save is
-then refused once and shows the group before the next press.
+A change of the members makes a new version too, also when the user makes it in the same dialog. In
+the state `typed`, Save is then refused once and shows the group before the next press.
 
 ### Words
 
@@ -2770,7 +2793,8 @@ of their own, which the page loads when the user first opens one:
 | The reader | `reader/reader.tsx` | The dialog with its button to close, in `reader/dialog.tsx` |
 | The editor of notes | `library/note.tsx` | The parser and the view of a note, and `note/early.tsx`, which takes the keys until the editor is there |
 
-A note that the user may only read, and a note in a change to decide, need no editor and load none.
+A note that the user may only read, and a note in a change to decide, need no editor and load none. The one
+exception is a note that the user may only read and that has something typed that is not saved.
 The styles of both parts are in the style sheet of the page. Vite does not fetch a style sheet again
 that failed once, so a part with its own would come back without its form.
 
@@ -2836,6 +2860,9 @@ way. "Try again" imports the script once more. Chromium and Firefox then ask for
   [both cases](#an-ended-session-an-order-and-lost-access) has the details.
 - **The text of a page that is kept after a sign-out.** The page shows the screen that it had. It cannot
   open another entry, so a text of an entry that is not on the screen counts and cannot be read.
+- **A text that could not be saved and has no place.** It counts, and no screen shows it, when its entry was
+  deleted for good elsewhere, or when the entry got a type without that field. The address for a link of a note
+  is such a text after the note was deleted for good.
 - **Identifiers that are typed under "Add by identifier".** They hold the tab, and a sign-out in another
   tab does not count them.
 - **A login beside unsaved work.** Without "Remember this device" the login page takes the

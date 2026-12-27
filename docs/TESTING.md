@@ -285,7 +285,8 @@ text of a note itself. `tree.test.ts` has a test for each rule of the parser, th
 allowed elements, attributes and addresses, and to pass unchanged a second time. For each of 18
 pieces of markup a test bounds the time for 300,000 repeats at 5 seconds, and one more bounds
 200,000 levels of nesting. One of the pieces is a comment that ends with `--!>`, before a single
-`-->` at the far end. `doc.test.ts` writes 300 documents of the editor from a seed and reads each
+`-->` at the far end. `relink.test.ts` in `client/src/note` sets a link at every cursor and selection of nine small notes, reads each
+result again, and wants the new address there or a refusal. `doc.test.ts` writes 300 documents of the editor from a seed and reads each
 back. It also makes 15,000 texts from three seeds, and each text that the editor takes without a
 question has to keep every letter, image and form through an edit. `saving.test.ts` holds the base
 of each save, a save that fails, keys during a save, a refused save whose place the next one
@@ -1614,6 +1615,16 @@ writes through the API makes what a scenario starts with.
 - **A note whose save has no answer.** The page of the second tab holds its saves back. The user types into a
   note before its editor is here and leaves it. The question of a sign-out in the first tab counts the
   paragraph. When the save goes, the paragraph reaches the server and the question counts nothing.
+- **A paragraph that comes back beside another.** The user types a text into a note before its editor is here,
+  leaves the note, comes back and types two letters. Then the save of the first text is refused, because it is
+  too long. In Chromium an input method composes a letter at that moment, and the box changes only after it. The
+  box then has both texts and the reason, the next key goes where the cursor was, and both are there after the
+  user leaves the note once more. The same happens beside a cursor and beside a selection, each at the start and in
+  the middle, beside a selection of everything, and beside one that the user then extends to the left.
+- **A paragraph in a note with other parts.** The user types into a note with an HTML comment before its editor is
+  here and leaves it. The paragraph is not saved, and it is there with the reason when the user comes back. It stays on
+  the screen when the editor comes and the note asks about the comment. "Edit without these parts" puts it into the
+  editor.
 - **Typing while another tab signs out.** The mouse is down in an empty field of a dialog when another tab signs
   out. The dialog goes before the mouse is up, so nothing can be typed there any more.
 
@@ -1797,6 +1808,17 @@ the methods of a file and a page.
   The focus is still on the page after the button for the newer version went away.
 - **A note that goes away.** A program moves a note to the trash while a device types in it. The
   editor closes under the cursor, and the keys up to that moment reach the server.
+- **An address without its link.** The user types an address into the field for a link and does not apply it. The
+  tab objects to being closed, and a sign-out in a second tab counts one text. The address is in its field when
+  the user comes back to the note, and "Link" does not empty the field. "Set the link" puts the address into the
+  note, and Escape discards one. Another program adds a table and a rule to the note while an address waits. The
+  note then asks about these parts, the address beside the question can be read and not applied, and the note at the
+  server keeps both parts until the user chooses to edit.
+- **An address beside another link.** The user comes back to a note with an address that is not applied. "Set the link"
+  asks for a cursor and changes nothing. With the cursor beside another link the address becomes a link of its own,
+  and that link keeps its address. The link that the address was typed for gets it. In a block of code, which cannot
+  hold a link, the address stays in its field with the reason. While the cursor is in the second of two links with the
+  same address, another device changes the note. The button then asks for the cursor again and changes neither link.
 - **Conflicts.** One device edits a note, a title, a tag, a collection and a relation without a
   connection, adds a file and restores an item from the trash. The other device changes the note and
   the title, deletes the item of the rest, and restores the same item and puts it back. The place
@@ -1874,9 +1896,10 @@ node trial/notes.ts --browser=firefox --only="no text is lost" --seed=3
   sends the text and a rule in one change. Without a connection Save says why, and the text stays. A member
   is added again without a change, and then somebody else changes the description. The dialog leaves the
   typed text on the version that the user saw. Save is refused, the dialog shows both texts, and only the
-  next press puts the text of the user in place. When the description changes once more in between, that
-  one is shown first too. An account id that is discarded adds nobody. "Leave the group" and "Delete the
-  group" ask about the text first.
+  next press puts the text of the user in place. When the description changes once more in between, the dialog
+  shows the newer one without a press. When it changes during a save, the dialog keeps what the user saw at the
+  press, the save is refused, and then the newer one comes. An account id that is discarded adds nobody.
+  "Leave the group" and "Delete the group" ask about the text first.
 - **A question that is cancelled.** Under the question of "Delete the group" no field takes a key. While the
   dialog asks about a typed text, no button behind that question can be reached. A new group is discarded while
   the server makes it, and its answer closes no other dialog. The group and its members are as before.
@@ -1900,6 +1923,11 @@ node trial/notes.ts --browser=firefox --only="no text is lost" --seed=3
   session hands the group over. The question goes, and the focus stays in the dialog. In a second group the
   user has typed the id of a person when the ownership goes, and a description when the role of an admin goes
   too. Both stay and can be read and copied, but not changed or saved. They go when the user discards them.
+- **A text without the right to save it.** A member has typed an "Extra" that is too long and a creator without a
+  family name when the group lets only its admins change entries. Both stay and take no input, the question of a
+  sign-out counts two texts, and Escape discards each with its field. The same holds for an address that was typed
+  for a link of a note. In a second tab a paragraph that is too long and an address wait in one note. Both are on the
+  screen without the right, the paragraph with its reason, and the question counts two texts.
 - **A removed member, and a deleted group.** The member has an edit from offline and a text in a
   field when the access ends. The library goes, the page says so, the focus is on the page, and both
   texts are kept. After the removal the browser is killed, and the next start shows the same.
