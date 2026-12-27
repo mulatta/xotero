@@ -317,3 +317,44 @@ export function manyPages(claimed: number): Uint8Array<ArrayBuffer> {
     page,
   ]);
 }
+
+export const review = {
+  heads: ["The review of gauges, sheet one", "The review of gauges, sheet two"],
+  feet: ["Printed for the trial, 1", "Printed for the trial, 2"],
+  caption: "Figure 1. A picture without a letter in it.",
+  last: ["and so end the ", "LAST WORDS", " of this sheet"],
+  lastAt: 3114,
+  first: ["Here begin the ", "FIRST WORDS", " of the second sheet"],
+  picture: [72, 560, 272, 700],
+} as const;
+
+const red = ([before, word, after]: readonly [string, string, string]) =>
+  `${show(before)} 1 0 0 rg ${show(word)} 0 g ${show(after)}`;
+
+export function headsLast(): Uint8Array<ArrayBuffer> {
+  const objects = new Objects();
+  const column = (x: number, y: number, rows: readonly string[]) =>
+    `BT /F1 10 Tf ${x} ${y} Td ${rows.map((row) => `${row} 0 -14 Td`).join("\n")} ET`;
+  const [x, y, X, Y] = review.picture;
+  const sheets = [
+    [
+      `0 0 1 rg ${x} ${y} ${X - x} ${Y - y} re f 0 g`,
+      column(72, 540, [review.caption, ...lines(40, 30)].map(show)),
+      column(320, 700, [...lines(40, 42, 60).map(show), red(review.last)]),
+    ],
+    [
+      column(72, 700, [red(review.first), ...lines(40, 42, 20).map(show)]),
+      column(320, 700, lines(40, 43, 90).map(show)),
+    ],
+  ];
+  const pages = sheets.map((body, at) =>
+    addPage(objects, {
+      content: [
+        ...body,
+        `BT /F1 9 Tf 72 752 Td ${show(review.heads[at] ?? "")} ET`,
+        `BT /F1 9 Tf 250 48 Td ${show(review.feet[at] ?? "")} ET`,
+      ].join("\n"),
+    }),
+  );
+  return objects.close(pages);
+}

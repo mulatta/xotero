@@ -5,12 +5,14 @@ import {
   countIn,
   cursorAt,
   find,
+  firstOf,
   inOrder,
-  isOnText,
+  letterAt,
   lineAround,
   nearest,
   needleOf,
   partOn,
+  picked,
   stepFrom,
   textOf,
   wordAround,
@@ -59,9 +61,9 @@ describe("a point finds", () => {
     expect([nearest(down, [294, 198]), nearest(down, [294, 184])]).toEqual([0, 2]);
   });
 
-  test("whether there is text", () => {
-    expect(isOnText(two, [105, 205])).toBe(true);
-    expect(isOnText(two, [105, 197])).toBe(false);
+  test("the letter under it, or none", () => {
+    expect(letterAt(two, [105, 205])).toBe(0);
+    expect(letterAt(two, [105, 197])).toBeNull();
   });
 });
 
@@ -114,6 +116,25 @@ describe("a selection", () => {
     expect(wordAround(two, 5)).toEqual([4, 9]);
     expect(wordAround(two, 9)).toEqual([4, 9]);
     expect(lineAround(two, 20)).toEqual([14, 28]);
+  });
+
+  test("grows around the letter under the pointer, also on the last letter of a line", () => {
+    expect([picked(two, [152, 205], wordAround), picked(two, [158, 205], wordAround)]).toEqual([
+      [4, 9],
+      [4, 9],
+    ]);
+    expect(picked(two, [238, 205], wordAround)).toEqual([10, 14]);
+    expect(picked(two, [238, 205], lineAround)).toEqual([0, 14]);
+    expect(picked(two, [238, 185], lineAround)).toEqual([14, 28]);
+    expect(picked(two, [238, 197], wordAround)).toBeNull();
+  });
+
+  test("is counted from its first letter that is not blank", () => {
+    const headLast = page(["body one", 100, 400], ["the head ", 100, 600]);
+    expect([nearest(headLast, [139, 405]), nearest(headLast, [181, 605])]).toEqual([4, 16]);
+    expect(firstOf(headLast, 4, 16)).toBe(5);
+    expect(boxesIn(headLast, 4, 16)[0]).toEqual([150, 400, 30, 0, 0, 12]);
+    expect([firstOf(headLast, 0, 8), firstOf(headLast, 8, 17)]).toEqual([0, 8]);
   });
 });
 

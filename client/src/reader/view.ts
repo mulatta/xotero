@@ -19,6 +19,7 @@ import {
   placeOfAnchor,
   sizeOf,
   toPage,
+  toScreen,
   type Zoom,
 } from "./layout.ts";
 import type { Bounds, Point } from "./position.ts";
@@ -26,6 +27,10 @@ import type { Bounds, Point } from "./position.ts";
 export interface PagePoint {
   readonly page: number;
   readonly point: Point;
+}
+
+export interface WayPoint extends PagePoint {
+  readonly isOff?: boolean;
 }
 
 export interface View {
@@ -37,10 +42,43 @@ export interface View {
   readonly corner: readonly [x: number, y: number];
   leftOf(page: number): number;
   at(x: number, y: number): PagePoint;
+  across(from: PagePoint, to: PagePoint): WayPoint[];
   show(page: number, bounds?: Bounds | null): void;
 }
 
 const SETTLED = 150;
+
+export function cut(
+  layout: Layout,
+  turn: Turn,
+  leftOf: (page: number) => number,
+  from: PagePoint,
+  to: PagePoint,
+): WayPoint[] {
+  const { scale, tops } = layout;
+  const matrix = (page: number) => matrixOf(layout.shapeOf(page), turn);
+  const onSheet = ({ page, point }: PagePoint): Point => {
+    const [a, b] = toScreen(matrix(page), point);
+    return [leftOf(page) + a * scale, (tops[page] ?? 0) + b * scale];
+  };
+  const onPage = (page: number, [a, b]: Point): PagePoint => ({
+    page,
+    point: toPage(matrix(page), [(a - leftOf(page)) / scale, (b - (tops[page] ?? 0)) / scale]),
+  });
+  const [[a, b], [c, d]] = [onSheet(from), onSheet(to)];
+  const step = Math.sign(to.page - from.page);
+  const way: WayPoint[] = [];
+  for (let page = from.page; page !== to.page; page += step) {
+    const edge = tops[step > 0 ? page + 1 : page] ?? 0;
+    const share = Math.min(1, Math.max(0, (edge - b) / (d - b || 1)));
+    const there: Point = [a + (c - a) * share, edge];
+    way.push(
+      { ...onPage(page, there), isOff: step > 0 },
+      { ...onPage(page + step, there), isOff: step < 0 },
+    );
+  }
+  return [...way, to];
+}
 
 export function useView(
   box: RefObject<HTMLDivElement | null>,
@@ -203,6 +241,11 @@ export function useView(
     [box, layout, leftOf, turn],
   );
 
+  const across = useCallback(
+    (from: PagePoint, to: PagePoint) => cut(layout, turn, leftOf, from, to),
+    [layout, leftOf, turn],
+  );
+
   const show = useCallback(
     (page: number, bounds: Bounds | null = null) => {
       goal.current = { page: Math.min(pages - 1, Math.max(0, page)), bounds };
@@ -212,5 +255,5 @@ export function useView(
     [pages, reach, shapeOf],
   );
 
-  return { layout, ...range, window, corner, leftOf, at, show };
+  return { layout, ...range, window, corner, leftOf, at, across, show };
 }

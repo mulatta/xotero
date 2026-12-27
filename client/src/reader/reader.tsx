@@ -258,6 +258,7 @@ function Open({
       colour: (mark, colour) => change(changeOf(mark, "color", colour)),
       delete: (mark, isDeleted) => change(deletionOf(mark, isDeleted)),
       purge: (mark) => change(purgeOf(mark)),
+      leave: () => pages.current?.focus(),
     };
   }, [comments, queue, save]);
 
@@ -385,6 +386,7 @@ function Open({
           <PageNumber
             label={labelOf(view.current)}
             count={count}
+            top={() => pages.current?.show(view.current)}
             find={(text) => {
               const at = labels?.indexOf(text) ?? -1;
               const page = at >= 0 ? at : Number(text) - 1;
@@ -525,10 +527,12 @@ function Open({
 function PageNumber({
   label,
   count,
+  top,
   find,
 }: {
   label: string;
   count: number;
+  top: () => void;
   find: (text: string) => void;
 }) {
   const [typed, setTyped] = useState<string | null>(null);
@@ -547,7 +551,9 @@ function PageNumber({
         onFocus={({ target }) => target.select()}
         onBlur={go}
         onKeyDown={({ key }) => {
-          if (key === "Enter") {
+          if (key === "Enter" && typed === null) {
+            top();
+          } else if (key === "Enter") {
             go();
           }
         }}

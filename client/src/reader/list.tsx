@@ -23,6 +23,7 @@ export interface Changes {
   colour(mark: Mark, colour: string): void;
   delete(mark: Mark, isDeleted: boolean): void;
   purge(mark: Mark): void;
+  leave(): void;
 }
 
 interface ListProps {
@@ -295,7 +296,7 @@ function Comment({
           } else if (event.key === "Escape") {
             event.stopPropagation();
             event.preventDefault();
-            area.current?.blur();
+            changes.leave();
           }
         }}
       />

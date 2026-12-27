@@ -1,4 +1,12 @@
-import { addPage, everyKind, lockedPaper, manyPages, Objects, show } from "../test/papers.ts";
+import {
+  addPage,
+  everyKind,
+  headsLast,
+  lockedPaper,
+  manyPages,
+  Objects,
+  show,
+} from "../test/papers.ts";
 import { line, pdf, pdfOf, stream } from "../test/pdf.ts";
 
 export interface Large {
@@ -187,7 +195,7 @@ function endless({ bytes }: Large = { pages: 3, bytes: 0 }): Uint8Array<ArrayBuf
 
 function rows(): Uint8Array<ArrayBuffer> {
   const letters = Array.from({ length: 4_000 }, () => "(a) Tj 0 -0.18 Td").join("\n");
-  return pdf([`BT /F1 0.2 Tf 72 756 Td ${letters} ET`]);
+  return pdf([`BT /F1 0.2 Tf 10000 Tz 72 756 Td ${letters} ET`]);
 }
 
 const GIBIBYTE = 1_073_741_824;
@@ -229,6 +237,11 @@ export const papers = {
   hostile,
   endless,
   rows,
+  review: headsLast,
+  twice: () =>
+    pdf(["one", "two", "three", "four"].map(line), {
+      catalog: "/PageLabels << /Nums [0 << /S /D >> 2 << /S /D >>] >> ",
+    }),
   lying: () => manyPages(1_000_000_000),
   locked: lockedPaper,
   masks,

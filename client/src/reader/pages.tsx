@@ -15,6 +15,7 @@ import {
 import type { RecordId } from "../api/generated.ts";
 import { type Book, type Link, NoAnswer, type Turn, type Words } from "../host/book.ts";
 import { Button } from "../ui/button.tsx";
+import { type Met, metOn, spanOf } from "./ends.ts";
 import {
   boundsOnScreen,
   type Matrix,
@@ -49,12 +50,14 @@ import {
   boxesOf,
   cursorAt,
   find,
+  firstOf,
   inOrder,
   isEmpty,
-  isOnText,
   lineAround,
   nearest,
   partOn,
+  picked,
+  selectedOn,
   type Span,
   type Spot,
   type Step,
@@ -101,7 +104,13 @@ interface PagesProps {
 }
 
 type Drag =
-  | { readonly is: "text"; readonly from: PagePoint; readonly isTool: boolean }
+  | {
+      readonly is: "text";
+      readonly from: PagePoint;
+      readonly at: PagePoint;
+      readonly met: Met;
+      readonly isTool: boolean;
+    }
   | {
       readonly is: "box";
       readonly from: PagePoint;
@@ -116,6 +125,8 @@ type Drag =
       readonly from: PagePoint;
       readonly to: PagePoint;
     };
+
+type TextDrag = Extract<Drag, { is: "text" }>;
 
 const NEAR = 4;
 const HOLD = 500;
@@ -218,7 +229,7 @@ export function Pages(props: PagesProps) {
     const parts: Part[] = [];
     for (let page = from.page; page <= to.page; page += 1) {
       const words = await letters.of(page);
-      const boxes = boxesOf(words, ...partOn(chosen, page, words.text.length));
+      const boxes = selectedOn(words, chosen, page);
       if (boxes.length > 0) {
         parts.push({ page, boxes });
       }
@@ -246,10 +257,10 @@ export function Pages(props: PagesProps) {
       select(null);
       return;
     }
-    const { from } = inOrder(chosen);
     const [box] = first.boxes;
     const top = box === undefined ? 0 : topOf(first.page, cornersOf(box)[3]);
-    const at = first.page === from.page ? from.at : 0;
+    const words = await letters.of(first.page);
+    const at = firstOf(words, ...partOn(chosen, first.page, words.text.length));
     const isMade = await create({
       place: { type, parts: [first, ...more] },
       text: await letters.textOf(chosen),
@@ -269,19 +280,30 @@ export function Pages(props: PagesProps) {
     }
   };
 
-  const extend = async (from: PagePoint, to: PagePoint, picked: boolean, type: MarkType | null) => {
+  const begun = (from: PagePoint, isTool: boolean): TextDrag => ({
+    is: "text",
+    from,
+    at: from,
+    met: metOn(letters.of, [from]),
+    isTool,
+  });
+  const wentTo = (drag: TextDrag, to: PagePoint): TextDrag => ({
+    ...drag,
+    at: to,
+    met: metOn(letters.of, [drag.at, ...view.across(drag.at, to)], drag.met),
+  });
+  const extend = async ({ at, met }: TextDrag, picked: boolean, type: MarkType | null) => {
     token.current += 1;
     const own = token.current;
-    const found = await Promise.all([letters.spotAt(from), letters.spotAt(to)]);
+    const [next] = await Promise.all([spanOf(met), letters.of(at.page)]);
     if (own !== token.current) {
       return;
     }
-    const next: Span = { from: found[0], to: found[1] };
-    if (picked && (type === "highlight" || type === "underline")) {
+    if (next !== null && picked && (type === "highlight" || type === "underline")) {
       setSpan(next);
       await markText(type, next);
     } else {
-      select(isEmpty(next) && picked ? null : next, picked);
+      select(next !== null && isEmpty(next) && picked ? null : next, picked);
     }
   };
 
@@ -307,7 +329,7 @@ export function Pages(props: PagesProps) {
   const finish = (drag: Drag, to: PagePoint, isClick: boolean) => {
     if (drag.is === "text") {
       if (!isClick) {
-        orSay(extend(drag.from, to, true, drag.isTool ? tool : null));
+        orSay(extend(wentTo(drag, to), true, drag.isTool ? tool : null));
       }
       return;
     }
@@ -390,7 +412,7 @@ export function Pages(props: PagesProps) {
       catches();
       select(null);
       if (tool === "highlight" || tool === "underline") {
-        hold({ is: "text", from, isTool: true });
+        hold(begun(from, true));
       } else if (tool === "note") {
         hold({ is: "note", from });
       } else if (tool === "ink") {
@@ -414,7 +436,7 @@ export function Pages(props: PagesProps) {
       const { currentTarget, pointerId } = event;
       holding.current = setTimeout(() => {
         currentTarget.setPointerCapture(pointerId);
-        hold({ is: "text", from, isTool: false });
+        hold(begun(from, false));
         orSay(pick(from, wordAround));
       }, HOLD);
       return;
@@ -423,7 +445,7 @@ export function Pages(props: PagesProps) {
     if (!event.shiftKey || span === null) {
       select(null);
     }
-    hold({ is: "text", from, isTool: false });
+    hold(begun(from, false));
   };
 
   const move = (event: PointerEvent<HTMLDivElement>) => {
@@ -437,8 +459,10 @@ export function Pages(props: PagesProps) {
     }
     const to = view.at(event.clientX, event.clientY);
     if (now.is === "text") {
+      const next = wentTo(now, to);
+      dragging.current = next;
       if (from !== null && Math.hypot(event.clientX - from.x, event.clientY - from.y) > NEAR) {
-        orSay(extend(now.from, to, false, null));
+        orSay(extend(next, false, null));
       }
       scrollAtEdge(event.clientY);
     } else if (now.is === "ink") {
@@ -492,11 +516,9 @@ export function Pages(props: PagesProps) {
     { page, point }: PagePoint,
     around: (words: Words, at: number) => readonly [number, number],
   ) => {
-    const words = await letters.of(page);
-    const at = isOnText(words, point) ? nearest(words, point) : null;
-    if (at !== null) {
-      const [from, to] = around(words, at);
-      select({ from: { page, at: from }, to: { page, at: to } }, true);
+    const found = picked(await letters.of(page), point, around);
+    if (found !== null) {
+      select({ from: { page, at: found[0] }, to: { page, at: found[1] } }, true);
     }
   };
   const click = (event: MouseEvent) => {
@@ -788,7 +810,12 @@ export function Pages(props: PagesProps) {
             scale={layout.scale}
             notice={notice}
             canMark={canMark}
-            onMark={(type) => span !== null && orSay(markText(type, span))}
+            onMark={(type) => {
+              box.current?.focus({ preventScroll: true });
+              if (span !== null) {
+                orSay(markText(type, span));
+              }
+            }}
             onCopy={() => span !== null && orSay(copy(span))}
           />
         )}
@@ -872,7 +899,6 @@ function OnText({
   }
   const found = needle === "" ? [] : find(words, needle);
   const active = hit === null ? -1 : Math.min(hit, found.length - 1);
-  const part = span === null ? ([0, 0] as const) : partOn(span, page, words.text.length);
   const cursor =
     isCursor && span !== null && span.to.page === page ? cursorAt(words, span.to.at) : null;
   return (
@@ -885,7 +911,7 @@ function OnText({
         </g>
       ))}
       <g className="selected">
-        {boxesOf(words, ...part).map((box, n) => (
+        {(span === null ? [] : selectedOn(words, span, page)).map((box, n) => (
           <polygon key={n} points={pointsOf(box)} />
         ))}
       </g>

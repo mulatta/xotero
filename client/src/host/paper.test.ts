@@ -2,15 +2,33 @@ import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 import { beforeEach, expect, test, vi } from "vitest";
 import {
   everyKind,
+  headsLast,
   hebrew,
   japanese,
   lockedPaper,
   manyPages,
   Objects,
+  review,
   target,
 } from "../../test/papers.ts";
 import { line, pdf, pdfOf, stream } from "../../test/pdf.ts";
-import { countIn, find, needleOf } from "../reader/words.ts";
+import type { AnnotationRow } from "../core/read/annotations.ts";
+import { metOn, spanOf } from "../reader/ends.ts";
+import { marksOf } from "../reader/marks.ts";
+import { orderOf, type Point } from "../reader/position.ts";
+import {
+  countIn,
+  find,
+  firstOf,
+  lineAround,
+  nearest,
+  needleOf,
+  partOn,
+  picked,
+  type Span,
+  textOf,
+  wordAround,
+} from "../reader/words.ts";
 import type { Words } from "./glyphs.ts";
 import { Heavy, Paper } from "./paper.ts";
 
@@ -129,6 +147,157 @@ test("letters on a turned page and in a cropped one have the place that the file
   expect([y, Y]).toEqual([697, 713]);
 });
 
+const linesOn = async (content: string) =>
+  textOfLines(await (await opened(pdf([content]))).words(0));
+const row = (x: number, y: number, text: string) => `BT /F1 10 Tf ${x} ${y} Td (${text}) Tj ET`;
+const columnsApart = (step: number) => {
+  const column = (x: number, name: string) =>
+    `BT /F1 10 Tf ${x} 700 Td (${name}1) Tj 0 -14 Td (${name}2) Tj 0 -${step} Td (${name}3) Tj ET`;
+  return `${column(72, "a")} ${column(320, "b")}`;
+};
+
+test("the letters of a page keep the order of the file, wherever the file has its head and its columns", async () => {
+  const paper = await opened(headsLast());
+  const [first, second] = [await paper.words(0), await paper.words(1)];
+  const lines = textOfLines(first);
+  expect([lines[0], lines.at(-2), lines.at(-1)]).toEqual([
+    review.caption,
+    review.heads[0],
+    review.feet[0],
+  ]);
+  expect(["Figure", "picture", review.last[1]].map((word) => whole(first).indexOf(word))).toEqual([
+    0,
+    12,
+    review.lastAt,
+  ]);
+  expect([textOfLines(second)[0], textOfLines(second).at(-2)]).toEqual([
+    review.first.join(""),
+    review.heads[1],
+  ]);
+  for (const step of [28, 84]) {
+    expect(await linesOn(columnsApart(step))).toEqual(["a1", "a2", "a3", "b1", "b2", "b3"]);
+  }
+  expect(
+    await linesOn([row(72, 700, "body"), row(72, 752, "head"), row(72, 40, "foot")].join(" ")),
+  ).toEqual(["body", "head", "foot"]);
+});
+
+const middle = (words: Words, word: string, share = 0.5): Point => {
+  const [x, y, X, Y] = around(words, word) as [number, number, number, number];
+  return [x + (X - x) * share, (y + Y) / 2];
+};
+const dragOn = (words: Words, page: number, ...points: Point[]) =>
+  spanOf(
+    metOn(
+      async () => words,
+      points.map((point) => ({ page, point })),
+    ),
+  );
+const taken = (words: Words, span: Span | null, page = 0) =>
+  span && textOf(words, ...partOn(span, page, words.text.length));
+
+test("a drag from one letter to another ends where the nearest letters are, on each kind of page", async () => {
+  const paper = await opened(everyKind());
+  for (const page of [0, 1, 2, 3, 4]) {
+    const words = await paper.words(page);
+    const count = words.text.length;
+    const within = (at: number, share: number): Point => {
+      const [x = 0, y = 0, ux = 0, uy = 0, vx = 0, vy = 0] = words.boxes.subarray(
+        at * 6,
+        at * 6 + 6,
+      );
+      return [x + ux * share + vx / 2, y + uy * share + vy / 2];
+    };
+    const places = Array.from({ length: 24 }, (_, n) =>
+      within((n * 37) % count, n % 2 === 0 ? 0.25 : 0.75),
+    );
+    for (const [n, from] of places.entries()) {
+      const to = places[(n * 7 + 3) % places.length] as Point;
+      expect([page, from, to, await dragOn(words, page, from, to)]).toEqual([
+        page,
+        from,
+        to,
+        { from: { page, at: nearest(words, from) }, to: { page, at: nearest(words, to) } },
+      ]);
+    }
+  }
+});
+
+test("a drag inside a picture takes nothing, whatever lies beside and under the picture", async () => {
+  const words = await (await opened(headsLast())).words(0);
+  const inside: Point[] = [
+    [85, 575],
+    [270, 575],
+    [270, 615],
+    [85, 615],
+    [102, 579],
+    [257, 681],
+    [150, 695],
+  ];
+  for (const from of inside) {
+    for (const to of inside) {
+      expect([from, to, await dragOn(words, 0, from, to)]).toEqual([from, to, null]);
+    }
+  }
+  expect(await dragOn(words, 0, ...inside)).toBeNull();
+  const [left, right] = [middle(words, "picture", 0), middle(words, "picture", 1)];
+  expect(taken(words, await dragOn(words, 0, [left[0], 640], left, right))).toBe("picture");
+  expect(taken(words, await dragOn(words, 0, right, left, [left[0], 640]))).toBe("picture");
+});
+
+test("a drag down one column takes nothing of the column beside it", async () => {
+  for (const step of [84, 28]) {
+    const words = await (await opened(pdf([columnsApart(step)]))).words(0);
+    const span = await dragOn(words, 0, middle(words, "a1", 0), middle(words, "a3", 1));
+    expect([step, taken(words, span)]).toEqual([step, "a1 a2 a3"]);
+  }
+});
+
+const stored = (record: string, order: string) =>
+  ({
+    record,
+    cells: new Proxy(
+      {},
+      { get: (_, field) => ({ text: "here", value: { order }[field as "order"] ?? null }) },
+    ),
+    trashed: { text: "here", value: false },
+  }) as unknown as AnnotationRow;
+
+test("a mark of the older client and a new one on the same line stand in the list as their letters do", async () => {
+  const words = await (await opened(headsLast())).words(0);
+  const older = stored("older", orderOf(0, 12, 242));
+  const made = async (word: string) => {
+    const span = await dragOn(words, 0, middle(words, word, 0), middle(words, word, 1));
+    const part = partOn(span as Span, 0, words.text.length);
+    return [textOf(words, ...part), orderOf(0, firstOf(words, ...part), 242)] as const;
+  };
+  expect(await made("picture")).toEqual(["picture", "000000|000012|000242"]);
+  const [text, order] = await made("Figure");
+  expect([text, order]).toEqual(["Figure", "000000|000000|000242"]);
+  expect(marksOf([older, stored("newer", order)]).map(({ record }) => record)).toEqual([
+    "newer",
+    "older",
+  ]);
+  expect([nearest(words, [72, 545]), nearest(words, [73, 545])]).toEqual([0, 0]);
+});
+
+test("the search counts a phrase that the reader can show, also over the end of the columns", async () => {
+  const paper = await opened(headsLast());
+  const [words, text] = [await paper.words(0), await paper.text(0)];
+  for (const [phrase, count] of [
+    ["this sheet The review", 1],
+    ["this sheet Printed", 0],
+    [review.caption, 1],
+  ] as const) {
+    const needle = needleOf(phrase);
+    expect([phrase, find(words, needle).length, countIn(text, needle)]).toEqual([
+      phrase,
+      count,
+      count,
+    ]);
+  }
+});
+
 test("a scan has no letters", async () => {
   expect((await (await opened(everyKind())).words(5)).text).toEqual([]);
 });
@@ -192,6 +361,19 @@ test("letters in a form have the place that the form gives them, and the ones af
   expect(text.join("")).toBe("FormPage");
   expect([boxes[0], boxes[24]]).toEqual([172, 72]);
   expect((boxes[25] ?? 0) - (boxes[1] ?? 0)).toBeCloseTo(200);
+});
+
+test("a click on the last letter of a word takes that word and that line, wherever the file has them", async () => {
+  const words = await (await opened(withForm(`/X Do ${line("Page")}`))).words(0);
+  const read = (part: readonly [number, number] | null) =>
+    part === null ? null : textOf(words, ...part);
+  for (const word of ["Page", "Form"]) {
+    const end = middle(words, word, 0.97);
+    expect([read(picked(words, end, wordAround)), read(picked(words, end, lineAround))]).toEqual([
+      word,
+      word,
+    ]);
+  }
 });
 
 test("the letters of an annotation in the file are none of the page", async () => {

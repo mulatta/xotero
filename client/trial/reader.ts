@@ -8,7 +8,15 @@ import type { AnnotationRow } from "../src/core/read/annotations.ts";
 import type { Shape, Turn } from "../src/host/book.ts";
 import { matrixOf, toScreen } from "../src/reader/layout.ts";
 import type { MarkType } from "../src/reader/position.ts";
-import { marks as areas, hebrew, japanese, kinds, type PaperKind, target } from "../test/papers.ts";
+import {
+  marks as areas,
+  hebrew,
+  japanese,
+  kinds,
+  type PaperKind,
+  review,
+  target,
+} from "../test/papers.ts";
 import { askPage, type Tab } from "./browser.ts";
 import { bounds, limits, until, within } from "./limits.ts";
 import { childrenOf } from "./place.ts";
@@ -40,6 +48,8 @@ const names = [
   "the keyboard",
   "keys before the pages and the rights",
   "the mouse",
+  "what a drag takes",
+  "where the keys go",
   "a comment",
   "two devices",
   "a group",
@@ -918,7 +928,6 @@ async function theKeyboard(at: Trial): Promise<void> {
     async () => own(await note(), "comment") === "Written by hand",
   );
   const place = own(await note(), "position");
-  await press("Escape");
   await tab.locator(".pages").press("ArrowRight");
   await until("a note that moved", async () => own(await note(), "position") !== place);
   const x = async () => JSON.parse(own(await note(), "position") as string).point[0] as number;
@@ -1064,10 +1073,364 @@ async function theMouse(at: Trial): Promise<void> {
   const sheet = await device.sheet(0);
   const point = (sheet[2] - sheet[0]) / 612;
   await device.drag(
-    [755, 400, 40].map((up) => [sheet[0] + 72 * point, sheet[1] + (792 - up) * point] as const),
+    [755, 400, 40].map((up) => [sheet[0] + 76 * point, sheet[1] + (792 - up) * point] as const),
   );
   await tab.getByText("This is too long for one annotation. Mark a shorter part.").waitFor();
   at.holds((await device.annotations(many)).length === 0, "a mark that is too long is not stored");
+}
+
+async function whatADragTakes(at: Trial): Promise<void> {
+  const device = await new Reader(at).start(at.user);
+  const { tab } = device;
+  const attachment = await device.add("review");
+  const older = await device.use("newRecord");
+  const stored = {
+    type: "highlight",
+    color: "#f5c400",
+    page: "1",
+    order: "000000|000012|000324",
+    text: "picture",
+    position: JSON.stringify({
+      v: 1,
+      file: await device.use("digest", attachment),
+      parts: [{ page: 0, boxes: [[123.7, 537.9, 30, 0, 0, 11.2]] }],
+    }),
+  };
+  await device.use("edit", [
+    { type: "annotation.create", annotation: older, parent: attachment, values: stored },
+  ]);
+  await device.open(attachment);
+  const copied = await device.copies();
+  const pages = tab.locator(".pages");
+  const reading = () => device.annotations(attachment);
+  const rowOfOlder = async () => agreed((await reading()).filter(({ record }) => record === older));
+  type Place = readonly [x: number, y: number];
+  const on = async (page: number) => {
+    const [left, top, right] = await device.sheet(page);
+    const point = (right - left) / 612;
+    return ([x, y]: Place) => [left + x * point, top + (792 - y) * point] as const;
+  };
+  const swipe = async (from: Place, to: Place) => {
+    await tab.mouse.move(...from);
+    await tab.mouse.down();
+    await tab.mouse.move(...to, { steps: 1 });
+    await tab.mouse.up();
+  };
+  const nothing = async (about: string) => {
+    await tab.evaluate(() => {
+      delete (window as { copied?: string }).copied;
+    });
+    await sleep(400);
+    await pages.press("Control+c");
+    await sleep(100);
+    at.equal(
+      [
+        await tab.locator(".selected polygon").count(),
+        await selected(device).count(),
+        await copied(),
+      ],
+      [0, 0, null],
+      about,
+    );
+  };
+  const copies = async (wanted: string, about: string) => {
+    await tab.evaluate(() => {
+      delete (window as { copied?: string }).copied;
+    });
+    await at.becomesEqual(
+      async () => {
+        await pages.press("Control+c");
+        return copied();
+      },
+      wanted,
+      about,
+    );
+    await pages.press("Escape");
+  };
+  const inside: readonly Place[] = [
+    [85, 575],
+    [270, 575],
+    [270, 615],
+    [85, 615],
+  ];
+  const margin: Place = [40, 543];
+  const deep: Place = [150, 640];
+  const after: Place = [250, 544];
+
+  await device.view("1", 0, "1", 0);
+  const place = await on(0);
+  const before = await rowOfOlder();
+  const mark = await device.found(0, () => device.shape(older, 0));
+  await device.drag([place([102, 579]), place([257, 681])]);
+  await nothing("a drag over a picture selects nothing");
+  await device.drag(inside.map(place));
+  await nothing("a drag round a picture selects nothing");
+  await swipe(place(margin), place(after));
+  await copies(review.caption, "a quick drag from the margin takes the line beside it");
+  await device.drag([place(margin), place(deep)]);
+  await nothing("a drag from the margin into the picture selects nothing");
+  await device.drag([place([123.7, 640]), place([123.7, 544]), place(after)]);
+  await copies(
+    review.caption.slice(12),
+    "a drag out of the picture begins where it first comes on text",
+  );
+
+  await device.view("1", 0, "2", 0);
+  const large = await on(0);
+  await tab.mouse.click(...large([242, 543.5]), { clickCount: 3 });
+  await copies(review.caption, "three clicks on the last letter of a line take that line");
+  await device.view("1", 0, "1", 0);
+
+  await pages.press("c");
+  await tab.mouse.click(...place([73, 543]));
+  await tab.mouse.click(...place([20, 515]));
+  await pages.press("Shift+ArrowRight");
+  await pages.press("Shift+ArrowRight");
+  await copies("of", "a click in the margin puts the text cursor before the line beside it");
+  await pages.press("c");
+
+  const hits = () => tab.locator(".hit polygon").count();
+  await pages.press("Control+f");
+  await tab.keyboard.type("this sheet The review");
+  await tab.getByText(/^1 of 1$/).waitFor();
+  await at.becomes(hits, (count) => count > 0, "a counted match has its place on the page");
+  await tab.keyboard.press("Escape");
+  await copies(
+    "this sheet The review",
+    "a match over the end of the columns is what the search counted",
+  );
+  await pages.press("Control+f");
+  await tab.keyboard.type("this sheet Printed");
+  await tab.getByText("Nothing found").waitFor();
+  at.equal(await hits(), 0, "a phrase that the search does not count has no place on the page");
+  await tab.keyboard.press("Escape");
+
+  await device.view("1", 0, "0.5", 0);
+  await pages.press("-");
+  await pages.press("-");
+  await until("a page at a third of its size", () =>
+    tab.evaluate(
+      () =>
+        document
+          .querySelector<HTMLElement>('.page[data-page="0"]')
+          ?.dataset["drawn"]?.startsWith("0.3472") === true,
+    ),
+  );
+  const small = await on(0);
+  await device.pick("Highlight");
+  await device.drag(inside.map(small));
+  await sleep(500);
+  at.equal(
+    (await reading()).map(({ record }) => record),
+    [older],
+    "a drag round a small picture marks nothing",
+  );
+  await device.view("1", 0, "1", 0);
+  await device.drag([place([73, 640]), place([73, 544]), place(after)]);
+  const fresh = async (known: readonly RecordId[]) =>
+    (await reading()).find(({ record }) => !known.includes(record));
+  await until(
+    "a highlight that began on a picture",
+    async () => (await fresh([older])) !== undefined,
+  );
+  await device.pick("Highlight");
+  const begun = (await fresh([older])) as AnnotationRow;
+  type Parts = { page: number; boxes: number[][] }[];
+  const partsOf = (row: AnnotationRow) =>
+    (JSON.parse(own(row, "position") as string) as { parts: Parts }).parts.map(
+      ({ page, boxes }) => [page, boxes.map((box) => box.map(Math.round))] as const,
+    );
+  at.equal(
+    [own(begun, "text"), partsOf(begun), (own(begun, "order") as string).slice(0, 14)],
+    [review.caption, [[0, [[72, 538, 171, 0, 0, 11]]]], "000000|000000|"],
+    "a highlight that began on a picture is the text that the drag touched, counted from its first letter",
+  );
+  await at.becomesEqual(
+    () =>
+      tab.evaluate(() =>
+        [...document.querySelectorAll<HTMLElement>(".reader-list li")].map(
+          ({ dataset }) => dataset["row"],
+        ),
+      ),
+    [begun.record, older],
+    "a mark of the older client stands in the list after a new one that begins before it",
+  );
+  at.equal(
+    [await rowOfOlder(), await device.found(0, () => device.shape(older, 0))],
+    [before, mark],
+    "a mark of the older client keeps what is stored and where it is drawn",
+  );
+
+  const reds = async () =>
+    [
+      await device.found(0, () => device.ink(0, "red")),
+      await device.found(1, () => device.ink(1, "red")),
+    ] as const;
+  await device.reveal(0, () => device.ink(0, "red"));
+  const [above, below] = await reds();
+  await pages.evaluate(
+    (element, middle) => {
+      const { top, height } = element.getBoundingClientRect();
+      element.scrollBy(0, middle - (top + height / 2));
+    },
+    (above[1] + below[3]) / 2,
+  );
+  await sleep(300);
+  const [from, to] = await reds();
+  const [first, second] = [await on(0), await on(1)];
+  const { last, first: begins, feet, heads } = review;
+  await pages.press("Escape");
+  await swipe(first([150, 20]), second([250, 780]));
+  await nothing("a drag over a page break that touches no text selects nothing");
+  await swipe(first([330, 85]), [to[2] - 2, (to[1] + to[3]) / 2]);
+  const rest = ` ${begins[0]}${begins[1]}`;
+  await at.becomes(
+    async () => {
+      await pages.press("Control+c");
+      return (await copied()) ?? "";
+    },
+    (text) => text.endsWith(rest) && text !== rest && feet[0].endsWith(text.slice(0, -rest.length)),
+    "a quick drag from white over a page break begins at the foot that it crosses",
+  );
+  await pages.press("Escape");
+  await tab.mouse.click(from[0] + 12, (from[1] + from[3]) / 2, { clickCount: 2 });
+  await selected(device).getByRole("button", { name: "Highlight" }).click();
+  await until(
+    "a highlight of a word",
+    async () => (await fresh([older, begun.record])) !== undefined,
+  );
+  const word = (await fresh([older, begun.record])) as AnnotationRow;
+  const known = [older, begun.record, word.record];
+  await device.drag([
+    [from[0] + 2, (from[1] + from[3]) / 2],
+    [to[2] - 2, (to[1] + to[3]) / 2],
+  ]);
+  await selected(device).getByRole("button", { name: "Highlight" }).click();
+  await until("a highlight over two pages", async () => (await fresh(known)) !== undefined);
+  const made = (await fresh(known)) as AnnotationRow;
+  at.equal(
+    [own(word, "text"), own(made, "text")],
+    ["LAST", `${last[1]}${last[2]} ${heads[0]} ${feet[0]} ${begins[0]}${begins[1]}`],
+    "a highlight over two pages has what the file has between its ends",
+  );
+  const lines = partsOf(made).map(
+    ([page, boxes]) => [page, boxes.map(([x = 0, y = 0]) => [x > 320 ? "right" : x, y])] as const,
+  );
+  at.equal(
+    lines,
+    [
+      [
+        0,
+        [
+          ["right", 110],
+          [72, 750],
+          [250, 46],
+        ],
+      ],
+      [1, [[72, 698]]],
+    ],
+    "a highlight over two pages has one box for each line between its ends",
+  );
+  const listed = `000000|${String(review.lastAt).padStart(6, "0")}|`;
+  at.equal(
+    [own(made, "page"), ...[word, made].map((row) => (own(row, "order") as string).slice(0, 14))],
+    ["1", listed, listed],
+    "a highlight is listed at the place that its first letter has in the file",
+  );
+  await device.picture("drag-over-two-pages");
+  await pages.press("Escape");
+  await device.view("1", 0, "2", 0);
+  const near = await on(0);
+  await device.drag([near([121.5, 542]), near([152, 542])]);
+  await selected(device).getByRole("button", { name: "Highlight" }).click();
+  const marked = [...known, made.record];
+  await until("a highlight from a blank", async () => (await fresh(marked)) !== undefined);
+  const blank = (await fresh(marked)) as AnnotationRow;
+  at.equal(
+    [own(blank, "text"), (own(blank, "order") as string).slice(0, 14)],
+    ["picture", "000000|000012|"],
+    "a highlight that begins on a blank is counted from its first letter",
+  );
+  await device.leave();
+
+  await device.open(await device.add("masks"));
+  await tab.getByLabel("Page number").fill("2");
+  await tab.getByLabel("Page number").press("Enter");
+  await tab.getByText("This page cannot be drawn.").waitFor();
+  const [left, top] = await device.sheet(1);
+  await device.drag([
+    [left + 100, top + 100],
+    [left + 200, top + 160],
+  ]);
+  await at.becomesEqual(
+    () => tab.getByText("The text of this page could not be read").count(),
+    1,
+    "a drag on a page whose text cannot be read says so",
+  );
+}
+
+async function whereTheKeysGo(at: Trial): Promise<void> {
+  const device = await new Reader(at).start(at.user);
+  const { tab } = device;
+  const pages = tab.locator(".pages");
+  const top = () => tab.evaluate(() => document.querySelector(".pages")?.scrollTop ?? 0);
+  const focused = () => tab.evaluate(() => document.activeElement?.getAttribute("aria-label"));
+  const under = async (page: number) => {
+    const edge = await pages.evaluate((element) => element.getBoundingClientRect().top);
+    return Math.round((await device.sheet(page))[1] - edge);
+  };
+
+  const twice = await device.add("twice");
+  await device.open(twice);
+  await tab.getByLabel("Zoom", { exact: true }).selectOption("1");
+  await pages.evaluate((element) => element.scrollTo(0, 2600));
+  await until("a place inside the third page", async () => (await under(2)) < -300);
+  at.equal(await device.page(), "1", "the third page has the label of the first");
+  await tab.getByLabel("Page number").focus();
+  await tab.keyboard.press("Enter");
+  await at.becomesEqual(
+    () => under(2),
+    0,
+    "Enter in the number that is shown leads to the top of the page that is shown",
+  );
+  await tab.getByLabel("Page number").fill("2");
+  await tab.keyboard.press("Enter");
+  await at.becomesEqual(() => under(1), 0, "a typed label leads to the first page that has it");
+  await device.leave();
+
+  const attachment = await device.add("review");
+  await device.open(attachment);
+  await device.view("2", 1, "1", 0);
+  const start = await top();
+  await pages.evaluate((element) => element.scrollBy(0, 150));
+  await until("a place inside the second page", async () => (await top()) > start + 100);
+  at.equal(await device.page(), "2", "the place is inside the second page");
+  await pages.focus();
+  await tab.getByLabel("Page number").click();
+  await tab.keyboard.type("2");
+  await tab.keyboard.press("Enter");
+  await at.becomesEqual(top, start, "the number of the page that is shown leads to its top");
+
+  const red = await device.reveal(1, () => device.ink(1, "red"));
+  await tab.mouse.click(red[0] + 12, (red[1] + red[3]) / 2, { clickCount: 2 });
+  await selected(device).getByRole("button", { name: "Highlight" }).click();
+  let made: RecordId | undefined;
+  await until("a highlight by the button of the selection", async () => {
+    made = (await device.annotations(attachment))[0]?.record;
+    return made !== undefined;
+  });
+  await at.becomesEqual(focused, "Pages", "after a highlight the keys go to the pages");
+  await rowOf(device, made as RecordId)
+    .getByRole("textbox")
+    .click();
+  await tab.keyboard.type("A word");
+  await tab.keyboard.press("Escape");
+  await at.becomesEqual(focused, "Pages", "after Escape in a comment the keys go to the pages");
+  await at.becomesEqual(
+    async () => own((await device.annotations(attachment))[0] as AnnotationRow, "comment"),
+    "A word",
+    "Escape keeps the comment",
+  );
 }
 
 async function aComment(at: Trial): Promise<void> {
@@ -2217,6 +2580,8 @@ const scenarios: Partial<Record<Name, (at: Trial) => Promise<void>>> = {
   "the keyboard": theKeyboard,
   "keys before the pages and the rights": keysInOrder,
   "the mouse": theMouse,
+  "what a drag takes": whatADragTakes,
+  "where the keys go": whereTheKeysGo,
   "a comment": aComment,
   "two devices": twoDevices,
   "a group": aGroup,

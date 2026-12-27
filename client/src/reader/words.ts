@@ -9,6 +9,13 @@ export interface Span {
   readonly from: Spot;
   readonly to: Spot;
 }
+export interface Run {
+  readonly from: number;
+  readonly to: number;
+}
+export interface Piece extends Run {
+  readonly box: Box;
+}
 
 const before = (one: Spot, other: Spot) => one.page - other.page || one.at - other.at;
 
@@ -31,7 +38,7 @@ const boxAt = ({ boxes }: Words, at: number): Box => {
 };
 const dot = (a: number, b: number, c: number, d: number) => a * c + b * d;
 
-function shares([x, y, ux, uy, vx, vy]: Box, [a, b]: Point) {
+export function shares([x, y, ux, uy, vx, vy]: Box, [a, b]: Point) {
   const [along, up] = [Math.hypot(ux, uy) || 1e-6, Math.hypot(vx, vy) || 1e-6];
   return {
     along,
@@ -41,25 +48,32 @@ function shares([x, y, ux, uy, vx, vy]: Box, [a, b]: Point) {
   };
 }
 
-export function nearest(words: Words, point: Point): number | null {
+export function nearest(
+  words: Words,
+  point: Point,
+  among: readonly Run[] = [{ from: 0, to: words.text.length }],
+): number | null {
   let best = Number.POSITIVE_INFINITY;
   let found: number | null = null;
-  for (let at = 0; at < words.text.length; at += 1) {
-    const { along, up, p, q } = shares(boxAt(words, at), point);
-    const distance = Math.max(0, -p, p - along) + 3 * Math.max(0, -q, q - up);
-    if (distance < best) {
-      best = distance;
-      found = p > along / 2 ? at + 1 : at;
+  for (const { from, to } of among) {
+    for (let at = from; at < to; at += 1) {
+      const { along, up, p, q } = shares(boxAt(words, at), point);
+      const distance = Math.max(0, -p, p - along) + 3 * Math.max(0, -q, q - up);
+      if (distance < best) {
+        best = distance;
+        found = p > along / 2 ? at + 1 : at;
+      }
     }
   }
   return found;
 }
 
-export function isOnText(words: Words, point: Point): boolean {
-  return words.text.some((_, at) => {
+export function letterAt(words: Words, point: Point): number | null {
+  const at = words.text.findIndex((_, at) => {
     const { along, up, p, q } = shares(boxAt(words, at), point);
     return p >= 0 && p <= along && q >= 0 && q <= up;
   });
+  return at === -1 ? null : at;
 }
 
 function lineOf({ lines, text }: Words, at: number): readonly [number, number] {
@@ -89,8 +103,22 @@ export function wordAround(words: Words, at: number): readonly [number, number] 
   return [from, Math.max(to, from + 1)];
 }
 
-function merged(words: Words, from: number, to: number): Box {
-  const [x, y, ux, uy, vx, vy] = boxAt(words, from);
+export function picked(
+  words: Words,
+  point: Point,
+  around: (words: Words, at: number) => readonly [number, number],
+): readonly [number, number] | null {
+  const letter = letterAt(words, point);
+  if (letter === null) {
+    return null;
+  }
+  const [, end] = lineAround(words, letter);
+  return around(words, Math.min(nearest(words, point) ?? letter, end - 1));
+}
+
+function merged(words: Words, from: number, to: number, facing = from): Box {
+  const [x, y] = boxAt(words, from);
+  const [, , ux, uy, vx, vy] = boxAt(words, facing);
   const along = Math.hypot(ux, uy) || 1;
   const [ax, ay] = [ux / along, uy / along];
   const side = ax * vy - ay * vx < 0 ? -1 : 1;
@@ -114,9 +142,22 @@ function merged(words: Words, from: number, to: number): Box {
 
 const isBlank = (letter: string | undefined) => (letter ?? "").trim() === "";
 
-export function boxesOf(words: Words, from: number, to: number): Box[] {
+export function firstOf(words: Words, from: number, to: number): number {
+  let at = from;
+  while (at < to && isBlank(words.text[at])) {
+    at += 1;
+  }
+  return at;
+}
+
+const isWide = (words: Words, at: number) => {
+  const [, , ux, uy] = boxAt(words, at);
+  return ux !== 0 || uy !== 0;
+};
+
+export function piecesOf(words: Words, from: number, to: number, isFacingWide = false): Piece[] {
   const starts = new Set(words.lines);
-  const boxes: Box[] = [];
+  const pieces: Piece[] = [];
   const close = (first: number, end: number) => {
     let [a, z] = [first, end];
     while (a < z && isBlank(words.text[a])) {
@@ -125,8 +166,12 @@ export function boxesOf(words: Words, from: number, to: number): Box[] {
     while (z > a && isBlank(words.text[z - 1])) {
       z -= 1;
     }
+    let facing = a;
+    while (isFacingWide && facing < z - 1 && !isWide(words, facing)) {
+      facing += 1;
+    }
     if (z > a) {
-      boxes.push(merged(words, a, z));
+      pieces.push({ from: first, to: end, box: merged(words, a, z, facing) });
     }
   };
   let first = from;
@@ -141,8 +186,14 @@ export function boxesOf(words: Words, from: number, to: number): Box[] {
   if (to > from) {
     close(first, to);
   }
-  return boxes;
+  return pieces;
 }
+
+export const boxesOf = (words: Words, from: number, to: number): Box[] =>
+  piecesOf(words, from, to).map(({ box }) => box);
+
+export const selectedOn = (words: Words, span: Span, page: number): Box[] =>
+  piecesOf(words, ...partOn(span, page, words.text.length), true).map(({ box }) => box);
 
 const isDense = (letter: string) => /[぀-ヿ㐀-鿿豈-﫿]/.test(letter);
 
