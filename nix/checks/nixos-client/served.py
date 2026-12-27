@@ -93,8 +93,13 @@ for path in (
     assert answer.status == 404, (path, answer.status)
     check_headers(path, answer, {})
 
+# nginx compresses no answer below 20 bytes (gzip_min_length).
 for suffix in (".css", ".js", ".svg", ".wasm"):
-    path = next(f"/{name}" for name in assets if name.endswith(suffix))
+    path = next(
+        f"/{name}"
+        for name in assets
+        if name.endswith(suffix) and (files / name).stat().st_size >= 20
+    )
     zipped = ask(CLIENT, path, sent={"Accept-Encoding": "gzip"})
     assert zipped.headers["Content-Encoding"] == "gzip", path
 
