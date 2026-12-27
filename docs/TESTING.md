@@ -1664,6 +1664,66 @@ writes through the API makes what a scenario starts with.
   device shows both marks. Its reader is open when the first device puts the file into the trash,
   and the focus then goes to the list. The first device deletes the item for good. Afterwards
   neither device has an entry in the library or in the trash, and none has a change to decide.
+- **A click beside a menu.** The menu of a row is open. A click on another row or on the head of the
+  list closes it, and so does a click on the collection or on the tag that a menu belongs to. A
+  right click on another row or collection leaves one menu, and its choice acts on that row or
+  collection. The button "New" closes its menu at the second click. After Escape and after a choice
+  the focus is where it was before the menu opened, for a menu that the mouse opened and for one
+  that Shift+F10 or the menu key opened. A choice by keys in such a menu acts on the row or
+  collection that the menu belongs to.
+- **A double click on an entry.** A double click and the key Enter open the PDF of an item in the
+  reader, although another PDF of the item is in the trash. A double click opens a PDF without an
+  item. When the reader closes, the focus is on the list. Nothing opens with Control or Shift, on
+  the head, by Enter with two selected rows, or by a double click on one of two selected rows. The
+  key Tab leads from the list into the entry. A note gets the focus in its editor, and what the
+  user types there reaches the server. An item without a PDF, or with every PDF in the trash, gets
+  the focus in its entry. In the trash a note and an item get the focus on the entry itself. An
+  item in the trash that shows a refused change of its creators gets the focus in a name, because
+  the menu of the role before it is disabled.
+- **A late answer after a double click.** The page sends a request of one kind only when the
+  scenario lets it go (`mayHold`): a save, the bytes of a file, the ids or the place of a row, or
+  the question about one record. While the item has no answer, its row is selected with another and
+  alone again, and nothing opens when the answer comes. While a file below the item has no answer,
+  the key Tab ends the double click, and so does a double click on another PDF. That PDF stays in
+  the reader. A highlight is saved below it, and the PDF of the first double click has none. When
+  nothing else happens, the answer of the item opens its PDF, and the answer of a note puts the
+  focus into its editor, where the typed words reach the server. Enter and then Control with an
+  arrow, while a file below the item has no answer, open nothing.
+- **A text that comes after a double click.** A note of more than 64 KiB comes from the server
+  without its text, and the question for the text waits. A double click on the note shows that the
+  text is on its way. When the text comes, the focus is in its editor, and what the user types there
+  reaches the server.
+- **A click after a key that waits.** The list has more rows than it draws, and the questions
+  about the ids of its rows wait. The keys End and Enter open the last row when the ids arrive.
+  The keys End and Enter are pressed, then the mouse on another row. When the ids arrive, a click
+  has opened nothing and its row alone is selected, and a double click has opened the PDF of its
+  row, also when the place of the row waits after the keys end.
+- **A key that waits for its row.** Two rows are selected, and new words take one of them out
+  while the ids or the place of a row wait. Enter meanwhile opens nothing. A click on a note and
+  Enter put the focus into that note, and the note stays selected when the answer comes. Words that
+  are typed further take out the rest. Enter while a click with Shift waits for its ids does not
+  open the PDF of the row of the click, with two rows selected and with another row alone. An item
+  leaves its collection while it is selected, and Enter opens nothing, although the list names the
+  next row as active. Another tab takes it out of the collection after Enter or a double click,
+  while its PDF and then the place of its row wait, and nothing opens when the PDF or the place
+  answers, or when the other tab puts the item back. Nothing opens either when the place answers
+  before the PDF, also after the other tab puts the item back and renames it, or puts it back
+  before the PDF answers.
+- **A row that moves while its file waits.** The list has more rows than it draws, and a file
+  below the item waits after a double click. The PDF opens after the list was scrolled to its end,
+  and after another tab renamed the item so that its row went to the end. Words typed before the
+  double click whose order comes after it keep the row, and the PDF opens, also when the place of
+  the row in that order answers after the PDF. Words whose order takes the row out open nothing,
+  also while the place of the row waits.
+- **A click after a save that waits.** A save or the bytes of a file wait. A note below an item is
+  saved after a double click on another row, and the PDF of that row opens. It is saved after a
+  click into its item, and the item stays beside the list. A file from the toolbar is stored after
+  a double click, and that PDF opens. A new item, a new note and a new link are saved after a
+  click on another row, and that row stays selected.
+- **A click after the sidebar waits.** A new collection is saved after its dialog was given up and
+  a row was clicked, and the list stays where it is. The name of a collection answers after a
+  double click, and the reader stays open instead of the dialog that renames. A collection goes to
+  the trash after a double click on a note, and the focus stays in the editor.
 - **Parts that were never opened.** A device that opened neither a note nor a PDF starts without a
   connection and opens both. After an update it does the same with the files of the next build. The
   device added the PDF itself, so it [keeps the file](DESIGN.md#files) without a press.
@@ -1753,7 +1813,7 @@ seconds for an answer.
   a connection, and a second device has all of it.
 - **From a file.** 130 entries of RIS from a chosen file and one of BibTeX from a dropped one, with
   creators, tags, a note, a field that xotero lacks and the name of an attached file. The preview
-  names both.
+  names both. The key Tab while the dialog adds 400 more leaves the last of them selected.
 - **An export.** The library, a collection and the selection, in both formats. The trash and a note
   are not in the file. A selection without an item makes no file, and a change that was not sent is
   named. An entry that is too large by itself is named too.

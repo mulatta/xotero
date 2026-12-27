@@ -1413,7 +1413,9 @@ the line, so that a device that already holds the cell loads the library again.
 ### What a screen reads
 
 A screen asks a question of `core/read.ts` and gets a typed answer. `watch` in `host/tab.ts`
-asks again when something that the answer depends on has changed.
+asks again when something that the answer depends on has changed. A current watch, `watch(question,
+true)`, has no answer while it asks again after a change, so an answer from before the change never
+counts, and it hears the whole answer each time.
 
 Each question has a file of its name in `core/read/`. It holds the type of the question, the type of
 its answer, its SQL, and `concerns`, which says after which changes the question is asked again. A new
@@ -2174,9 +2176,57 @@ rows. After a deletion the list selects the next row, unless the user has select
 the meantime.
 
 The keys of the list take effect one after the other, and they wait while a new order is computed.
-With Control, an arrow moves the active row and leaves the selection, and Space adds the row or
-takes it out. New words, tags or another place take out of the selection what the list no longer
-has. The key Delete looks again, so it never deletes an entry that the list does not show.
+Enter waits only for the keys before it, not for a new order. With Control, an arrow moves the
+active row and leaves the selection, and Space adds the row or takes it out. New words, tags or
+another place take out of the selection what the list no longer has, unless the selection or the
+order has changed again by the time the list knows it. The key Delete looks again, so it never
+deletes an entry that the list does not show.
+
+**The latest input.** `ui/inputs.ts` numbers the inputs of the user: each press of a pointer, each
+key, each click and each drop, counted at the window before any handler runs. Shift, Control, Alt
+and the command key alone are no inputs. Work that waits for an answer keeps the number of the input
+that began it. It changes the selection, moves the focus or opens something only while that number
+is still the latest. This holds for the entry that a save has made (a new item, note, file or
+link), for a note below an item and for opening an entry. In the sidebar it holds for a new
+collection that the list would show, for the dialog that renames one and for the focus after one
+went to the trash. So a new entry is selected only when the user did nothing else while it was
+saved. A dialog that adds items by identifier or from a file is the exception: it is modal, so a key
+while it adds can only have gone into the dialog, and it selects its new item when it is still open
+at the end of the save. Enter opens nothing when another key follows it, also a key of the list.
+
+**A double click** on a row opens its entry, and so does the key Enter when one row alone is
+selected. For an item that is the first PDF below it that is not in the trash, and for a file that
+is a PDF it is the file itself. Both open in the [reader](#the-pdf-reader), as "Open" does, and the
+focus is on the list when the reader closes. A note gets the focus in its editor. Every other entry
+gets the focus in the entry beside the list: on its first control that takes input, or on the entry
+itself when it has none. An entry in the trash, or in a library that the user may only read, can be
+without one. Nothing opens with Control or Shift, on the head, or with several selected rows. A
+double click also opens nothing on a row that was one of several selected rows before its first
+click. The key Tab leads from the list, past the heads of its columns, into the entry beside it.
+
+The list opens nothing itself. `view.tsx` holds one `Wish` of `library/selection.ts`. A wish names a
+record, says whether to write into it or to open it, and says where it stands: it waits, it is
+allowed, or it is gone. A double click names the row under the pointer. Enter names the one
+selected row at its key down, or, when earlier keys of the list still wait, the row that they leave
+selected. The list then watches the current `place` of the record in the order that it shows, by
+its place and filter, whether its row is drawn or has scrolled or moved away, and asks again in
+each new order. The wish waits while that place is not known, is allowed while it is an index, and
+is gone once it is none or once [a later input](#the-library) came. A gone wish stays gone, also
+when its row comes back. The view takes no wish that is gone. The entry beside the list grants a
+wish for the one selected row when its target is there (`grant` in `library/pane.tsx`): the reader,
+once the files below the item have said which one is a PDF, or the editor of a note, once its text
+is here. It acts once the wish is allowed, whether the target or the place came first, and ends a
+gone wish without acting. An answer that comes after the selection has changed is thrown away. Each
+file says itself whether it is in the trash and whether the item is still its parent, because the
+list of files in the answer of the item can be older. A new item and a new note get the focus in their first text through the same wish.
+`reading` in `library/file.tsx` makes every reader and gives it the key of its file, so React never
+keeps the open file of one reader for another.
+
+**A menu.** `Menu` in `ui/menu.tsx` is the menu of the rows of the list, of a collection, of a tag
+and of a button. A press of the mouse outside the menu closes it, also on the list or on the row
+that it belongs to. A right click on another row therefore closes the menu and opens the menu of
+that row. Only the button of a `MenuButton` is left out, because its own click closes the menu.
+Escape, Tab and a choice give the focus back to what had it when the menu opened.
 
 **The entry beside the list.** One answer brings all of it but the titles of the related items. A
 second question brings those. Until its answer is here, the list of the related items has

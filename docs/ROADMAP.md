@@ -526,3 +526,7 @@ Decisions below that are not listed as replaced stay in force.
     its request arrives after the rename, and the item has neither.
   - More rules on the device, which holds the removal back until it knows more. The device can
     only guess what the server and the other devices did since its last page.
+- The key Enter on a row of the list opens the entry as a double click does, and as Zotero does:
+  the first PDF of an item, the editor of a note, otherwise the focus in the entry beside the
+  list. With several selected rows it opens nothing. The key Tab leads from the list into the
+  entry.
