@@ -419,10 +419,10 @@ its deletion, and the purge reads all of it. No other cell comes to a
 record later. A purge leaves `purged` alone, a restore from the trash sets
 `trashed` again, and every kind that moves has `parent` from its creation.
 A record that an earlier version wrote past the number keeps its cells. It
-takes no new cell, and its purge gets `413`. A record that an earlier
-version left with exactly the number of cells and no `trashed` takes no
-`trashed` either, so the API purges it where it is and the screen, which
-deletes only from the trash, cannot delete it.
+takes no new cell, `trashed` included, and its purge gets `413`. A record
+that an earlier version left with exactly the number of cells and no
+`trashed` takes no `trashed` either, so the API purges it where it is and
+the screen, which deletes only from the trash, cannot delete it.
 
 The rule is one of a record. `write` checks it only when the home of the
 cell is a record. A colour of a tag has the library as its home, so it is

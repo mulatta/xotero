@@ -554,8 +554,9 @@ outcome repeats the `id` as the request wrote it.
   such cell. Every command but `record.trash` is then refused one cell
   earlier. So a record that takes no more cells still goes to the trash,
   and a purge reads all of it. Only a record that an earlier version of
-  the server left with exactly 10,000 cells and no `trashed` cannot go to
-  the trash, and `record.purge` takes it where it is.
+  the server left with 10,000 cells or more and no `trashed` cannot go to
+  the trash. `record.purge` takes it where it is if it has exactly 10,000,
+  and gets `413` above that.
 - The 10,000 cells are a limit of a record. The colour of a tag is a cell
   of the library. It counts for no record, and the library takes any
   number of colours.
