@@ -1339,7 +1339,8 @@ second one that no build has.
 
 No schema is released, and until the alpha the first step changes in place. A copy of an
 earlier build then has the number of the present schema and other tables. `migrate` knows a copy
-of the builds before the index of the search by its table `search`, which is no table of FTS5.
+of the builds before the index of the search by its table `search`, which is no table of FTS5, and
+a copy of the builds before `cut` by its table `copy` without that column.
 It drops the copies of the libraries of such a copy and makes their tables again, in one
 transaction, as a step that drops the copies does. The edits, their texts and the session stay,
 and the device loads the libraries again. `migrate` knows no other earlier copy.
@@ -1423,7 +1424,10 @@ transaction of each change, so a list never merges anything when it is read.
 
 SQLite reads a page of changes through its JSON functions, with one statement for each
 table. A page goes in with its cursor or not at all. A page of another epoch, or one
-that does not begin at the cursor, changes nothing.
+that does not begin at the cursor, changes nothing. The feed gives each cell at its last
+number, so a page whose `through` is below its `head` can leave a record with cells of two
+moments, which the next pages complete. `takePages` writes with each page whether it ended
+there into `cut` of the copy, and the page that reaches its `head` clears it.
 
 The device numbers the epochs in the order in which it met them. An applied value of
 the user shows on a copy while its epoch and number are above those of the cell in the
@@ -1801,9 +1805,12 @@ one. The screen then has to call `file` again.
 **A copy into another library.** A copy of entries with files into another library gives each copied
 attachment an upload of its own, as for a file that the user adds
 ([ADR 1010](adr/1010-a-library-gets-files-only-from-itself.md)). The copy saves all of itself or
-nothing. It moves the files that the device can name. An attachment whose URL the device has, but not
-yet the command that set its file, is not taken for an attachment without a file. ADR 1010 leaves
-open what the copy does with it.
+nothing. It moves the files that the device can name: the file of an upload of this device that has
+not reached the server yet, also one that waits for its next try, or else the file that the server
+attached. [The library](#the-library) says what the copy does with an attachment that has neither.
+The upload of a copied file takes the name that the original stores. `choose` in `core/upload.ts`
+keeps a name whole while its UTF-8 fits the 1,024 bytes that the server takes, and cuts a longer
+name, which only a file of the device can have, after the last whole character that fits.
 
 Only a tab with a stored copy copies files into another library. A tab without "Remember this
 device" keeps its database and its files in memory, and both end with the tab. If the user closed it
@@ -1816,32 +1823,58 @@ files only while it is open. A selection without a file copies in such a tab too
 In a tab with a stored copy, the tab and the owner run the copy in three steps. From `copy` until the
 transaction or the end of the holds, the copy is one write of `host/room.ts`.
 
-1. The tab sends `copy` with the selection, the target and a random id. The owner prepares the files
+1. `copy` in `host/tab.ts` sends `copy` with the commands of the copy, the target, the source, and
+   for each file the copied attachment, the source attachment, the file and a new id for its upload.
+   The ids of the commands name the copy. The owner prepares the files
    of the attachments in the selection. It holds the bytes of each file for the copy, opens the bytes
    that the table `file` names, and compares their SHA-256. A row whose bytes are gone or differ does
    not count as held. For such a file, and for one that the table does not name, the owner downloads
-   the bytes for the source attachment, compares their SHA-256 and holds them, as `file` does when it
-   opens an attachment. Without a connection such a file ends the preparation. So does every download
-   that fails, whatever `file` answers: `no file`, `denied`, `missing`, `damaged`, `not reached`,
-   `disk full` or `failed`. The owner then ends every hold of the copy, also those of the files that
-   it held already, and the tab gets that reason and the name of the file.
+   the bytes for the source attachment, compares their SHA-256 and holds them. It writes the row of
+   `file` for them and, unlike `file`, no row of `file_use`, because the bytes are the copy's and
+   the source did not open them. Without a connection such a file ends the preparation. So does
+   every download that fails, whatever `file` answers: `no file`, `denied`, `missing`, `damaged`,
+   `not reached`, `disk full` or `failed`. The owner then ends every hold of the copy, also those
+   of the files that it held already, and the tab gets that reason and the name of the file.
 2. When it holds every file, the owner answers `prepared` and keeps the holds. The tab answers with
-   `confirm` and the id of the copy. The owner waits at most 10 seconds for it. Without it the owner
-   ends the holds and saves nothing.
-3. `confirm` lets the owner save the copy, and saves nothing by itself. On `confirm` one
-   transaction of the owner saves the records of the target and, for each file, the row in `upload`
-   that `choose` writes, and the owner answers `saved` after the commit. The transaction first looks
-   for the id of the copy, as `attach` does. When it finds the copy, it answers `saved` and saves
-   nothing again, whatever the source holds by then, also after a purge. It answers `not prepared`
-   when it finds neither the copy nor its holds, and the tab then sends `copy` again. The holds end
+   `confirm` and the ids of the commands. The owner waits at most 10 seconds for it. Without it the
+   owner ends the holds and saves nothing.
+3. `confirm` lets the owner save the copy, and saves nothing by itself. The owner first looks for
+   the commands of the copy by their ids, as for an edit that a tab sends again. When it finds them,
+   it answers `saved` with their fates and saves nothing again, whatever the source holds by then,
+   also after a purge. Otherwise, while it holds the files of the copy, one transaction saves the
+   copy. `copyInto` in `core/copying.ts` asks the target again in that transaction, because a
+   download can take long enough for the target to change. It reads the rights of the target from
+   its row in `library`, with `rightsIn` of `core/read/libraries.ts`: a copy with a file needs the
+   right to change files, and any other copy the right to change records. When the device has learnt
+   meanwhile that an admin restricted the files of the group, or that its owner removed the member,
+   the transaction saves nothing and the owner answers `rights`. Without a shown copy of the target,
+   as while the device loads a group again after the group let the member back in, it answers
+   `not shown`. Then it asks `lives` about each record that the copy creates in the target, as the
+   question `life` did before the preparation. When one of them is there by then, because another
+   tab of the device saved a copy of the same entry or a page brought one, the transaction saves
+   nothing and the owner answers `there` with that record. When the view has no entry of a record,
+   `lives` answers `undecided` while this device holds a creation of it that the server has not
+   settled, one that waits, is put aside, expired, or was refused and is not dismissed yet, or an
+   upload of it that has not been sent, in any state but `over` and `text`. A restore of the server
+   can drop an entry whose creation the server had applied while its file still waits on this
+   device. For an `undecided` record the transaction saves nothing and the owner answers `undecided`
+   with that record. A second creation of the record would wait behind the first while `choose`
+   ended the first one's upload, and the next cleanup would delete its bytes. Otherwise the
+   transaction saves the commands in the target and, for each file, the row in `upload` that
+   `choose` writes, and the owner answers `saved` after the commit. It answers `not prepared` when
+   it finds neither the commands nor the holds, and the tab then sends `copy` again. The holds end
    after the transaction.
 
-The holds cover the time in which no upload names the bytes yet. While a copy prepares or waits for
-its `confirm`, making room passes over held bytes, and the owner deletes no bytes that no row names,
-because the copy is a writer. From the transaction on, the rows in `upload` keep the bytes until the
-server has attached each file, and after that the files follow the rules above, also the setting for
-added files. If the preparation fails, nothing of the copy is saved. Bytes that it downloaded stay as
-opened files of the source and make room like them.
+The holds cover the time in which no upload names the bytes yet. `hold` in `host/room.ts` counts
+them, and `oldestOpened` leaves them out when a download of the copy makes room. While a copy
+prepares or waits for its `confirm`, the owner deletes no bytes that no row names, because the copy
+is a writer. From the transaction on, the rows in `upload` keep the bytes until the server has
+attached each file, and after that the files follow the rules above, also the setting for added
+files. If the preparation fails, or the transaction refuses the copy, nothing of the copy is
+saved, and no row names the bytes that it downloaded, so the owner deletes them at its next
+cleanup. A download that ends after the device lost the source library therefore leaves nothing of
+that library, and one that ends after another tab kept a newer file of the attachment offline leaves
+that tab's row as it was.
 
 The owner may be the worker of another window, so only the tab that asked lets the copy be saved.
 The copy exists, and outlives the tab, only once the transaction has committed. Until then the whole
@@ -1851,10 +1884,12 @@ after 10 seconds without saving anything. A tab that closes after its `confirm` 
 stops repeating its request: the copy is saved if that transaction commits and not at all if the
 owner gives the database up first, because that ends its holds. After the commit the copy, its
 uploads and their bytes are in the stored database, and the owner or the next owner sends them like
-any other upload. When the answer `saved` is lost and the owner changes, the next owner finds the copy
-by its id and answers the repeated `confirm` with `saved`. The browser asks before it closes a tab
-whose copy has no answer `saved`, as for any save. Neither order leaves a part of the copy or loses a
-copy that was answered `saved`.
+any other upload. When the answer `saved` is lost and the owner changes, the next owner finds the
+commands of the copy by their ids and answers the repeated `confirm` with `saved`. The browser asks
+before it closes a tab whose copy has no answer, as for any save, from the moment the user drops the
+rows or confirms the dialog: the library screen hands the reading of the selection with `chosen` and
+all of `copyTo` to `saving` of the tab, which counts it as a save until it ends. Neither order leaves
+a part of the copy or loses a copy that was answered `saved`.
 
 **The text of a PDF.** The lane of the texts runs beside the uploads, one PDF at a time. Each
 PDF gets a new worker with PDF.js, which ends after the last page, after 1 MiB of text or
@@ -2694,7 +2729,8 @@ user may be typing in one of its fields. `chosenOf` gives it as it is, so the ba
 the export take that entry, which the user sees, as its own fields do. The keys of the list look at
 the rows of the list, so Delete and the key Menu do nothing for it, and Control or Shift with
 another row selects that row without it. The key Menu asks `listedOf` only to know whether the list
-holds a picked row. A choice of the menu asks `chosen` when it runs.
+holds a picked row. The menu asks `chosen` to know whether it offers "Duplicate", and a choice of
+the menu asks `chosen` again when it runs.
 
 The keys of the list take effect one after the other, and they wait while a new order is computed.
 Enter waits only for the keys before it, not for a new order. With Control, an arrow moves the
@@ -2797,7 +2833,8 @@ closes its menu when the scope changes, as "To a note" does when the file moves 
 
 **The bar above the list** has the actions for the selection. "Move to the trash" and "Restore" are
 icons. Each has its words as its name and as its `title`. "Delete permanently" is a word. The
-buttons are disabled while nothing is selected. The menu of a row says each action in words.
+buttons are disabled while nothing is selected. The menu of a row says each action in words. It also
+has "Copy to library" and, for one item, "Duplicate", which the bar leaves out, as Zotero does.
 
 **The entry beside the list.** One answer brings all of it but the titles of the related items. A
 second question brings those. Until its answer is here, the list of the related items has
@@ -2875,6 +2912,163 @@ a note.
 **A tag of the whole library.** The menu of a tag in the sidebar renames the tag and deletes it, and
 F2 renames it. Both open a dialog, and only its button changes anything. `renamingOf` and `removeTag`
 in `library/edits.ts` make the edits.
+
+**A duplicate.** The menu of a row has "Duplicate" when `chosen` gives one item, and the choice
+makes a new item with the fields, the creators, the tags and the related items of the item that
+`chosen` gives when it runs, in one save. `duplicate` in `library/copying.ts` makes the edit. It
+reads the item with the question `branches`, so while the device has only part of a sequence of
+pages it duplicates nothing, as a copy does: "This device has only part of the latest changes of the
+library, so nothing was duplicated. Duplicate again once it has all of them." Such a page can bring
+the title of an item without the authors that a later change gave it, because the feed keeps each
+cell at its last change. The new item is in the collection on the screen and in no other, and has no
+notes, files or annotations, as in Zotero. It is selected with its title in edit, because the next
+step is usually to change it. The results of a search in files show no collection, so a duplicate
+made there is in none, and the list goes back to all entries to show it. A search in files that
+began in Unfiled goes back to Unfiled, which shows the duplicate because it is in no collection.
+
+**A copy into another library.** "Copy to library" in the menu of a row and a drop of rows on a
+library in the sidebar copy the picked entries that the list shows, as `chosen` gives them, into a
+library that the user may change. The choice in the menu asks `chosen`, and its dialog opens at once
+and copies that answer, as "Add to collection" does. The menu opens only while the screen shows the
+arrival of the right click or of the key Menu, and only when no input came after it, so Back or a
+click while the menu waits for `listedOf` or `chosen` leaves it closed. The list hands the key Menu
+to the screen at the press, with a promise of the rows that it finds, so the screen takes the
+arrival and the count of inputs at the press and checks both after its last question. The
+sidebar hands the text of a drop to the library screen. A drag whose order is of another library
+copies nothing, because the id of a record is unique only in its library: a program can give an
+entry of a group and one of the personal library the same id, and the entry of the screen could
+then go with its files. Otherwise the screen asks `chosen` of the order that the drag carries with
+`droppedOf`. A picked row that left the list is not copied, and neither are its files. The item
+comes with its tags, its notes, the images of its notes, its files, its links and its annotations,
+and without its collections and its related items, as in Zotero. Children in the trash stay behind.
+An image of a note comes when the saved text of any note of the selection shows it, so a paragraph
+moved into another note keeps its picture, and an image that no note shows stays behind. The copy
+reads each text with `clean` of `note/tree.ts`, as the note on the screen does: a reference in
+single quotes or with a character reference counts, and one in a comment does not. A picture that a
+note shows from outside the selection, under a note that is not chosen, in the trash or in an entry
+that is there already, stops the whole copy and the message names it: "A note shows the picture
+“m.png”, but the entry that holds it is not chosen or is in the trash. Choose or restore that entry,
+then copy again." Nothing of the trash goes. A picture whose record this device does not know yet
+stops the copy too, and the message names the note: "The note “Tide map” shows a picture that has
+not reached this device yet, so nothing was copied. Copy again once the picture is there." The
+sender of a note and its picture can send them in two requests, so another member can see the note
+before its picture, and a copy then would keep a picture that opens nowhere. When the record of a
+picture is not there, the answer of `branches` gives its `life` from the same read, and only a
+picture whose deletion for good the server has applied lets the copy go on. A deletion that waits
+on this device hides the picture too, and the server can still refuse it, as
+when another member restores the note that holds the picture, so it stops the copy: "The note
+“Second” shows a picture whose deletion has not reached the server yet, so nothing was copied. Copy
+again once it has." An image beside its note, as
+earlier clients made it, comes as a file of the item. Each copied note names the copies of the
+images. Where the copy brings no image, because it was deleted for good, is no attachment, or stays
+behind without the right to change files there, the copied note has an empty reference, which
+`clean` leaves out. The copy shows no picture there, and a copy of the copy does not wait for a
+picture that nobody sends. The original shows none either for a picture deleted for good or a record
+that is no attachment. The copy changes a value only where `clean` shows an image and takes the
+value as the id of a record, so a comment keeps the id it had, and a value that the note on the
+screen does not take, such as an id in capital letters, stays byte for byte.
+
+`copyTo` in `library/copying.ts` reads the source once, with the question `branches`, and hands the
+whole copy to `copy` of the tab in one save. [Files](#files) has the steps. A refusal of the copy, a
+preparation that fails and a full disk leave nothing of it on the device. Once the local transaction
+has saved the copy, the server decides each of its commands by itself, as for any save, so a command
+that the server refuses leaves the others ([ADR 1010](adr/1010-a-library-gets-files-only-from-itself.md)).
+
+The owner answers `branches` in one look, so the answer is of one commit of the database. A commit
+is one moment of the source only when the device ends with a whole sequence of pages, as [Copies and
+lists](#copies-and-lists) says. Between two pages the device can show a note under the item that it
+left, with the text that it got under another item, or a note whose only text a later page brings.
+While `cut` of the shown copy is set, `branches` answers `part`, and the copy stops before it reads
+anything else: "This device has only part of the latest changes of the library, so nothing was
+copied. Copy again once it has all of them." After the page that reaches its `head`, the copy goes,
+also offline. The answer has each selected entry that the device shows, whether the entry above it
+is in the trash, and all its children outside the trash down to the annotations, with their fields,
+parents and trash flags and the texts of their notes. It also has what each id that an image of
+those notes names is on this device, and the attachments of the library whose upload this device put
+aside. The copy takes every fact about the source from that answer. Only the preparation goes back
+to the source, for the bytes of a file that the answer names by its SHA-256. A change that reaches
+the device after the answer is a change after the copy, and one that reaches it before is in the
+copy. When another member moves a note to another item and gives it a new text, the copy of the
+first item holds the note with its old text or holds no note, and never the new text. In the same
+way, a file that goes to the trash meanwhile comes with the copy or stays behind, and a picture that
+arrives meanwhile stops the copy as a picture that has not reached this device or as a file that has
+not reached the server. The copy reads `branches` when it starts and not when its dialog opens,
+because a dialog keeps the selection of its opening while another tab can move an entry to the
+trash. An entry in the trash, or one under an entry in the trash, stops the copy before any file is
+prepared, and the message names it: "“Slow tides” is in the trash now, so nothing was copied.
+Restore it or leave it out, then copy again." Each copied file gets an upload in the target, as an
+added file does, and a PDF sends its text there too. A later purge or replacement of the original
+therefore takes nothing from the copy. A file that waits for the server on this device goes with its
+bytes, also while its upload waits for its next try. A file that the server did not take on this
+device, an upload that it denied or found too large, or a file command that it refused, stops the
+copy with "The server did not take a file of these entries. Decide on it first, then copy again.",
+with a URL or without.
+
+An attachment with neither a file of the server nor an upload of this device is a link or a file on
+its way from another device, and this device cannot see the upload of the other one. The copy tells
+them apart by the address. An attachment without an address is a file on its way, or one that the
+other device could not upload, and stops the copy with "A file has not reached the server yet. Copy
+again once it has." An attachment whose address has the version of its creation is a link, as "Add
+link" makes it, and comes as one. An attachment whose address came with a later command stops the
+copy, and the message names it: "“Paper.pdf” has an address and no file yet, and its address came
+after it was made, so its file may still be on its way from another device. Copy again once the file
+is there." No file of this client has its address in its creation: "Add file" and the pictures of
+notes give none, and a copied file gets the address of its original in an `attachment.set` after its
+creation, so another device refuses to copy the copy until its upload is there. Two cases stay
+ambiguous. A link whose address the user changed later is refused in the same way: the feed keeps
+only the present cells, so it has the same cells and versions as a file whose address came later and
+whose upload is on its way. A file that another client made with its address in its creation would
+be taken for a link while its file is on its way.
+
+A tab without "Remember this device" copies no file, as [Files](#files) explains, and says "This tab
+keeps files only while it is open, so it copies none. Sign in with “Remember this device” to copy
+files." A file that the device does not hold and cannot download stops the copy, and the message
+names the file and the reason, such as "“Paper.pdf” is not on this device, and the server did not
+answer, so nothing was copied. Copy again when you are connected." Without the right to change files
+there, the files and the images stay behind and the message counts them. When the device learns that
+the rights changed while the copy prepared its files, nothing of the copy is saved: "Your rights in
+that library changed meanwhile, so nothing was copied. Copy again to copy what you may." A repeat
+after a restriction of the files copies the entries and counts the files it leaves out. A target
+that this device loads again, because the group let the member back in, stops the copy with "That
+library is loading on this device again, so nothing was copied. Copy again once it has loaded." A
+library without the right to write offers "Copy to library" in the menu too, and its rows still
+cannot be dragged.
+
+The dialog lists the libraries that the user may change. The personal library says "Your own
+library" under its name and a group says "Group", so a group named "My library" stands apart. Two
+groups of one name show the end of their ids. The sidebar puts the same end of the id after the
+role of each of them while a drop can go there, so a drop goes where the dialog would.
+
+The id of each copied record comes from SHA-256 of the source library, the target library, the id of
+the entry at the top of the copy, the id of the original and a number, as a UUID of version 8. The
+source library is part of it because ids are unique only in a library, so entries of one id in two
+libraries get a copy each, and a repeat of each finds its own. The entry at the top is part of it
+because a child can move to another entry. A file that moved from one book to another, and got a
+highlight there, gets a copy of its own under the copy of the second book, with the highlight,
+and the copy of the first book keeps its file without that highlight. `copyRecord` in `host/tab.ts`
+makes the id, and the question `life` says whether the
+target holds a record of that id, live, in the trash, waiting to be deleted for good or deleted for
+good, or whether this device holds a creation or an upload of it that waits for the user's
+decision (`undecided`, as [Files](#files) says). A second
+copy finds the first under number 0 and copies nothing, and the message counts it as there already.
+An `undecided` number stays taken: the copy leaves that entry out, and the message counts it apart,
+"1 entry copied there before has not reached the server and waits under “Changes to decide”.", so
+that a copy that the server denied is not called there already when nobody in the group sees it.
+When the first copy is in the trash or deleted for good, the next number gives a new one, as in
+Zotero. Two devices that copy the same item at once make one copy: the server applies the
+creations of the first and refuses those of the second as conflicts, which the second device lists
+under [Changes to decide](#changes-to-decide). A note that only the second device had, because it
+made the note offline, joins the first copy, because its parent is there. Two tabs of one device
+share its database, so a copy that another tab saved while this one prepared its files stops this
+one at its transaction, as [Files](#files) says, and the message names the entry: "A copy of
+“Rivers” got there meanwhile, so nothing was copied. Copy again to add the rest." The first copy
+keeps its files, and a repeat counts that entry as there already and copies the others. When the
+creation of the other tab's copy was put aside, the entry is gone from the screen until the user
+decides on it under [Changes to decide](#changes-to-decide), and the message says so: "An earlier
+copy of “Rivers” has not reached the server and waits under “Changes to decide”, so nothing was
+copied. Decide on it, then copy again." After 16
+copies of one entry that went to the trash, the next copy leaves that entry out and the message
+counts it. The other entries of the selection are copied.
 
 `tagged` gives the items that have the tag in one answer, each with the version of every tag that the
 screen shows on it and the tags that are set, how many items have each tag, and the colours of the
@@ -3016,7 +3210,8 @@ that both use would get two meanings, so a test compares their names.
 file name cannot hide its ending. Only an address with `http` or `https` becomes a link. It opens in
 a new tab without `opener`.
 
-**Rights.** Without the right to write, the screen has no field, button, menu or key that edits.
+**Rights.** Without the right to write, the screen has no field, button, menu or key that edits,
+except "Copy to library", which writes in another library.
 Without the right to files it does not offer to add one or to download one. A line above the list
 says [which right is missing](#groups-and-rights).
 

@@ -143,11 +143,12 @@ with `writable_schema`, and its index as the rows of its shadow tables.
 No schema has been released. Until the alpha, change the first step in place and write `1.sql` again
 with the same command. A copy that an earlier build made keeps its number after such a change.
 `migrate` [loads again](DESIGN.md#a-change-of-the-local-schema) a copy with the table `search` of the
-builds before the index of FTS5. `test/migrations/earlier.ts` makes the tables of those builds by
-hand. `migrations.test.ts` opens the stored database with them, asks for a list and a search,
-checks that an edit written into its tables counts as waiting, and kills the change at each
-statement. `whole.test.ts` in `client/src/host` opens such a copy in a tab with an edit that was
-not sent, waits for the library and saves. A copy that an earlier build made before another
+builds before the index of FTS5, and a copy whose table `copy` has no column `cut`.
+`test/migrations/earlier.ts` makes the tables of those builds by hand. `migrations.test.ts` opens
+the stored database with each of them, asks for a list and a search, checks that an edit written
+into its tables counts as waiting, and kills the change at each statement. `whole.test.ts` in
+`client/src/host` opens such a copy in a tab with an edit that was not sent, waits for the library
+and saves. A copy that an earlier build made before another
 such change is not carried over, and its user signs out and in again or deletes the data of the
 site.
 
@@ -177,6 +178,107 @@ with a commit that changed a row, also a row of the index alone, and stays over 
 changed none and over a change that wrote and was rolled back. `read.test.ts` holds that a search
 after such a change takes the kept order and parents, and that a library is current only while its
 copy holds every change up to the head that the server named.
+
+**A copy into another library.** `host/copying.test.ts` plays the copy through tabs against the
+model server. A copy posts each of its files into the target and sends the text of its PDF there. A
+purge of the original by another member before the copy goes out leaves the copy its file, and a
+file whose upload has not finished on this device goes with its bytes, also offline while its upload
+waits for its next try after three refusals of the bucket. A file whose upload the server denied
+before its command, with a URL or without, a file that another device has not uploaded yet, and an
+attachment of another device whose address came after its creation stop the copy before it saves
+anything, also when a whole entry comes first in the selection. A link made with its address comes
+as a link. A copied PDF with an address, whose upload into the group is held, is refused to a member
+who copies it on into their own library, and goes with its file and its address once the upload is
+there. A selection in which an entry, or the entry of a chosen file, went to the trash in another
+tab is refused by its name, and nothing reaches the target. The steps of the copy have tests of
+their own, some with answers of the owner held back. Offline, a file that is not on the device stops
+the copy, and so does a download that finds no file, which the message names. A tab without
+"Remember this device" copies no file and copies an entry without one. Without the confirmation of
+the tab nothing is saved, and after 10 seconds the held bytes make room again. A lost answer `saved`
+comes again from the next owner after a purge of the original. A saved copy sends its files after
+the tab closes and another opens. A failure of the first of two uploads while it saves them, and of
+the second after the first was written, and a full disk among 150 entries, leave no part of the
+copy. The tab warns before it closes while the answer of `branches` is held, before `copy` is sent.
+A stored file name of 1,024 bytes reaches the copy whole. Room for a download passes over the bytes
+that the copy holds, and bytes on the device that do not match their digest are downloaded again.
+The same file names the notes and images that a copy takes: an image under one note that another
+note of the item shows, a picture under one chosen standalone note that another shows, a reference
+in single quotes or with a character reference, and one in a comment, which brings no file into the
+group. A picture under a note that is not chosen or is in the trash stops the copy, and no record of
+the trash reaches the group. A note whose picture another member has not sent yet is refused by the
+name of the note, and copies with its picture once it is there. A note whose picture waits on this
+device, offline, to be deleted for good is refused by its name before the copy writes anything;
+another member restores the note that holds the picture, the server refuses the deletion, and the
+picture is back outside the selection, so the copy of both notes brings it. A reference with an id
+in capital letters, which the note does not take, stays byte for byte in the copy. An entry and its
+file of one id in the group and in the personal library each get a copy in a third library, and a
+repeat from each says that it was there already. A copy into a library whose files the account may
+not change leaves an empty reference where the note showed its image, and another member copies that
+copy on into their own library with the same text. The copied images open through `pictures` in the
+target. Two accounts copy one item from different snapshots too. A PDF that moved from a copied book
+to another book and got a highlight there gives the copy of the second book a file of its own with
+the highlight, and the copy of the first book keeps its file without it, also after a repeat of
+each.
+
+The copy of one moment has a table of tests. Three changes reach the device from another member
+while the test holds one step of the copy: a note moves to another item with a new text, a file
+goes to the trash, or the picture of a note arrives. The held step is the question `branches`, the
+question `life` about the target, or the preparation of the files. The test drops the tab's
+request of the held step until the change has arrived, so a held `branches` is read after the
+change, and the two later steps wait after a `branches` that was read before it. Each pair names
+that moment, and the copy says what it said then and saves exactly one entry with the children of
+that moment, or none when it refuses. The picture has no pair with the files, because its copy
+stops before it prepares any.
+
+Two tests hold the feed after one page whose `through` is below its `head`, with the model server's
+pages cut to one or two entries. In one, another member has moved a note of Rivers to Coasts with a
+new text and then on to Deltas, so the first page brings the text and not the second move. In the
+other, another member has made Rivers with a note and then given the note its only text, so the
+first page brings the note without its text. The copy of Rivers is refused while the device has
+that page, saves nothing, and goes offline once the next page is there: Rivers without the note in
+the first test, and with the note and its later text in the second. A third test holds the feed of a
+group after the page that makes the book Rivers by one author, before the page that adds a second
+author. "Duplicate" on Rivers is refused while the device has that page and saves nothing. Offline
+after the next page, the duplicate has both authors.
+
+Three tests run the files of a copy against other tabs. A copy of two files from a group whose
+first download streams while the owner of the group removes the member fails at the second, and
+after the next cleanup neither file of the group is on the device. A copy whose download of the
+older file of an attachment ends after another member replaced it and another tab kept the newer
+file offline saves the older file in the target, and the newer one stays on the device with its
+pin. A second tab copies Rivers alone while the first prepares a copy of Rivers and Seas, after
+another member replaced the file of Rivers, and its upload of the newer file waits. The first tab's
+save is then refused by the name of Rivers, the target gets the newer file, and a repeat of the
+first tab copies Seas and counts Rivers as there already.
+
+Four more tests change the target while the download of a copy is held. In one, an admin restricts
+the files of the group while the device downloads the PDF of Rivers. Once the device knows it, the
+copy saves nothing and says that the rights changed, and a repeat copies Rivers without its file and
+counts the file. In the other three, a second tab of the device copies Rivers alone into the target
+after its file was replaced, and its upload of the newer file waits. In two of them the owner then
+removes the member from the group, and in one of these two the group lets the member back in while
+its pages are held, so the device has the group without a shown copy. In the third, the target is
+the personal library, Rivers and Seas are standalone PDFs, and the server answers `400` to the
+creation of the second tab's copy, so it is put aside and the screen no longer shows it. When the
+first tab's download ends, its copy saves nothing: after the removal because the rights changed,
+during the new load because the library is loading, and with the creation put aside because an
+earlier copy of Rivers waits under "Changes to decide". The upload of the second tab keeps its id
+and the digest of the newer file. After the member is back, or after the server's build changes and
+the creation goes again, the target holds Rivers with the newer file, and the device has no other
+upload of it.
+
+Another test repeats a copy after a restore. The server is saved with a standalone Rivers whose file
+A this device uploaded, and another member replaces the file with B. The device copies Rivers into
+the personal library. The server applies the creation, and the bucket refuses each post of B until B
+waits under "Changes to decide". The server is then restored, and the device loads both libraries
+again: the group shows A and the personal library has no Rivers. A repeat of the copy saves nothing
+and counts Rivers as an earlier copy that waits, B keeps its upload id and digest, and after the
+next cleanup B can still be read on the device.
+
+A copy of a book without files into a group, made offline, counts the book as there already when
+it is repeated offline. The admin then restricts editing, the device reconnects and the server
+denies the creation. After the admin gives the right back, a repeat saves nothing, is not counted
+as there already, and counts the book as an earlier copy under "Changes to decide".
 
 **Random orders for an edit put aside.** `client/test/aside.ts` plays one device with edits that
 were put aside, in a random order that a seed fixes. A list names a build, the lane asks for its
@@ -2184,6 +2286,31 @@ writes through the API makes what a scenario starts with.
   a name, while the second device puts that name on an item and takes it off again. The tab gets both
   pages and then saves. The rename carries the version of the old tag from the opening and none for the
   new one, the server refuses it, and the item keeps the old tag.
+- **A duplicate of an item.** The menu of a note and of two items has no "Duplicate", and the bar
+  above the list keeps its actions. "Duplicate" in the menu of an item makes a new item with the
+  fields, the creators, the tag and the related item of the original, without its collection and its
+  note, and selects it with its title in edit. In a collection, Shift+F10 and "Duplicate" make one in
+  that collection. Among the results of a search in files, "Duplicate" goes back to all entries and
+  selects the duplicate, and from a search in files of Unfiled it goes back to Unfiled.
+- **A copy without the box.** A tab without "Remember this device" holds an item and a PDF that the
+  user adds. "Copy to library" of both says that this tab copies no files, and the group gets
+  nothing. The item alone is copied into the group.
+- **A copy of the rows that the list shows.** In Unfiled, Gamma with a PDF and Yew are picked, and
+  another device files Gamma in a collection, so the list and the entry beside it show Yew alone. The
+  group has a Gamma of its own under the id of the personal Gamma. A drop on the group of the
+  group's Gamma, as the list of the group in another tab would drag it, copies nothing, and the
+  group keeps its own Gamma and no file. The menu of Yew offers
+  "Duplicate", and its "Copy to library" brings Yew alone into the group, without the PDF. A drag of
+  Yew onto the group says that it was there already, and the group still holds Yew alone. Shift+F10
+  offers "Duplicate" too, which duplicates Yew and not Gamma.
+- **A menu and a copy that wait for the list.** Alpha is selected in First, and Beta Two with its
+  PDF in Second. The trial holds the question `chosen` of the tab about Beta Two. The menu of Beta
+  Two waits for it, Back shows Alpha in First, and the answer then opens no menu. Then the trial
+  holds `place` of Beta Two, and Shift+F10 waits for it. Back, and in a second round a click on Beta
+  Two, come before the answer, and the answer opens no menu. The group gets nothing. A drag of Beta
+  Two onto the group, and later "Copy" in the dialog of "Copy to library", each make the tab warn
+  before it closes while their question is held. The drop brings Beta Two and its file, and the
+  confirmed copy says that it was there already.
 
 The trial looks for controls without a name at several places. Not covered are a screen reader,
 phones, and a file that is dragged from the desktop, for which the trial makes the event itself.
@@ -2682,6 +2809,14 @@ node trial/notes.ts --browser=firefox --only="no text is lost" --seed=3
 - **Without a connection.** Each change of a group says that it needs the server. None is sent when
   the connection is back. The list of the members arrives with it. A name that was typed stays in
   the open dialog and can be saved then.
+- **A copy into another library.** A group holds an item with a tag and a note, and a PDF that the
+  user adds. "Copy to library" in the menu of the two rows offers "My library" alone, with "Your own
+  library" under it, and copies both.
+  The menu again and a drop of a row on "My library" each say that the entries were there already.
+  My library then shows the item with its note and its tag, and the file. The server has two
+  attachments of one SHA-256, each a file of its own library, and the text of the copied PDF in My
+  library. A drop of the item says that it was there already. Once another device deletes the
+  group, the file of the copy still downloads with the bytes of the original.
 
 The trial `library.ts` compares every control of a library that may only be read, and
 [`reader.ts`](#the-pdf-reader-in-a-browser) has a group with two members.
@@ -3245,4 +3380,5 @@ No check does a restore across two versions of the schema, because there is one 
 | RIS and BibTeX in both directions | `lookup.ts`, "from a file" and "an export", with the real translation server | `client-lookup`, `nixos-translation` |
 | Search over metadata offline, over the text of files online | `library.ts`, "the scope, offline", "a word of every part" and "the text of files" | `client-library` |
 | Resolving a conflict by choosing a version | `notes.ts`, "conflicts" and "a newer version" | `client-notes` |
+| A duplicate of an item, and a copy of items with their files into another library | `library.ts`, "a duplicate of an item", "a copy without the box", "a copy of the rows that the list shows" and "a menu and a copy that wait for the list". `groups.ts`, "a copy into another library" | `client-library`, `client-groups` |
 | Chromium and Firefox on a computer | Every trial has a check for each browser | The `client-` checks, `nixos-client` |

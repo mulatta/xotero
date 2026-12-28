@@ -42,7 +42,7 @@ when it comes.
 
 | Alpha | Beta | After beta | Not planned |
 | --- | --- | --- | --- |
-| Personal libraries and private groups with roles and editing rules | Copying items between libraries | Public groups | My Publications |
+| Personal libraries and private groups with roles and editing rules | | Public groups | My Publications |
 | Items, collections, tags with colours, notes with images, linked URLs, links between items, who added an item | Citations and bibliographies | Saved searches | Sync with Zotero |
 | Trash and permanent deletion | Import of a Zotero library | Repeated import | The Zotero API |
 | Files, opened and pinned for offline use | | Files larger than one signed upload | Linked local files |
@@ -52,13 +52,13 @@ when it comes.
 | Search over metadata offline, over the text of files online | | Ranking of results | |
 | Resolving a conflict by choosing a version | | Editing one note together | |
 | Chromium and Firefox on a computer | Desktop client, Safari online, agent tools that read | Phones, agent tools that propose changes | |
+| A duplicate of an item, and a copy of items with their files into another library | | | |
 
 Why the beta column is not alpha:
 
 | Feature | Work in the client | Work in the server | Other reason |
 | --- | --- | --- | --- |
 | Citations and bibliographies | Most of it | None | A citation processor with a suitable license has to be chosen |
-| Copying between libraries | Some | A library gets files only from itself, as [ADR 1010](adr/1010-a-library-gets-files-only-from-itself.md) proposes | |
 | Recognizing a PDF | Little | Most of it | xotero has no recognizer. The demo sends text to Zotero's |
 | Import of a Zotero library | None | A program of its own | |
 | Safari and phones | Layout for phones | None, or a filtered feed | Safari deletes unused storage. The phone's limits are not known |
@@ -370,6 +370,17 @@ accepted.
 - The reach of a session of an agent, with the [tools for agents](#mcp-integration). A key
   that reads a library reads its notes today.
 - Whether the feed gets a filter for phones, in task 1601.
+- Two defaults of the copy and the duplicate, taken after Zotero: a duplicate goes into the
+  collection on the screen only, and a copy whose earlier copy is in the trash is a new one.
+- How a copy tells a link from a file that another device has not uploaded yet. An attachment
+  has no field that says which it is. The copy takes one whose address came with its creation for
+  a link and refuses one whose address came later, and this client gives no file its address in
+  its creation. A link whose address was changed has the same cells as a file whose address came
+  later and whose upload is on its way, because the feed keeps only the present cells, so the copy
+  refuses it too ([DESIGN.md](DESIGN.md#the-library)). A field for the kind of an attachment, or
+  the choice to copy only the link, which
+  [ADR 1010](adr/1010-a-library-gets-files-only-from-itself.md) allows, would let such a link go.
+  Neither is built.
 
 [Decisions of the owner](#decisions-of-the-owner) has what is decided, by date.
 
@@ -580,3 +591,4 @@ Decisions below that are not listed as replaced stay in force.
   because a credential knows their SHA-256. This ends the sharing of file bytes across a
   deployment of 2026-12-23. [ADR 1010](adr/1010-a-library-gets-files-only-from-itself.md)
   proposes the design.
+- A duplicate of an item and a copy of items into another library come before alpha.
