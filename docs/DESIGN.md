@@ -1528,11 +1528,12 @@ uses no other question.
   keeps the order of the last four lists and drops all of them at most twice a second. A page that
   comes half a second or more after the last drop drops them at once. After a page that comes
   sooner, the owner drops them at the end of the half second and tells the tabs, which ask every
-  list again. A list without words keeps its order until then. A page that removes a row of the
-  window makes `list` compute the order at once, because the row is missing. Three pages within
-  half a second that each delete a visible row of the trash for good therefore compute its order
-  three times, and the end of the half second computes it a fourth time. The bound is on the
-  computations in each half second, not on those for each page.
+  list again. A list without words keeps its order until then. `chosen` takes no order of an
+  earlier commit: it computes the order of its own commit and keeps that one for the lists. A page
+  that removes a row of the window makes `list` compute the order at once, because the row is
+  missing. Three pages within half a second that each delete a visible row of the trash for good
+  therefore compute its order three times, and the end of the half second computes it a fourth
+  time. The bound is on the computations in each half second, not on those for each page.
 - A search finds a row by [the words of its record and of the records below
   it](#the-words-of-a-record). The owner keeps these rows like an order, and so the parents of the
   records. A search therefore takes three of the four orders that the owner keeps. The rows of a
@@ -2253,39 +2254,54 @@ creators of an entry, a tag that is being added, a note, and the comment of an a
 is that such a text is either stored on the device, or on the screen with the reason, or among the
 [changes to decide](#changes-to-decide).
 
-A text stands on a value of the device with its version. On top of that it is in one of three
-states:
+A text stands on a value of the device with its version. On top of that it holds two things of
+its own. It is open while either is there, and at rest while neither is:
 
-| State | Meaning |
+| Part | Meaning |
 | --- | --- |
-| At rest | The user has typed nothing that the device lacks |
-| Typed | The text differs from the stored one, or the user came back to it. It can carry the reason of a save that failed |
-| Saving | A save is on its way. The user can go on typing |
+| The draft | What the user types. It begins at the first key and ends when a save is asked for or the user takes it back. It keeps what its first key read until then |
+| The saves that wait | One entry for each save that was asked for, with the words of that moment and what the first key of their draft read. They run one after the other |
+
+Whether the words of the draft equal the stored ones does not open or close anything. A draft that
+comes back to the stored words stays a draft until it is saved, which then sends nothing, or taken
+back. A field for a tag that becomes empty asks for its save at once, so emptying it ends its draft.
 
 - The first key keeps the version that the user saw. A value that arrives later from another device
-  does not change it, so the server can see the conflict.
-- Saves run one after the other, and each builds on the one before it. What the user typed during a
-  save stays open and goes out with the next one.
+  does not change it, so the server can see the conflict. `begin`, given to `useTyping`, reads more
+  at the first key. "Add a tag" for several entries reads the versions of their tags there.
+- Saves run one after the other, and each builds on the one before it. A save sends the words that
+  it was asked for, also when it waits for the save before it. No answer drops a save that waits.
+  When the user types the words of the first save again while a second one waits, the second still
+  goes out. What the user typed after a save was asked for is a new draft, and it stays open.
 - The answer to a save is one of three. The text is stored, and the next save builds on it. Or the
   text is in another place, because the device refused it at once or because it became a tag. Or
-  it is not saved, and it stays with the reason until it is saved or taken back.
-- Escape brings the stored value back. If a save is on its way, the next save takes it back at the
-  device too.
+  it is not saved, and it stays with the reason until it is saved or taken back. When no draft and
+  no later save is there, the words that were not saved become the draft again, with what their
+  first key read.
+- A text of a tag takes the place of no other text. Each one becomes a tag of its own, so the value
+  of its field stays empty after every save. One that is not saved waits, with its reason and what
+  its first key read, also when a later one is stored, and it becomes the draft again when nothing
+  else is open there.
+- Escape ends the draft and brings the stored value back. If a save is on its way, the stored value
+  is a new draft, so the next save takes it back at the device too. For a tag that value is empty,
+  so Escape leaves its field empty after any number of saves.
 - The owner answers in order. An answer about the entry that comes after the answer to a save
   therefore has that save in it, and a text at rest shows it. While the mouse is down on a button
   both wait and can come the other way round, so the text looks whether the entry already has the
   save.
 
-The kinds of text differ in a table of four values, the `Kind`:
+The kinds of text differ in a table of five values, the `Kind`:
 
 | Kind | At rest it shows | It is saved |
 | --- | --- | --- |
-| A field, the creators, a tag | The newest value of the device | When the user leaves it or presses [the key that saves](#the-keys-in-a-field) |
+| A field, the creators | The newest value of the device | When the user leaves it or presses [the key that saves](#the-keys-in-a-field) |
+| A tag | Nothing | Like a field |
 | A comment | The newest value of the device | 1 second after the last key, 5 seconds after the first unsaved key at the latest, and when the user leaves it |
 | A note | What the editor has. The page [offers a newer version](#notes) | Like a comment |
 
 The reason why a text was not saved goes with the next key in a field. In a text that is saved while
-the user types it stays until the next answer, because it would come and go with each save.
+the user types it stays until the next answer, because it would come and go with each save. It goes
+when the words are the stored ones again.
 
 #### The keys in a field
 
@@ -2301,7 +2317,7 @@ line.
 
 - Escape takes back what is typed and leaves the focus in the field while the field stays on the
   screen. A field that goes away with what was typed, as one the user may no longer edit, gives the
-  focus as any control that goes away does ([the page](#the-page)). In a field with nothing typed
+  focus as any control that goes away does ([the page](#the-page)). In a field that is not open
   Escape goes to the list.
 - A key that belongs to a composition of an input method does none of this.
 
@@ -2481,12 +2497,87 @@ list asks for its `place`. A range asks for `ids`, so 100,000 entries can be sel
 rows. After a deletion the list selects the next row, unless the user has selected something else in
 the meantime.
 
+**What an action acts on.** The selection holds what the user picked, and the list does not keep it
+in step with its rows. The question `chosen` in `core/read/chosen.ts` takes the picked records with
+the order of a list and answers from one read of the database, as the owner answers every question
+inside one `db.look` in `host/owner.ts`. For each record it gives the kind, whether the list holds
+it, and the versions of all its memberships, its tags and its collections, with those that it has.
+Whether the list holds it comes from the order of that same commit, never from an order that the
+owner kept from before a page, so an item that left a collection in that page is not listed while
+its versions already say so. `chosenOf` in `library/list.tsx` asks it once and keeps the picked rows
+that the list holds. Every action on the selection asks it when it starts and builds its edit from
+that one answer, so no page from elsewhere can come between the records that it acts on and the
+versions that it sends. These are a button of the bar, a choice in the menu of a row, the key
+Delete, each question, a drop and the first key of "Add a tag". Delete hands its answer to the trash
+or to its question. "Add to collection" opens its dialog at once, so keys typed after the choice go
+into it, and the dialog acts on the answer that the choice asked for. When the device refuses an
+addition at once, because the item has another edit of that collection waiting, the message after
+the dialog or a drop counts what was added and the changes that were not taken, which wait under
+"Changes to decide". A question names what it got and acts on exactly that. A drag carries the
+picked rows with the order of its list, so the drop asks `chosen` of that order when the rows land.
+When the edit is stored, `tagAll` and `collect` look at each item once more, only to leave out an
+item that already is as wanted, as every edit of many records does. A move to the trash and back
+reads the cell `trashed` and the family then.
+
+The count below the list, the entry beside it and the bar show `useChosen`. For one picked row or
+none it is the selection itself. For several it asks `listedOf`, which reads all `ids` of the order,
+after each change of the selection and of the library. Until the owner has answered for the picked
+rows of the moment, it shows the set of the last answer, so the entry beside the list and its "Add a
+tag" decide nothing from rows that the owner has not looked at. A row that only moves is no change
+of the entries. A row that leaves the list therefore counts nowhere, and a row that the user adds to
+the selection afterwards starts a selection without it. The export offers the set that `useChosen`
+shows, because it changes nothing, and it opens at once, so its focus goes back to its button.
+`useChosen` also names the picked rows that the last answer left out. A click with Control, or
+Control and Space, that takes off the last picked row that the list shows leaves nothing picked, so
+a row that left the list does not become the entry beside it.
+
+One picked row is the entry beside the list, and it stays there when it leaves the list, because the
+user may be typing in one of its fields. `chosenOf` gives it as it is, so the bar, its questions and
+the export take that entry, which the user sees, as its own fields do. The keys of the list look at
+the rows of the list, so Delete and the key Menu do nothing for it, and Control or Shift with
+another row selects that row without it. The key Menu asks `listedOf` only to know whether the list
+holds a picked row. A choice of the menu asks `chosen` when it runs.
+
 The keys of the list take effect one after the other, and they wait while a new order is computed.
 Enter waits only for the keys before it, not for a new order. With Control, an arrow moves the
 active row and leaves the selection, and Space adds the row or takes it out. New words, tags or
-another place take out of the selection what the list no longer has, unless the selection or the
-order has changed again by the time the list knows it. The key Delete looks again, so it never
-deletes an entry that the list does not show.
+another place also take out of the picked rows what the list no longer has, as Zotero does, so
+words that are cleared again bring none of them back. A selection that changes while the list looks
+is looked at again. When the order changes meanwhile, the look of the new order takes over. A click
+on the head of a column sorts and gives the focus to the list, so the arrow keys go on there. A head
+that the key Tab reached keeps the focus. The list draws its focus ring around its active row, and
+around itself while it has none.
+
+**A place.** A click on another place in the sidebar clears the search words and the chosen tags, as
+Zotero does, and so does a click on a place while the list shows a search in files. A click on the
+place that the list shows keeps them. When a collection closes and the shown collection is inside
+it, the list shows the collection that closed, whose row stays in view. Zotero moves its selection
+in the same way.
+
+**The key Delete.** Where the list shows a collection, Delete asks and then takes the selected items
+out of that collection only. They stay in the library and in their other collections, as in
+Zotero. In every other place Delete moves the selection to the trash without a question, and in the
+trash it asks before a permanent deletion. "Remove from this collection" and "Move to the trash" in
+the bar and in the menu of a row ask nothing, because the user chose them by their name. A
+collection goes to the trash only after a question, from the key Delete and from its menu. The
+question counts the collections inside it, which go with it, and says that its items stay in the
+library.
+
+Each question acts on what it read when it opened. The question before items leave a collection
+takes their memberships from the answer of `chosen` that opened it, and the question before a
+collection goes to the trash reads the cell `trashed` of the collection. Its answer sends those
+versions as bases. An edit from elsewhere while the question is open therefore comes back as a
+conflict and is not undone. The answer to the question before a collection goes to the trash waits
+for the edits before it, as every edit of many records does. Then it reads the collections again,
+and asks once more if the set that goes with it has changed, also when as many collections go as
+before. If another dialog is open by then, it does not ask over it: nothing goes to the trash and
+the message says that the collections inside changed. When the collection is no longer among them,
+because it or a collection above it went to the trash elsewhere, nothing goes to the trash and the
+message says so. The sidebar leaves out every collection inside one in the trash, so the set that
+would go with it can no longer be seen. When the collection that the list shows goes to the trash,
+the list moves to "All entries" only if the place is still inside it when the edit is stored, and
+only if the device took the edit. The move starts from the place that the list shows then, so it
+also clears words typed there meanwhile.
 
 **The latest input.** `ui/inputs.ts` numbers the inputs of the user: each press of a pointer, each
 key, each click and each drop, counted at the window before any handler runs. Shift, Control, Alt
@@ -2500,17 +2591,19 @@ saved. A dialog that adds items by identifier or from a file is the exception: i
 while it adds can only have gone into the dialog, and it selects its new item when it is still open
 at the end of the save. Enter opens nothing when another key follows it, also a key of the list.
 
-**A double click** on a row opens its entry, and so does the key Enter when one row alone is
-selected. For an item that is the first PDF below it that is not in the trash, and for a file that
-is a PDF it is the file itself. Both open in the [reader](#the-pdf-reader), as "Open" does, and the
-focus is on the list when the reader closes. A note gets the focus in its editor. Every other entry
-gets the focus in the entry beside the list: on its first control that takes input, or on the entry
-itself when it has none. The entry itself is the part of it that scrolls, so that Page Down reads on
-in an entry that has no control. For an item, that control is "Top" in the bar of its parts, one Tab
-before "Files and notes". An entry in the trash, or in a library that the user may only read, can
-be without one. Nothing opens with Control or Shift, on the head, or with several selected rows. A
-double click also opens nothing on a row that was one of several selected rows before its first
-click. The key Tab leads from the list, past the heads of its columns, into the entry beside it.
+**A double click** on a row opens its entry, and so does the key Enter when the list shows one
+selected row alone. With several picked rows Enter takes the set that `useChosen` shows, so it opens
+the one row that is left when the others have left the list. For an item that is the first PDF below
+it that is not in the trash, and for a file that is a PDF it is the file itself. Both open in the
+[reader](#the-pdf-reader), as "Open" does, and the focus is on the list when the reader closes. A
+note gets the focus in its editor. Every other entry gets the focus in the entry beside the list: on
+its first control that takes input, or on the entry itself when it has none. The entry itself is the
+part of it that scrolls, so that Page Down reads on in an entry that has no control. For an item,
+that control is "Top" in the bar of its parts, one Tab before "Files and notes". An entry in the
+trash, or in a library that the user may only read, can be without one. Nothing opens with Control
+or Shift, on the head, or with several selected rows. A double click also opens nothing on a row
+that was one of several rows of that set before its first click. The key Tab leads from the list,
+past the heads of its columns, into the entry beside it.
 
 The list opens nothing itself. `view.tsx` holds one `Wish` of `ui/selection.ts`. A wish names a
 record, says whether to write into it or to open it, and says where it stands: it waits, it is
@@ -2534,7 +2627,8 @@ keeps the open file of one reader for another.
 and of a button. A press of the mouse outside the menu closes it, also on the list or on the row
 that it belongs to. A right click on another row therefore closes the menu and opens the menu of
 that row. Only the button of a `MenuButton` is left out, because its own click closes the menu.
-Escape, Tab and a choice give the focus back to what had it when the menu opened, and so does a menu
+A scroll outside the menu closes it too, because the row that it belongs to moves away. Escape, Tab
+and a choice give the focus back to what had it when the menu opened, and so does a menu
 that goes away while the focus is in it, without scrolling to it. A `MenuButton` with a `scope`
 closes its menu when the scope changes, as "To a note" does when the file moves to another item.
 
@@ -2545,6 +2639,32 @@ buttons are disabled while nothing is selected. The menu of a row says each acti
 **The entry beside the list.** One answer brings all of it but the titles of the related items. A
 second question brings those. Until its answer is here, the list of the related items has
 `aria-busy`, because a list that still loads looks like the list of an item without relations.
+A file, a link or a note below the item that the entry shows stays there only for the selection that
+showed it, so a click on the row of the item shows the item again.
+
+**A tag for several entries.** Rows that are dropped on a tag of the sidebar get the tag. With
+several rows selected the entry beside the list says how many and has "Add a tag", which gives the
+tag to every selected item. `tagAll` in `library/edits.ts` sends one `item.tag` for each item that
+does not have the tag when its edit is stored. The bases come from the answer of `chosen`. A drop
+asks it when the rows land. "Add a tag" asks it at the first key of each text, so a page that comes
+while the user types changes no base, and an item that had no cell of the tag sends `null`. A change
+from elsewhere in between therefore comes back as a conflict. The text belongs to the set of
+selected entries that `useChosen` shows, and its key in `Texts` names them. A row that moves, or
+that leaves without being picked, changes neither the key nor the draft. A text that the device does
+not take comes back with the same entries and with the versions of its first key, and other entries
+show their own field. A text that no selected entry can have is not kept. The message says why, and
+the field is empty again. Escape takes back what is typed and leaves the focus in the field, as in
+[every field](#the-keys-in-a-field).
+
+A [draft](#what-a-user-types) of "Add a tag" begins at a key in a field whose draft has ended. Its
+`begin` asks `chosen` for the entries of the field, so the rows that the list holds and the versions
+of their tags come in one answer. The draft keeps them until it is saved or taken back, also when
+its words come back to those of a save before it, so a change from elsewhere between the first key
+and the save comes back as a conflict. Each save waits with its own words and versions, and words
+typed while it waits are a new draft. A second Enter during a save asks for nothing, because the
+first one ended the draft. A field for a tag that becomes empty, by Escape or by deleting the words,
+asks for a save at once. That save sends nothing and ends the draft, so the next key reads new
+versions, and the tab does not object when it closes.
 
 **The parts of an item.** A bar in the entry of an item names "Files and notes", "Tags" and
 "Related" with the number of entries, tags and items in each, as the side bar of Zotero does.
@@ -2586,7 +2706,8 @@ come between two of them, and a full disk stops the rest. The message says how m
 change that the device refused at once does not count. The message says how many of these there are, and
 that they are under [Changes to decide](#changes-to-decide).
 One such change begins when the one before is stored, so a second click finds nothing left to do.
-Only an item can be in a collection. The message says so when the selection holds a file or a note.
+Only an item can be in a collection or have a tag. The message says so when the selection holds a file or
+a note.
 
 **A tag of the whole library.** The menu of a tag in the sidebar renames the tag and deletes it, and
 F2 renames it. Both open a dialog, and only its button changes anything. `renamingOf` and `removeTag`

@@ -1865,7 +1865,95 @@ writes through the API makes what a scenario starts with.
 - **A click after the sidebar waits.** A new collection is saved after its dialog was given up and
   a row was clicked, and the list stays where it is. The name of a collection answers after a
   double click, and the reader stays open instead of the dialog that renames. A collection goes to
-  the trash after a double click on a note, and the focus stays in the editor.
+  the trash, after its question, while a double click on a note comes, and the focus stays in the
+  editor.
+- **A change of place.** Words in the search and a chosen tag go when the user picks a collection,
+  "Unfiled", "All entries" or the trash, and stay when the user picks the place that the list shows.
+  There each of the two hides a row of its own, so the list shows when either goes. A collection
+  that closes over the chosen one inside it becomes the place of the list.
+- **Delete in a collection.** The key Delete asks there, Escape keeps the item, and the answer takes
+  one item and then two out of the collection only. The item stays in its other collection, and the
+  trash stays empty. In "All entries" Delete moves an item to the trash without a question. A
+  collection goes to the trash after a question, from the key and from its menu. The question
+  counts the collection inside it and says that the items stay, and Escape keeps the collection.
+- **A tag for several entries.** After Control+A in a list without an active row and a search, a
+  drop tags only the row that the search shows. Two rows dropped on a tag get it. "Add a tag" with
+  three selected rows gives the tag to all three, and Escape there takes a typed tag back and keeps
+  the focus. A note among the rows gets no tag and the message says why, and a drop of rows that
+  have the tag changes nothing. A tag for two notes is not kept, and the next selection gets
+  nothing from it. A tag that is too long stays with its two entries and is not in the field of
+  others. A tag whose first two letters are typed before another device adds the same tag to an
+  item and removes it again, and the rest after, goes out with the version of the first key, and
+  the server keeps the removal. A tag for an
+  item and a note, typed while another tab takes that tag off the item, is refused by the device,
+  and the message says so with the way to "Changes to decide". The commands that went out name each
+  item and tag once. A second device shows the same tags.
+- **A question that waits.** Another program takes an item out of a collection and files it back
+  while the question to remove it is open, and the answer comes back as a conflict. One collection
+  that moves out of the one that a question names and another that moves in make the question ask
+  again, with the same count, before anything goes to the trash. A collection that is trashed and
+  restored elsewhere while its question is open stays. The same move of two collections, after the
+  answer while an edit before it waits and the user types a name in "New collection", leaves that
+  dialog and its name as they are, trashes nothing and says so. Without another dialog the same move
+  makes the question ask again when that edit ends. A collection that goes to the trash while the
+  user moves to another one and types words leaves both. One that goes there while the user opens it
+  and types words leaves for "All entries" without the words. A collection that is trashed and
+  restored in a second tab of the device while it is offline makes the device refuse the answer, and
+  the list stays in the collection with its words.
+- **A row that leaves a selection.** Another device takes one of two selected rows out of the
+  collection, and the selection loses it although the order stays. A drop then tags only the row
+  that is left. Another device takes one of three selected rows out and files another one in, so
+  the count and the places stay. The entry beside the list says two, and "Add a tag" tags those two.
+  A row that is not picked then leaves and moves the active row up, and a tag typed meanwhile stays
+  open in the field, and Escape sends nothing. One selected row that another device takes out and
+  replaces stays in the entry beside the list, with the bar for it, and Delete in the list does
+  nothing. While the list looks at the selection again, Control adds two rows to it. The trial waits
+  for that look and checks the selected rows: the entry beside the list and the export still show
+  the one row, and a drop and "Add to collection" act on the two rows only. The entry then says
+  two, and "Add a tag" tags those two. The commands are read when the device has sent them.
+  Another device takes one of two selected rows out, and a click with Control on the row that is
+  left, and in a second round Control and Space, leave no row picked, no entry beside the list and
+  no action in the bar. Three rows go to the trash while their edit waits and another device trashes
+  one of them, so the count loses it first. The next row is selected when the edit is stored.
+- **A question whose collection is hidden.** While the question to trash a collection is open,
+  another device moves a collection into it and trashes the collection above it. The answer sends
+  nothing and the message says so. When the collection above comes back, both collections come back
+  with it.
+- **A tag that is typed during its save.** The first edit of "Add a tag" waits. A second Enter and a
+  new word during the wait give that word to no entry, and it stays in the field. Escape during
+  another save leaves nothing open when the save ends. A tag that is typed after that, while
+  another device has added and removed it on an item, goes out with the version of the removal and
+  is taken. An Enter that waits behind another save goes out after a Backspace brings the field back
+  to the words of the first save. A letter typed during a save, then a Backspace back to the saved
+  word and more letters, keep the versions of that letter while another device adds and removes
+  the longer tag, so the removal comes back as a conflict. A tag, a letter during its save, a
+  removal of the tag on one item from elsewhere and Escape during the save of the longer tag leave
+  the field empty, and leaving it sends the first tag no more. A tag that is too long, sent while
+  another save waits and followed by one that is taken, comes back with its reason.
+- **A deletion that reads once.** In "Unfiled" one of two selected rows goes into a collection
+  elsewhere. Delete then waits for the look of the list, which answers with the one row. The other
+  row comes back before the trash is stored, and only the one row goes to the trash.
+- **A tag that reads once.** The first key of "Add a tag" for two entries waits for the look of
+  the list. Its first answer comes, and another device takes the tag off one entry before anything
+  else is answered. The first key sends the version from before the removal, which comes back as a
+  conflict. A drop of the two entries on a tag waits with its edit made, and the same removal then
+  comes: the drop sends nothing for the entry that had the tag. A drop on another tag waits after
+  its one answer, before it looks at which entries have the tag, and the removal comes in that
+  wait: the drop sends the version from before the removal for that entry, which comes back as a
+  conflict. The server keeps every removal.
+- **A filing that is refused.** A device is offline with two tabs. "Add to collection" is open in
+  one for two entries while the other takes one of them out of the collection. The addition of
+  that one is refused, and the message says that one item was added, that a change was not taken
+  and that it waits under "Changes to decide". A drop of one entry on the collection, while the
+  other tab takes it out between the answer of the drop and its look at the entry, says the same
+  without a count. Both wait to be decided once the device is online.
+- **The one picked row that is left.** One of two selected rows goes to the trash elsewhere. Enter
+  then opens the PDF that is left, and so does a double click on it after the other row came back
+  and went again.
+- **The list after a click.** The list without an active row shows its focus. After a click on the
+  head of a column the arrow keys move in the list. The wheel over the list closes the menu of a
+  row. A click on the row of an item shows the item when the entry showed a note below it. A
+  collection whose last collection inside moved away shows no twist.
 - **Parts that were never opened.** A device that opened neither a note nor a PDF starts without a
   connection and opens both. After an update it does the same with the files of the next build. The
   device added the PDF itself, so it [keeps the file](DESIGN.md#files) without a press.

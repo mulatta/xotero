@@ -553,6 +553,11 @@ Decisions below that are not listed as replaced stay in force.
   little of the first field in view. Of three ways that a prototype compared, the owner chose
   this one. The other two are not built: empty fields that are rare for the type
   behind "More fields", and the files, notes and tags above the fields.
+- The key Delete inside a collection asks, and then takes the selected items out of that
+  collection only, as Zotero does. In "My library" it moves them to the trash as before.
+- A collection goes to the trash only after a question. Entries go there without one.
+- A change of place, to a collection, a library, "Unfiled" or the trash, clears the search words
+  and the chosen tags, as Zotero does.
 - The reader puts a selection or an annotation into a note of the item, with its page, and stays
   open. Zotero has a reader beside the library for this. "Back" leads to the place before a link or
   another jump, and a file opens again where it was closed. [DESIGN.md](DESIGN.md#the-pdf-reader)
