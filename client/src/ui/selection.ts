@@ -75,12 +75,17 @@ export const only = (row: Row): Selection => ({
 
 export const moved = (selection: Selection, row: Row): Selection => ({ ...selection, active: row });
 
-export function toggled({ records }: Selection, row: Row): Selection {
+export function toggled(
+  { records }: Selection,
+  row: Row,
+  hidden: ReadonlySet<RecordId> = new Set(),
+): Selection {
   const next = new Set(records);
   if (!next.delete(row.record)) {
     next.add(row.record);
   }
-  return { records: next, active: row, anchor: row.index };
+  const isShown = [...next].some((record) => !hidden.has(record));
+  return { records: isShown ? next : new Set(), active: row, anchor: row.index };
 }
 
 export const spanOf = (

@@ -929,6 +929,80 @@ describe("many records", () => {
     expect(held(groupId, "ice")).toBe(0);
   });
 
+  test("that were picked come with their kind, their place in a list and their memberships", () => {
+    const shelf = `collection:${recordId(9)}`;
+    let added = "";
+    write((tx) => {
+      cells(tx, entry(tx, 1, { members: ["tag:ice", shelf] }), {
+        purged: false,
+        "tag:ice": true,
+        "tag:snow": false,
+        [shelf]: true,
+        trashed: false,
+      });
+      cells(tx, entry(tx, 2, { kind: "note" }), { purged: false });
+      cells(tx, entry(tx, 3), { purged: false, "tag:ice": false });
+      added = own(tx, record(tx, home, 3), "tag:snow", true).id;
+      record(tx, home, 4);
+    });
+    const versions = (...names: [string, string][]) =>
+      new Map(names.map(([name, version]) => [name, { version }]));
+    const order = { library: homeId, scope: "all", tags: ["ice"], match: "" } as const;
+    const records = [3, 1, 4, 2, 77].map(recordId);
+    const chosen = { ask: "chosen", ...order, sort: "title", down: false, records } as const;
+    expect(ask(chosen)).toEqual([
+      {
+        record: recordId(3),
+        kind: "item",
+        isListed: false,
+        members: versions(["tag:ice", served(2)], ["tag:snow", added]),
+        held: new Set(["tag:snow"]),
+      },
+      {
+        record: recordId(1),
+        kind: "item",
+        isListed: true,
+        members: versions([shelf, served(4)], ["tag:ice", served(2)], ["tag:snow", served(3)]),
+        held: new Set([shelf, "tag:ice"]),
+      },
+      { record: recordId(2), kind: "note", isListed: false, members: new Map(), held: new Set() },
+    ]);
+    expect(ask({ ...chosen, tags: [] }).map(({ isListed }) => isListed)).toEqual([
+      true,
+      true,
+      true,
+    ]);
+    expect(ask({ ...chosen, library: groupId })).toEqual([]);
+  });
+
+  test("that were picked are listed by the order of the commit they are read from", () => {
+    const shelf = `collection:${recordId(9)}`;
+    let gamma = 0 as LocalRecord;
+    write((tx) => {
+      entry(tx, 1, { title: "a", members: [shelf] });
+      gamma = entry(tx, 3, { title: "c", members: [shelf] });
+      cells(tx, gamma, { purged: false, [shelf]: true });
+      entry(tx, 9, { kind: "collection", title: "Shelf" });
+    });
+    const scope = { collection: recordId(9) };
+    expect(listed({ scope })).toEqual([1, 3]);
+    write((tx) => {
+      tx.run("delete from member where record = ?", gamma);
+      tx.run(
+        "update cell set value = 'false', version = ?, number = 9 where record = ? and name = ?",
+        bytes(served(9)),
+        gamma,
+        shelf,
+      );
+    });
+    const picked = [recordId(1), recordId(3)];
+    expect(ask({ ...list({ scope }), ask: "chosen", records: picked })).toMatchObject([
+      { record: recordId(1), isListed: true },
+      { record: recordId(3), isListed: false, members: new Map([[shelf, { version: served(9) }]]) },
+    ]);
+    expect(listed({ scope })).toEqual([1]);
+  });
+
   test("have a family, with each child before its parent", () => {
     write((tx) => {
       cells(tx, entry(tx, 1, { title: "An item" }), { purged: false, title: "An item" });
@@ -1693,6 +1767,7 @@ describe("a question is asked again", () => {
     collections: { ask: "collections", library: homeId },
     tags: { ask: "tags", library: homeId, scope: "all" },
     tagged: { ask: "tagged", library: homeId, tag: "ice" },
+    chosen: { ...list(), ask: "chosen", records: [] },
     kept: { ask: "kept" },
     account: { ask: "account" },
     creation: { ask: "creation" },
@@ -1726,6 +1801,7 @@ describe("a question is asked again", () => {
       "collections",
       "tags",
       "tagged",
+      "chosen",
       "kept",
       "losses",
     ]);
@@ -1741,6 +1817,7 @@ describe("a question is asked again", () => {
       "collections",
       "tags",
       "tagged",
+      "chosen",
       "kept",
       "losses",
     ]);
@@ -1945,6 +2022,7 @@ describe("the plan of each statement", () => {
     ["the collections", { ask: "collections", library: homeId }, [collections, sorted]],
     ["the tags", { ask: "tags", library: homeId, scope: "all" }, [byTitle]],
     ["the records of a tag", { ask: "tagged", library: homeId, tag: "ice" }, []],
+    ["the picked records", { ...list(), ask: "chosen", records: [recordId(1)] }, [byTitle, alone]],
     ["what is kept", { ask: "kept" }, ["SCAN l", sorted, "SCAN u"]],
     ["the state", { ask: "state" }, ["SCAN l", openUploads, "SCAN l", sorted, "SCAN library"]],
     [

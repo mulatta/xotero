@@ -41,6 +41,7 @@ export const noteText: Kind<Doc, string> = {
   same: (one, other) => one.eq(other),
   follows: false,
   isTimed: true,
+  replaces: true,
 };
 
 export function Written({
@@ -65,10 +66,10 @@ export function Written({
   const handle = useRef<Handle | null>(null);
   const [share, setShare] = useState(0);
   const [hasSaved, setHasSaved] = useState(false);
-  const typing = useTyping(typed, `${record} text`, noteText, cell, async (doc, ...on) => {
+  const typing = useTyping(typed, `${record} text`, noteText, cell, async (doc, base, settles) => {
     const html = htmlOf(treeOf(doc));
     setShare(new TextEncoder().encode(html).length / limits.noteTextBytes);
-    const stored = await saveText(at, record, html, ...on);
+    const stored = await saveText(at, record, html, base, settles);
     setHasSaved((before) => before || !("why" in stored));
     return stored;
   });

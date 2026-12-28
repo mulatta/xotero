@@ -9,8 +9,10 @@ import {
   type RecordId,
 } from "../api/generated.ts";
 import type { Cell } from "../core/cells.ts";
-import type { Base, Draft, Many } from "../core/command.ts";
+import type { Base, CellName, Draft, Many } from "../core/command.ts";
+import type { CellOfRecord } from "../core/read/cell.ts";
 import type { FamilyRow } from "../core/read/family.ts";
+import type { Chosen } from "../core/read/chosen.ts";
 import type { Tagged } from "../core/read/tagged.ts";
 import type { CollectionRow } from "../core/scope.ts";
 import { type Client, type NotDone, unset } from "../host/tab.ts";
@@ -49,7 +51,13 @@ export const whyOf = (stored: Stored): string | null => ("why" in stored ? store
 
 const lastOf = new WeakMap<Client, Promise<unknown>>();
 
-export function inSlices<T, D extends Draft = Draft>(
+function queued<T>(at: At, work: () => Promise<T>): Promise<T> {
+  const changing = (lastOf.get(at.client) ?? Promise.resolve()).then(work, work);
+  lastOf.set(at.client, changing);
+  return changing;
+}
+
+async function sliced<T, D extends Draft>(
   at: At,
   all: readonly T[],
   draftsOf: (slice: readonly T[]) => Promise<readonly D[]> | readonly D[],
@@ -57,35 +65,41 @@ export function inSlices<T, D extends Draft = Draft>(
   weigh: (one: T) => number = () => 1,
   stored: (draft: D, isRefused: boolean) => void = () => {},
 ): Promise<Changed> {
-  const work = async () => {
-    let [count, refused] = [0, 0];
-    for (const slice of slicesOf(all, weigh)) {
-      const drafts = await draftsOf(slice);
-      const [first, ...rest] = drafts;
-      if (first !== undefined) {
-        const { why, fates } = await heard(at.client.edit(at.library, [first, ...rest]));
-        if (why !== null) {
-          return { count, refused, why };
-        }
-        drafts.forEach((draft, n) => {
-          const isRefused = fates[n]?.fate === "refused";
-          count += isRefused ? 0 : counted(draft);
-          refused += Number(isRefused);
-          stored(draft, isRefused);
-        });
+  let [count, refused] = [0, 0];
+  for (const slice of slicesOf(all, weigh)) {
+    const drafts = await draftsOf(slice);
+    const [first, ...rest] = drafts;
+    if (first !== undefined) {
+      const { why, fates } = await heard(at.client.edit(at.library, [first, ...rest]));
+      if (why !== null) {
+        return { count, refused, why };
       }
+      drafts.forEach((draft, n) => {
+        const isRefused = fates[n]?.fate === "refused";
+        count += isRefused ? 0 : counted(draft);
+        refused += Number(isRefused);
+        stored(draft, isRefused);
+      });
     }
-    return { count, refused, why: null };
-  };
-  const changing = (lastOf.get(at.client) ?? Promise.resolve()).then(work, work);
-  lastOf.set(at.client, changing);
-  return changing;
+  }
+  return { count, refused, why: null };
+}
+
+export function inSlices<T, D extends Draft = Draft>(
+  at: At,
+  all: readonly T[],
+  draftsOf: (slice: readonly T[]) => Promise<readonly D[]> | readonly D[],
+  counted?: (draft: D) => number,
+  weigh?: (one: T) => number,
+  stored?: (draft: D, isRefused: boolean) => void,
+): Promise<Changed> {
+  return queued(at, () => sliced(at, all, draftsOf, counted, weigh, stored));
 }
 
 export function retold(changed: Changed, tag: string, next: string | null): string | null {
-  const { untagged, renamed } = texts.act.done;
+  const { untagged, tagged } = texts.act.done;
   return told(changed, (n) =>
-    next === null ? untagged(n, spaced(tag, 60)) : renamed(n, spaced(next, 60)),
+    next === null ? untagged(n, spaced(tag, 60)) : tagged(n, spaced(next, 60)),
   );
 }
 
@@ -204,6 +218,19 @@ export async function renamingOf(at: At, tag: string): Promise<Renaming> {
 export const removeTag = (at: At, tag: string, found: Tagged): Promise<Changed> =>
   retag(at, tag, null, found);
 
+const trashedOf = (
+  cells: readonly CellOfRecord[],
+  chosen: ReadonlySet<RecordId>,
+  trashed: boolean,
+) =>
+  cells.flatMap(({ record, cell }) => {
+    const isTrashed = cell.text === "here" && cell.value === true;
+    const next = chosen.has(record) ? trashed : isTrashed;
+    return cell.text === "here" && (next !== isTrashed || !chosen.has(record))
+      ? [{ type: "record.trash" as const, record, trashed: next, base: cell.base }]
+      : [];
+  });
+
 async function trashDrafts(
   at: At,
   slice: readonly RecordId[],
@@ -212,14 +239,33 @@ async function trashDrafts(
 ) {
   const all = trashed ? slice : await withBelow(at, await inTrash(at, slice));
   const question = { ask: "cell", library: at.library, records: all, cell: "trashed" } as const;
-  return (await ask(at.client, question)).flatMap(({ record, cell }) => {
-    const isTrashed = cell.text === "here" && cell.value === true;
-    const next = chosen.has(record) ? trashed : isTrashed;
-    return cell.text === "here" && (next !== isTrashed || !chosen.has(record))
-      ? [{ type: "record.trash" as const, record, trashed: next, base: cell.base }]
-      : [];
-  });
+  return trashedOf(await ask(at.client, question), chosen, trashed);
 }
+
+export type Shelved =
+  | { readonly is: "trashed"; readonly changed: Changed }
+  | { readonly is: "changed"; readonly row: CollectionRow; readonly rows: readonly CollectionRow[] }
+  | { readonly is: "hidden" };
+
+export const trashShelf = (
+  at: At,
+  record: RecordId,
+  gone: ReadonlySet<RecordId>,
+  cells: readonly CellOfRecord[],
+): Promise<Shelved> =>
+  queued(at, async (): Promise<Shelved> => {
+    const rows = await ask(at.client, { ask: "collections", library: at.library });
+    const row = rows.find((one) => one.record === record);
+    const after = belowOf(rows, record);
+    if (row === undefined) {
+      return { is: "hidden" };
+    }
+    if (after.size !== gone.size || [...after].some((one) => !gone.has(one))) {
+      return { is: "changed", row, rows };
+    }
+    const drafts = trashedOf(cells, new Set(cells.map((cell) => cell.record)), true);
+    return { is: "trashed", changed: await sliced(at, drafts, (slice) => slice) };
+  });
 
 export function trash(at: At, records: readonly RecordId[], trashed: boolean): Promise<Changed> {
   const chosen = new Set(records);
@@ -239,25 +285,58 @@ export const belowRestored = async (at: At, record: RecordId) =>
 const withBelow = async (at: At, records: readonly RecordId[]) =>
   (await familyOf(at, records)).map(({ record }) => record);
 
+function membersAll(
+  at: At,
+  chosen: readonly Chosen[],
+  name: CellName,
+  present: boolean,
+  draftOf: (record: RecordId, base: Base) => Draft,
+): Promise<Changed> {
+  return inSlices(at, chosen, async (slice) => {
+    const records = slice.map(({ record }) => record);
+    const rows = await ask(at.client, { ask: "cell", library: at.library, records, cell: name });
+    const now = new Map(rows.map((row) => [row.record, row.cell]));
+    return slice.flatMap(({ record, kind, members }) => {
+      const shown = now.get(record);
+      return kind === "item" && shown?.text === "here" && (shown.value === true) !== present
+        ? [draftOf(record, members.get(name) ?? unset)]
+        : [];
+    });
+  });
+}
+
 export async function collect(
   at: At,
-  records: readonly RecordId[],
+  chosen: readonly Chosen[],
   collection: RecordId,
   present: boolean,
 ): Promise<Changed> {
-  let isRefused = false;
-  const { why, ...changed } = await inSlices(at, records, async (slice) => {
-    const cell = `collection:${collection}` as const;
-    const question = { ask: "cell", library: at.library, records: slice, cell } as const;
-    const rows = await ask(at.client, question);
-    isRefused ||= present && rows.some(({ kind }) => kind !== "item");
-    return rows.flatMap(({ record, kind, cell }) =>
-      kind === "item" && cell.text === "here" && (cell.value === true) !== present
-        ? [{ type: "item.collect" as const, item: record, collection, present, base: cell.base }]
-        : [],
-    );
-  });
+  const { why, ...changed } = await membersAll(
+    at,
+    chosen,
+    `collection:${collection}`,
+    present,
+    (item, base) => ({ type: "item.collect", item, collection, present, base }),
+  );
+  const isRefused = present && chosen.some(({ kind }) => kind !== "item");
   return { ...changed, why: why ?? (isRefused ? texts.act.onlyItems : null) };
+}
+
+export async function tagAll(
+  at: At,
+  chosen: readonly Chosen[],
+  tag: string,
+): Promise<Changed & { readonly isUntaken: boolean }> {
+  const { why, ...changed } = await membersAll(at, chosen, `tag:${tag}`, true, (item, base) => ({
+    type: "item.tag",
+    item,
+    tag,
+    present: true,
+    base,
+  }));
+  const isRefused = chosen.some(({ kind }) => kind !== "item");
+  const isUntaken = why !== null && changed.count + changed.refused === 0;
+  return { ...changed, why: why ?? (isRefused ? texts.act.onlyItemsTag : null), isUntaken };
 }
 
 export async function inTrash(

@@ -286,6 +286,33 @@ export function TypeDialog({
   );
 }
 
+export function SureDialog({
+  title,
+  lines,
+  confirm,
+  onConfirm,
+}: {
+  title: string;
+  lines: readonly string[];
+  confirm: string;
+  onConfirm: () => unknown;
+}) {
+  return (
+    <FormDialog
+      title={title}
+      confirm={confirm}
+      onConfirm={() => {
+        void onConfirm();
+        return null;
+      }}
+    >
+      {lines.map((line) => (
+        <p key={line}>{line}</p>
+      ))}
+    </FormDialog>
+  );
+}
+
 export function DeleteTagDialog({
   tag,
   onDelete,

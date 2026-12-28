@@ -5,6 +5,7 @@ import type { CommandId, Creator } from "../api/generated.ts";
 import type { Base } from "../core/command.ts";
 import { people } from "../library/creators.tsx";
 import { noteText } from "../library/note.tsx";
+import { tagText } from "../library/tags.tsx";
 import { comment } from "../reader/list.tsx";
 import type { TextsOfPage } from "../host/parting.ts";
 import { Form } from "./form.ts";
@@ -62,19 +63,28 @@ const ways = {
 };
 type Name = keyof typeof ways;
 
-function desk<V, C>({ kind, written, said }: Way<V, C>) {
+function desk<V, C>({ kind, written, said }: Way<V, C>, isBegun = false) {
   const sent: string[] = [];
   const open: PromiseWithResolvers<Stored>[] = [];
   const at = (text: string, n: number, ...kept: number[]) => cell(written(text), n, ...kept);
   const nameOf = (id: CommandId | null) =>
     Array.from({ length: 20 }, (_, n) => n).find((n) => commandId(n) === id);
-  const typing = new Typing<V, C>(kind, at("Old", 0), (value, { version }, settles) => {
+  let begun = 0;
+  const begin = () => {
+    begun += 1;
+    return begun;
+  };
+  const store = (value: V, { version }: Base, settles: readonly CommandId[], draft?: number) => {
     const instead = settles.length > 0 ? ` instead of ${settles.map(nameOf)}` : "";
-    sent.push(`${said(value)} on ${nameOf(version)}${instead}`);
+    const from = isBegun ? ` from key ${draft}` : "";
+    sent.push(`${said(value)} on ${nameOf(version)}${instead}${from}`);
     const gate = Promise.withResolvers<Stored>();
     open.push(gate);
     return gate.promise;
-  });
+  };
+  const typing = isBegun
+    ? new Typing<V, C, number>(kind, at("Old", 0), store, begin)
+    : new Typing<V, C>(kind, at("Old", 0), store);
   const answer = (stored: Stored) => open.shift()?.resolve(stored);
   return {
     typing,
@@ -149,7 +159,7 @@ const cases: readonly Case[] = [
       ["sees", "Theirs", 5],
     ],
     sent: [],
-    shows: { text: "Old", isNewer: true },
+    shows: { text: "Old", isOpen: true, isNewer: true },
   },
   {
     it: "shows the newer value when the user is done at the stored one",
@@ -226,6 +236,59 @@ const cases: readonly Case[] = [
     shows: { text: "Two", isOpen: true },
   },
   {
+    it: "goes out as it was when the save was asked for, and what came after waits",
+    steps: [["types", "One"], ["asks"], ["asks"], ["types", "Two"], ["saved", 9]],
+    sent: ["One on 0"],
+    shows: { text: "Two", isOpen: true },
+  },
+  {
+    it: "typed during a save goes out as it was asked for, before what came after it",
+    steps: [
+      ["types", "One"],
+      ["asks"],
+      ["types", "Two"],
+      ["asks"],
+      ["types", "Three"],
+      ["saved", 8],
+      ["saved", 9],
+    ],
+    sent: ["One on 0", "Two on 8"],
+    shows: { text: "Three", isOpen: true },
+  },
+  {
+    it: "typed during a save goes out as it was asked for, also when the user types the first words again",
+    steps: [
+      ["types", "One"],
+      ["asks"],
+      ["types", "Two"],
+      ["asks"],
+      ["types", "One"],
+      ["saved", 8],
+      ["saved", 9],
+    ],
+    sent: ["One on 0", "Two on 8"],
+    shows: { text: "One", isOpen: true },
+  },
+  {
+    it: "stays open when it comes back to the saved words during a save",
+    steps: [["types", "One"], ["asks"], ["types", "Ones"], ["saved", 9], ["types", "One"]],
+    sent: ["One on 0"],
+    shows: { text: "One", isOpen: true },
+  },
+  {
+    it: "that came back to the saved words sends nothing when it is saved",
+    steps: [
+      ["types", "One"],
+      ["asks"],
+      ["types", "Ones"],
+      ["saved", 9],
+      ["types", "One"],
+      ["asks"],
+    ],
+    sent: ["One on 0"],
+    shows: { text: "One" },
+  },
+  {
     it: "is taken back at the store too when the user takes it back during the save",
     steps: [["types", "New"], ["asks"], ["cancels"], ["saved", 9], ["asks"]],
     sent: ["New on 0", "Old on 9"],
@@ -259,6 +322,33 @@ const cases: readonly Case[] = [
     timed: { why: "too long" },
   },
   {
+    it: "that was refused while a later one waited gives way when the later one is stored",
+    steps: [
+      ["types", "One"],
+      ["asks"],
+      ["types", "Two"],
+      ["asks"],
+      ["fails", "too long"],
+      ["saved", 9],
+    ],
+    sent: ["One on 0", "Two on 0"],
+    shows: { text: "Two" },
+  },
+  {
+    it: "that was refused while a later one waited gives way when the later one is refused at once",
+    steps: [
+      ["types", "One"],
+      ["asks"],
+      ["types", "Two"],
+      ["asks"],
+      ["fails", "too long"],
+      ["away", 8],
+    ],
+    sent: ["One on 0", "Two on 0"],
+    shows: { text: "Old" },
+    note: { text: "Two" },
+  },
+  {
     it: "has no reason any more once a later try saved it",
     steps: [
       ["types", "New"],
@@ -275,7 +365,7 @@ const cases: readonly Case[] = [
     it: "has no reason any more once it is back at the stored one",
     steps: [["types", "Bad"], ["asks"], ["fails", "too long"], ["types", "Old"]],
     sent: ["Bad on 0"],
-    shows: { text: "Old" },
+    shows: { text: "Old", isOpen: true },
   },
   {
     it: "that the device refused at once is in the place to decide, and an editor keeps it",
@@ -367,8 +457,8 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function played(name: Name, steps: readonly Step[]) {
-  const { does, sent, shows } = desk(ways[name] as Way<unknown, unknown>);
+async function played(name: Name, steps: readonly Step[], isBegun = false) {
+  const { does, sent, shows } = desk(ways[name] as Way<unknown, unknown>, isBegun);
   for (const [step, ...given] of steps) {
     (does[step] as (...given: unknown[]) => void)(...given);
     await tick();
@@ -390,6 +480,39 @@ describe.each(Object.keys(ways) as Name[])("a text of the kind %s", (name) => {
         ...(isNote ? note : {}),
       },
     });
+  });
+
+  test.each<{ it: string; steps: readonly Step[]; sent: readonly string[] }>([
+    {
+      it: "keeps what its first key read, also when it comes back to the saved words",
+      steps: [
+        ["types", "art"],
+        ["asks"],
+        ["types", "arts"],
+        ["saved", 9],
+        ["types", "art"],
+        ["types", "artist"],
+        ["asks"],
+      ],
+      sent: ["art on 0 from key 1", "artist on 9 from key 2"],
+    },
+    {
+      it: "that is not taken keeps what its first key read",
+      steps: [["types", "Bad"], ["asks"], ["fails", "too long"], ["types", "Better"], ["asks"]],
+      sent: ["Bad on 0 from key 1", "Better on 0 from key 1"],
+    },
+    {
+      it: "that is taken back reads again at the next key",
+      steps: [["types", "One"], ["cancels"], ["types", "Two"], ["asks"]],
+      sent: ["Two on 0 from key 2"],
+    },
+    {
+      it: "that is taken back during a save reads again for the words it takes back",
+      steps: [["types", "New"], ["asks"], ["cancels"], ["saved", 9], ["asks"]],
+      sent: ["New on 0 from key 1", "Old on 9 from key 2"],
+    },
+  ])("$it", async ({ steps, sent }) => {
+    expect((await played(name, steps, true)).sent).toEqual(sent);
   });
 
   test("stays with a reason when the store breaks, and goes out with the next try", async () => {
@@ -486,6 +609,67 @@ test("a text that goes to another place leaves its field empty for what is typed
   typing.change("ice");
   await typing.save();
   expect(typing.value).toBe("");
+});
+
+describe("a text of a tag", () => {
+  function tagging() {
+    const sent: string[] = [];
+    const open: PromiseWithResolvers<Stored>[] = [];
+    let begun = 0;
+    const store = (words: string, _: Base, __: readonly CommandId[], key: number) => {
+      sent.push(`${words} from key ${key}`);
+      const gate = Promise.withResolvers<Stored>();
+      open.push(gate);
+      return gate.promise;
+    };
+    const typing = new Typing(tagText, cell("", 0), store, () => {
+      begun += 1;
+      return begun;
+    });
+    const answer = async (stored: Stored) => {
+      open.shift()?.resolve(stored);
+      await tick();
+    };
+    const shows = () => ({ text: typing.value, ...typing.get() });
+    return { typing, sent, answer, shows };
+  }
+
+  test("rests empty after its saves, so Escape during one brings no tag before it back", async () => {
+    const { typing, sent, answer, shows } = tagging();
+    typing.change("art");
+    void typing.save();
+    await tick();
+    typing.change("arts");
+    await answer({ away: [] });
+    void typing.save();
+    await tick();
+    typing.cancel();
+    expect(typing.value).toBe("");
+    await answer({ away: [] });
+    await typing.save();
+    expect(sent).toEqual(["art from key 1", "arts from key 2"]);
+    expect(shows()).toEqual({ ...quiet, text: "" });
+  });
+
+  test("that is refused stays with its reason and its first key when a later one is taken", async () => {
+    const { typing, sent, answer, shows } = tagging();
+    typing.change("long");
+    void typing.save();
+    await tick();
+    typing.change("rain");
+    void typing.save();
+    await tick();
+    await answer({ why: "too long" });
+    await answer({ away: [] });
+    expect(shows()).toEqual({ ...quiet, text: "long", isOpen: true, why: "too long" });
+    void typing.save();
+    await tick();
+    expect(sent).toEqual(["long from key 1", "rain from key 2", "long from key 1"]);
+    await answer({ why: "too long" });
+    expect(shows()).toEqual({ ...quiet, text: "long", isOpen: true, why: "too long" });
+    typing.cancel();
+    expect(shows()).toEqual({ ...quiet, text: "" });
+  });
 });
 
 describe("the texts of a place", () => {

@@ -26,6 +26,19 @@ describe("a selection", () => {
     expect(two.active).toEqual(row(5));
   });
 
+  test("has no row after the control key takes off the last row that the list shows", () => {
+    const hidden = new Set([recordId(3)]);
+    const two = toggled(only(row(3)), row(5));
+    expect(toggled(two, row(5), hidden)).toEqual({ records: new Set(), active: row(5), anchor: 5 });
+    const three = toggled(two, row(7));
+    expect([...toggled(three, row(7), hidden).records]).toEqual([recordId(3), recordId(5)]);
+    expect([...toggled(two, row(7), new Set([recordId(3), recordId(5)])).records]).toEqual([
+      recordId(3),
+      recordId(5),
+      recordId(7),
+    ]);
+  });
+
   test("reaches from the last clicked row to the present one, in both directions", () => {
     const from = only(row(5));
     expect(spanOf(from, 8)).toEqual([5, 9]);

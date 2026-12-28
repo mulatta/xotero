@@ -153,6 +153,11 @@
   outline: none;
 }
 
+.grid:focus-visible:not([aria-activedescendant]) {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+}
+
 .grid thead {
   position: sticky;
   z-index: 1;

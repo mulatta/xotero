@@ -20,12 +20,12 @@ import { About, AboutAll, Field, hasKept } from "./field.tsx";
 import { FilePart, FileRow, paperOf, reading } from "./file.tsx";
 import { useKeptFocus } from "./focus.ts";
 import type { Box } from "./keys.ts";
-import { orderOf } from "./list.tsx";
+import { type Order, orderOf } from "./list.tsx";
 import { NotePart } from "./note-part.tsx";
 import { plain } from "./plain.ts";
 import { type Selection, type Wish, writing } from "../ui/selection.ts";
 import { AddFiles, isTrue, OpenAddress, type Shown, textOf } from "./shown.tsx";
-import { Tags } from "./tags.tsx";
+import { Tags, TagsOfMany } from "./tags.tsx";
 import { texts } from "./texts.ts";
 import { fieldsOf, hiddenBy, type TextField } from "./types.ts";
 
@@ -87,13 +87,17 @@ export function grant(
 export function Pane({
   pane,
   selection,
+  order,
   collections,
+  canTag,
   wish,
   onWish,
 }: {
   pane: RefObject<HTMLElement | null>;
   selection: Selection;
+  order: Order;
   collections: readonly CollectionRow[];
+  canTag: boolean;
   wish: Wish | null;
   onWish: (wish: Wish | null) => void;
 }) {
@@ -122,7 +126,12 @@ export function Pane({
         }
       }}
     >
-      {records.size > 1 ? (
+      {records.size > 1 && canTag ? (
+        <div className="pane-body">
+          <p>{item.many(records.size)}</p>
+          <TagsOfMany records={records} order={order} />
+        </div>
+      ) : records.size > 1 ? (
         <p className="empty">{item.many(records.size)}</p>
       ) : one === undefined || records.size === 0 ? (
         <p className="empty">{item.none}</p>
@@ -131,6 +140,7 @@ export function Pane({
           key={one}
           pane={pane}
           record={one}
+          chosen={records}
           collections={collections}
           wish={wish}
           onWish={onWish}
@@ -143,19 +153,27 @@ export function Pane({
 function Record({
   pane,
   record,
+  chosen,
   collections,
   wish,
   onWish,
 }: {
   pane: RefObject<HTMLElement | null>;
   record: RecordId;
+  chosen: ReadonlySet<RecordId>;
   collections: readonly CollectionRow[];
   wish: Wish | null;
   onWish: (wish: Wish | null) => void;
 }) {
   const desk = useDesk();
   const { client, row } = desk;
-  const [inner, setInner] = useState<RecordId | null>(null);
+  const [opened, setOpened] = useState<{
+    readonly record: RecordId;
+    readonly by: ReadonlySet<RecordId>;
+  } | null>(null);
+  const inner = opened?.by === chosen ? opened.record : null;
+  const setInner = (record: RecordId | null) =>
+    setOpened(record === null ? null : { record, by: chosen });
   const [had, setHad] = useState<RecordId | null>(null);
   const shown = inner ?? record;
   const answer = useAnswer(client, { ask: "record", library: row.library, record: shown });

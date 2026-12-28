@@ -182,7 +182,13 @@ interface Ordered {
   forget(): void;
 }
 
-export function ordered(look: Settled, at: ShownCopy, question: Order, orders: Orders): Ordered {
+export function ordered(
+  look: Settled,
+  at: ShownCopy,
+  question: Order,
+  orders: Orders,
+  isOfThisCommit = false,
+): Ordered {
   const { scope, tags, sort, down } = question;
   const words = runs(question.match);
   const list = JSON.stringify([at.copy, scope, tags, sort, down]);
@@ -198,7 +204,7 @@ export function ordered(look: Settled, at: ShownCopy, question: Order, orders: O
   const all = (isOfThisCommit: boolean) =>
     kept(list, isOfThisCommit, () => compute(look, at, question));
   if (words.length === 0) {
-    return { ...all(false), forget: () => orders.delete(list) };
+    return { ...all(isOfThisCommit), forget: () => orders.delete(list) };
   }
   const search = JSON.stringify([list, words]);
   const found = kept(search, true, () => {

@@ -96,6 +96,7 @@ export const texts = {
     purge: "Delete permanently",
     tooMany: (n: number) => `Delete at most ${n.toLocaleString("en")} entries at once.`,
     onlyItems: "A file or a note without an item cannot be in a collection.",
+    onlyItemsTag: "A file or a note without an item cannot have a tag.",
     actions: "Actions for the selection",
     refused: (n: number) =>
       `${notTaken(n)}. ${n === 1 ? "It is" : "They are"} kept under “Changes to decide”.`,
@@ -106,7 +107,7 @@ export const texts = {
       uncollect: (n: number) => `${count(n, "item")} removed from the collection`,
       purge: (n: number) => `${count(n, "entry", "entries")} deleted permanently`,
       colour: (tag: string) => `The colour of ${tag} is changed`,
-      renamed: (n: number, tag: string) =>
+      tagged: (n: number, tag: string) =>
         `${count(n, "item")} now ${n === 1 ? "has" : "have"} the tag ${tag}`,
       untagged: (n: number, tag: string) => `The tag ${tag} is taken off ${count(n, "item")}`,
       files: (n: number) => `${count(n, "file")} added`,
@@ -310,6 +311,23 @@ export const texts = {
       text: (tag: string, n: number) =>
         `“${tag}” is taken off ${count(n, "item")}, also in the trash. Its colour goes too.`,
       final: "Nothing remembers which items had it.",
+    },
+    uncollect: {
+      title: (n: number, name: string) => `Remove ${count(n, "item")} from “${name}”?`,
+      text: (n: number) =>
+        n === 1
+          ? "It stays in the library and in its other collections."
+          : "They stay in the library and in their other collections.",
+    },
+    shelf: {
+      title: (name: string) => `Move “${name}” to the trash?`,
+      inside: (n: number) =>
+        `${count(n, "collection")} inside it ${n === 1 ? "goes" : "go"} with it.`,
+      items: "The items in it stay in the library.",
+      hidden: (name: string) =>
+        `“${name}” is no longer among the collections. Nothing went to the trash.`,
+      changed: (name: string) =>
+        `The collections inside “${name}” changed. Nothing went to the trash.`,
     },
     purge: {
       title: (n: number, title: string) =>

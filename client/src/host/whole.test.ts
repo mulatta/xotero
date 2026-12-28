@@ -151,8 +151,8 @@ describe("a refused text of a note that the user goes on writing", () => {
 
   function editorOf({ client }: Tab, note: RecordId, text: string, base: Base) {
     const at = { client, library: groupId };
-    const saving = new Typing(noteText, cellOf(text, base), (doc, ...on) =>
-      saveText(at, note, htmlOf(treeOf(doc)), ...on),
+    const saving = new Typing(noteText, cellOf(text, base), (doc, base, settles) =>
+      saveText(at, note, htmlOf(treeOf(doc)), base, settles),
     );
     const live = client.watch({ ask: "record", library: groupId, record: note });
     const see = () => {

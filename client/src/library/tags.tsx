@@ -1,19 +1,23 @@
-import { type RefObject, useId, useRef, useState } from "react";
+import { type RefObject, useId, useMemo, useRef, useState } from "react";
+import type { RecordId } from "../api/generated.ts";
 import { unset } from "../host/tab.ts";
 import { useAnswer } from "../ui/live.ts";
-import { field, type Here, useIsRefused, useText, useTyping } from "../ui/typing.ts";
+import { field, type Here, type Kind, useIsRefused, useText, useTyping } from "../ui/typing.ts";
 import { useLast } from "./ask.ts";
 import { useChain } from "./chain.ts";
 import { useDesk } from "./desk.ts";
-import { cleaned, store } from "./edits.ts";
+import { cleaned, store, tagAll, told } from "./edits.ts";
 import { AboutAll, hasKept } from "./field.tsx";
-import { plain } from "./plain.ts";
+import { chosenOf, type Order } from "./list.tsx";
+import { plain, spaced } from "./plain.ts";
 import type { Shown } from "./shown.tsx";
 import { texts } from "./texts.ts";
 
 const OFFERED = 20;
 
 const nothing: Here<string> = { text: "here", value: "", base: unset, from: "own", kept: [] };
+
+export const tagText: Kind<string> = { ...field, replaces: false };
 
 export function Tags({ answer, isReadOnly }: { answer: Shown<"item">; isReadOnly: boolean }) {
   const { record: item, tags: cells } = answer;
@@ -69,6 +73,7 @@ export function Tags({ answer, isReadOnly }: { answer: Shown<"item">; isReadOnly
           id={`${item} tag`}
           held={held}
           isReadOnly={isReadOnly}
+          begin={() => null}
           add={(tag) => set(tag, true)}
           why={why}
           onTyped={() => setWhy(null)}
@@ -78,11 +83,44 @@ export function Tags({ answer, isReadOnly }: { answer: Shown<"item">; isReadOnly
   );
 }
 
-function AddTag({
+export function TagsOfMany({ records, order }: { records: ReadonlySet<RecordId>; order: Order }) {
+  const { client, row, say } = useDesk();
+  const heading = useId();
+  const input = useRef<HTMLInputElement>(null);
+  const id = useMemo(() => `${[...records].sort().join(" ")} tag`, [records]);
+  const at = { client, library: row.library };
+  const begin = () => chosenOf(client, order, records);
+  const add = async (tag: string, shown: ReturnType<typeof begin>) => {
+    const changed = await tagAll(at, await shown, tag);
+    if (changed.isUntaken) {
+      return changed.why;
+    }
+    say(told(changed, (n) => texts.act.done.tagged(n, spaced(tag, 60))));
+    return null;
+  };
+  return (
+    <section className="part" aria-labelledby={heading}>
+      <h3 id={heading}>{texts.tags.title}</h3>
+      <AddTag
+        input={input}
+        id={id}
+        held={[]}
+        isReadOnly={false}
+        begin={begin}
+        add={add}
+        why={null}
+        onTyped={() => {}}
+      />
+    </section>
+  );
+}
+
+function AddTag<D>({
   input,
   id,
   held,
   isReadOnly,
+  begin,
   add,
   why: stays,
   onTyped,
@@ -91,20 +129,33 @@ function AddTag({
   id: string;
   held: readonly string[];
   isReadOnly: boolean;
-  add: (tag: string) => Promise<string | null>;
+  begin: () => D;
+  add: (tag: string, draft: D) => Promise<string | null>;
   why: string | null;
   onTyped: () => void;
 }) {
   const { typed } = useDesk();
   const { tags: said } = texts;
   const known = useId();
-  const typing = useTyping(typed, id, field, nothing, async (words) => {
-    const tag = cleaned(words);
-    const why = tag === "" || held.includes(tag) ? null : await add(tag);
-    return why === null ? { away: [] } : { why };
-  });
+  const typing = useTyping(
+    typed,
+    id,
+    tagText,
+    nothing,
+    async (words, _base, _settles, draft: D) => {
+      const tag = cleaned(words);
+      const why = tag === "" || held.includes(tag) ? null : await add(tag, draft);
+      return why === null ? { away: [] } : { why };
+    },
+    begin,
+  );
   const words = useText(typing);
   const why = typing.get().why ?? stays;
+  const closeEmpty = () => {
+    if (typing.value === "") {
+      void typing.save();
+    }
+  };
   return (
     <>
       <form
@@ -125,13 +176,16 @@ function AddTag({
           readOnly={isReadOnly}
           onChange={({ target }) => {
             typing.change(target.value);
+            closeEmpty();
             onTyped();
           }}
           onBlur={() => void typing.save()}
           onKeyDown={(event) => {
-            if (isReadOnly && event.key === "Escape") {
+            const isOpen = isReadOnly || typing.get().isOpen;
+            if (isOpen && event.key === "Escape" && !event.nativeEvent.isComposing) {
               event.stopPropagation();
               typing.cancel();
+              closeEmpty();
             }
           }}
         />

@@ -104,10 +104,17 @@ export function Menu({
         onClose();
       }
     };
+    const scrolled = ({ target }: Event) => {
+      if (!menu.current?.contains(target as Node)) {
+        onClose();
+      }
+    };
     document.addEventListener("pointerdown", leave, true);
+    document.addEventListener("scroll", scrolled, true);
     window.addEventListener("resize", onClose);
     return () => {
       document.removeEventListener("pointerdown", leave, true);
+      document.removeEventListener("scroll", scrolled, true);
       window.removeEventListener("resize", onClose);
     };
   }, [toggle, onClose]);

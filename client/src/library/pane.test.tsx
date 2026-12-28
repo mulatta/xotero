@@ -14,6 +14,7 @@ import { field, type Here, type Kind, Texts, Typing } from "../ui/typing.ts";
 import { people } from "./creators.tsx";
 import { type Desk, DeskProvider } from "./desk.ts";
 import { lateEditor } from "./note-part.tsx";
+import { orderOf } from "./list.tsx";
 import { grant, Pane } from "./pane.tsx";
 import { only, opening } from "../ui/selection.ts";
 import { fieldsOf } from "./types.ts";
@@ -69,7 +70,9 @@ function paneWith(
       <Pane
         pane={{ current: null }}
         selection={only({ record: beta, index: 0 })}
+        order={orderOf(library, "all")}
         collections={[]}
+        canTag={false}
         wish={null}
         onWish={() => {}}
       />

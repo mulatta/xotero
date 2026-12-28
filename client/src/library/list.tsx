@@ -11,6 +11,7 @@ import {
   useState,
 } from "react";
 import type { LibraryId, RecordId } from "../api/generated.ts";
+import type { Chosen } from "../core/read/chosen.ts";
 import type { ItemRow, ListQuestion } from "../core/read/list.ts";
 import type { Scope } from "../core/scope.ts";
 import type { Client, Live } from "../host/tab.ts";
@@ -80,6 +81,94 @@ export function useOrder(client: Client, wanted: Order): Asked | null {
   );
   useEffect(() => void want(JSON.parse(key)), [want, key]);
   return shown;
+}
+
+export async function listedOf(
+  client: Client,
+  order: Order,
+  records: ReadonlySet<RecordId>,
+): Promise<ReadonlySet<RecordId>> {
+  const [first, ...others] = records;
+  if (first === undefined) {
+    return records;
+  }
+  const all = { ask: "ids", ...order, from: 0, to: Number.MAX_SAFE_INTEGER } as const;
+  const kept =
+    others.length === 0
+      ? (await ask(client, { ask: "place", ...order, record: first })) === null
+        ? []
+        : [first]
+      : (await ask(client, all)).filter((record) => records.has(record));
+  return kept.length === records.size ? records : new Set(kept);
+}
+
+async function narrowed(client: Client, order: Order, selection: Selection): Promise<Selection> {
+  const records = await listedOf(client, order, selection.records);
+  return records === selection.records ? selection : { ...selection, records };
+}
+
+export async function chosenOf(
+  client: Client,
+  order: Order,
+  records: ReadonlySet<RecordId>,
+): Promise<readonly Chosen[]> {
+  if (records.size === 0) {
+    return [];
+  }
+  const all = await ask(client, { ask: "chosen", ...order, records: [...records] });
+  return records.size === 1 ? all : all.filter(({ isListed }) => isListed);
+}
+
+const isSame = (one: ReadonlySet<RecordId>, other: ReadonlySet<RecordId>) =>
+  one.size === other.size && [...one].every((record) => other.has(record));
+
+export interface Entries extends Selection {
+  readonly hidden: ReadonlySet<RecordId>;
+}
+
+const none: ReadonlySet<RecordId> = new Set();
+
+export function useChosen(
+  client: Client,
+  order: Order,
+  selection: Selection,
+  changed: unknown,
+): Entries {
+  const key = JSON.stringify(order);
+  const { records } = selection;
+  const isSole = records.size < 2;
+  const sole = useMemo(() => ({ ...selection, hidden: none }), [selection]);
+  const [known, setKnown] = useState<Entries>(sole);
+  const asked = useRef({ records, key });
+  asked.current = { records, key };
+  useEffect(() => {
+    if (isSole) {
+      setKnown(sole);
+      return;
+    }
+    void listedOf(client, JSON.parse(key), records).then((listed) => {
+      const now = asked.current;
+      if (now.key === key && isSame(now.records, records)) {
+        const hidden = new Set([...records].filter((record) => !listed.has(record)));
+        setKnown((shown) =>
+          isSame(shown.records, listed) && isSame(shown.hidden, hidden)
+            ? shown
+            : { ...selection, records: listed, hidden },
+        );
+      }
+    });
+  }, [client, key, selection, changed]);
+  return isSole ? sole : known;
+}
+
+interface Dragged {
+  readonly records: readonly RecordId[];
+  readonly order: Order;
+}
+
+export function droppedOf(client: Client, data: string): Promise<readonly Chosen[]> {
+  const { records, order } = JSON.parse(data) as Dragged;
+  return chosenOf(client, order, new Set(records));
 }
 
 const idOf = (index: number) => `row-${index}`;
@@ -190,6 +279,7 @@ export function List({
   isBusy,
   name,
   selection,
+  entries,
   grid,
   isDraggable,
   onSelect,
@@ -207,6 +297,7 @@ export function List({
   isBusy: boolean;
   name: string;
   selection: Selection;
+  entries: Entries;
   grid: RefObject<HTMLTableElement | null>;
   isDraggable: boolean;
   onSelect: (selection: Selection) => void;
@@ -214,7 +305,7 @@ export function List({
   onFound: (row: Row) => void;
   onSort: (sort: Sort) => void;
   onOpen: (wish: Wish) => void;
-  onDelete: (selection: Selection) => unknown;
+  onDelete: (selection: Selection, chosen: readonly Chosen[]) => unknown;
   onMenu: (at: Point, selection: Selection) => void;
 }) {
   const known = useRef(new Map<number, RecordId>());
@@ -224,8 +315,8 @@ export function List({
   }, [selection]);
   const started = useRef(selection);
   const heard = useRef("");
-  const shownNow = useRef({ order, total, isBusy, onOpen, onDelete, onMenu });
-  shownNow.current = { order, total, isBusy, onOpen, onDelete, onMenu };
+  const shownNow = useRef({ order, total, isBusy, entries, onOpen, onDelete, onMenu });
+  shownNow.current = { order, total, isBusy, entries, onOpen, onDelete, onMenu };
   const turns = useRef<Promise<unknown>>(Promise.resolve());
   const keys = useRef(0);
   const held = useRef<(() => void)[]>([]);
@@ -271,35 +362,25 @@ export function List({
     placing.current = { record, place, heard, stop: place.subscribe(heard) };
   };
   const placeNow = () => placing.current?.place.get();
-  const listed = async (): Promise<Selection> => {
-    const now = latest.current;
-    const { order, total } = shownNow.current;
-    const [first, ...others] = now.records;
-    if (first === undefined) {
-      return now;
-    }
-    const kept =
-      others.length === 0
-        ? (await placeOf(first)) === null
-          ? []
-          : [first]
-        : (await ask(client, { ask: "ids", ...order, from: 0, to: total })).filter((record) =>
-            now.records.has(record),
-          );
-    return kept.length === now.records.size ? now : { ...now, records: new Set(kept) };
-  };
-  const follow = async () => {
+  const prune = async (): Promise<void> => {
     const { records, active } = latest.current;
-    await findActive(true);
-    if (active === null || active.index < 0) {
+    if (active !== null && active.index < 0) {
       return;
     }
-    const now = await listed();
-    if (latest.current.records === records && now.records !== records) {
-      const place = await placeOf(active.record);
-      if (latest.current.records === records && JSON.stringify(shownNow.current.order) === key) {
-        select({ ...now, active: place === null ? null : now.active });
-      }
+    const now = await narrowed(client, shownNow.current.order, latest.current);
+    const place = now.records === records || active === null ? null : await placeOf(active.record);
+    if (latest.current.records !== records) {
+      return prune();
+    }
+    if (now.records !== records && JSON.stringify(shownNow.current.order) === key) {
+      select({ ...now, active: place === null ? null : now.active });
+    }
+  };
+  const follow = async () => {
+    const { active } = latest.current;
+    await findActive(true);
+    if (active === null || active.index >= 0) {
+      await prune();
     }
   };
   const findActive = async (isRevealed: boolean) => {
@@ -451,36 +532,42 @@ export function List({
       inTurn(() => {
         const { active } = latest.current;
         if (active !== null) {
-          select(isCommand ? toggled(latest.current, active) : only(active));
+          select(
+            isCommand
+              ? toggled(latest.current, active, shownNow.current.entries.hidden)
+              : only(active),
+          );
         }
       });
     } else if (key === "Enter" && !shiftKey && !isCommand) {
       const isLatest = untilInput();
-      const opensSole = () => {
-        const record = soleOf(latest.current);
+      const opensSole = (picked: Selection) => {
+        const record = soleOf(picked);
         if (record !== null) {
           opens(record, isLatest);
         }
       };
       if (keys.current > 0) {
-        turns.current = turns.current.then(opensSole).catch(console.error);
+        turns.current = turns.current.then(() => opensSole(latest.current)).catch(console.error);
       } else {
-        opensSole();
+        opensSole(latest.current.records.size > 1 ? shownNow.current.entries : latest.current);
       }
     } else if (key === "Delete") {
-      act(async ({ onDelete }) => {
-        const chosen = await listed();
-        if (chosen.records.size > 0) {
-          select(chosen);
-          await onDelete(chosen);
+      act(async ({ order, onDelete }) => {
+        const picked = latest.current;
+        const chosen = await chosenOf(client, order, picked.records);
+        const listed = chosen.filter(({ isListed }) => isListed);
+        if (listed.length > 0) {
+          await onDelete(picked, listed);
         }
       });
     } else if (isMenuKey(event)) {
-      act(async ({ onMenu }) => {
-        const chosen = await listed();
-        const place = document.getElementById(idOf(chosen.active?.index ?? -1)) ?? grid.current;
-        if (place !== null) {
-          onMenu(belowOf(place), chosen);
+      act(async ({ order, onMenu }) => {
+        const picked = latest.current;
+        const listed = await listedOf(client, order, picked.records);
+        const place = document.getElementById(idOf(picked.active?.index ?? -1)) ?? grid.current;
+        if (place !== null && listed.size > 0) {
+          onMenu(belowOf(place), picked);
         }
       });
     } else {
@@ -495,7 +582,7 @@ export function List({
   };
   const click = (event: MouseEvent) => {
     if (event.detail < 2) {
-      started.current = latest.current;
+      started.current = shownNow.current.entries;
     }
     const row = rowOf(event);
     if (row === null) {
@@ -505,7 +592,8 @@ export function List({
     if (event.shiftKey) {
       inTurn(() => reach(row), false);
     } else {
-      select(event.ctrlKey || event.metaKey ? toggled(latest.current, row) : only(row));
+      const { hidden } = shownNow.current.entries;
+      select(event.ctrlKey || event.metaKey ? toggled(latest.current, row, hidden) : only(row));
     }
   };
   const open = (event: MouseEvent) => {
@@ -536,8 +624,9 @@ export function List({
       select(only(row));
     }
     const records = isInside ? [...selection.records] : [row.record];
+    const dragged: Dragged = { records, order: shownNow.current.order };
     event.dataTransfer.effectAllowed = "copyLink";
-    event.dataTransfer.setData(DRAGGED, JSON.stringify(records));
+    event.dataTransfer.setData(DRAGGED, JSON.stringify(dragged));
   };
 
   const [first, last] = blocks;
@@ -574,7 +663,15 @@ export function List({
               className={`line-${column}`}
               aria-sort={sort !== column ? "none" : down ? "descending" : "ascending"}
             >
-              <button type="button" onClick={() => onSort(column)}>
+              <button
+                type="button"
+                onClick={({ detail }) => {
+                  onSort(column);
+                  if (detail > 0) {
+                    grid.current?.focus({ preventScroll: true });
+                  }
+                }}
+              >
                 {texts.list[column]}
                 {sort === column && <span aria-hidden="true">{down ? "▾" : "▴"}</span>}
               </button>

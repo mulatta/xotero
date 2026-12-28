@@ -25,6 +25,7 @@ export const people: Kind<Creator[]> = {
     JSON.stringify(cleanedCreators(one) ?? one) === JSON.stringify(cleanedCreators(other) ?? other),
   follows: true,
   isTimed: false,
+  replaces: true,
 };
 
 const nameOf = ({ name, family, given }: Creator) =>

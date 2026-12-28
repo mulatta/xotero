@@ -1,12 +1,5 @@
 import type { LibraryId, RecordId } from "../../api/generated.ts";
-import {
-  type Cell,
-  cellsFrom,
-  cellsOf,
-  type RawCell,
-  type RawWrite,
-  writeColumns,
-} from "../cells.ts";
+import { type Cell, cellsOf, isTag, membersOf } from "../cells.ts";
 import type { Base } from "../command.ts";
 import type { Look } from "../db.ts";
 import { type LocalRecord, uuid } from "../ids.ts";
@@ -35,8 +28,6 @@ const holding = `from member m
   cross join record r on r.id = m.record
 where m.copy = ?`;
 
-const isTag = (name: string) => `${name} >= 'tag:' and ${name} < 'tag;'`;
-
 function tagged(look: Look, at: ShownCopy, { tag }: TaggedQuestion): Tagged {
   const rows = look.all<{ uid: Id; local: LocalRecord }>(
     `select r.uid, m.record as local ${holding} and m.name = ? order by m.record`,
@@ -48,25 +39,11 @@ function tagged(look: Look, at: ShownCopy, { tag }: TaggedQuestion): Tagged {
      group by m.name`,
     at.copy,
   );
-  const chosen = JSON.stringify(rows.map(({ local }) => local));
-  const cells = Map.groupBy(
-    look.all<RawCell & { record: LocalRecord }>(
-      `select c.record, c.name, c.value, c.version, c.number from json_each(?) i
-         cross join cell c on c.copy = ? and c.record = i.value and ${isTag("c.name")}`,
-      chosen,
-      at.copy,
-    ),
-    ({ record }) => record,
-  );
-  const writes = Map.groupBy(
-    look.all<RawWrite & { record: LocalRecord }>(
-      `select w.record, ${writeColumns} from json_each(?) i
-         cross join write w on w.record = i.value and ${isTag("w.cell")}
-         cross join edit d on d.seq = w.edit
-       where d.state in ('waiting', 'applied') order by w.edit`,
-      chosen,
-    ),
-    ({ record }) => record,
+  const of = membersOf(
+    look,
+    at,
+    rows.map(({ local }) => local),
+    isTag,
   );
   const colours = look.one<{ id: LocalRecord }>(
     "select id from record where library = ? and uid = ?",
@@ -76,16 +53,11 @@ function tagged(look: Look, at: ShownCopy, { tag }: TaggedQuestion): Tagged {
   const { names, cell } = cellsOf(look, at, colours ?? (0 as LocalRecord));
   return {
     items: rows.map(({ uid, local }) => {
-      const { seen, cell } = cellsFrom(at.rank, cells.get(local) ?? [], writes.get(local) ?? []);
-      const tags = seen.map(([name, version]) => [name.slice(4), { version } as Base] as const);
-      const held = seen.filter(([name]) => {
-        const shown = cell<boolean>(name);
-        return shown.text === "here" && shown.value === true;
-      });
+      const { members, held } = of(local);
       return {
         record: uuid<RecordId>(uid),
-        tags: new Map(tags),
-        held: new Set(held.map(([name]) => name.slice(4))),
+        tags: new Map([...members].map(([name, base]) => [name.slice(4), base])),
+        held: new Set([...held].map((name) => name.slice(4))),
       };
     }),
     holders: new Map(counted.map(({ tag, n }) => [tag, n])),

@@ -1,6 +1,7 @@
 export { query as account } from "./read/account.ts";
 export { query as annotations } from "./read/annotations.ts";
 export { query as cell } from "./read/cell.ts";
+export { query as chosen } from "./read/chosen.ts";
 export { query as collections } from "./read/collections.ts";
 export { query as creation } from "./read/creation.ts";
 export { query as family } from "./read/family.ts";

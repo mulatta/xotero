@@ -12,13 +12,19 @@ export type Stored =
   | { readonly away: readonly CommandId[] }
   | { readonly why: string };
 
-export type Store<V> = (value: V, base: Base, settles: readonly CommandId[]) => Promise<Stored>;
+export type Store<V, D = undefined> = (
+  value: V,
+  base: Base,
+  settles: readonly CommandId[],
+  draft: D,
+) => Promise<Stored>;
 
 export interface Kind<V, C = V> {
   read(cell: Here<C>): V;
   same(one: V, other: V): boolean;
   readonly follows: boolean;
   readonly isTimed: boolean;
+  readonly replaces: boolean;
 }
 
 export const field: Kind<string> = {
@@ -26,6 +32,7 @@ export const field: Kind<string> = {
   same: Object.is,
   follows: true,
   isTimed: false,
+  replaces: true,
 };
 
 export interface Refused<V> {
@@ -41,9 +48,18 @@ interface Ground<V> {
   readonly settles: readonly CommandId[];
 }
 
-type State<V> =
-  | { readonly at: "rest" }
-  | { readonly at: "typed" | "saving"; readonly value: V; readonly refused: Refused<V> | null };
+interface Draft<V, D> {
+  readonly value: V;
+  readonly opened: D;
+}
+
+interface Entry<V, D> extends Draft<V, D> {
+  readonly era: number;
+}
+
+interface Failed<V, D> extends Draft<V, D> {
+  readonly why: string;
+}
 
 export interface Shown {
   readonly isOpen: boolean;
@@ -55,21 +71,25 @@ export interface Shown {
 export const PAUSE = 1_000;
 export const LONGEST = 5_000;
 
-const rest = { at: "rest" } as const;
-
-export class Typing<V, C = V> {
-  store: Store<V>;
+export class Typing<V, C = V, D = undefined> {
+  store: Store<V, D>;
+  begin: () => D;
   readonly #kind: Kind<V, C>;
   #cell: Here<C>;
   #ground: Ground<V>;
-  #state: State<V> = rest;
+  #draft: Draft<V, D> | null = null;
+  #entries: readonly Entry<V, D>[] = [];
+  #failed: readonly Failed<V, D>[] = [];
+  #refused: Refused<V> | null = null;
+  #era = 0;
   #shown: Shown;
   #queue: Promise<void> = Promise.resolve();
   #clock: { readonly first: number; readonly timer: ReturnType<typeof setTimeout> } | null = null;
   readonly #changed = new Set<() => void>();
 
-  constructor(kind: Kind<V, C>, cell: Here<C>, store: Store<V>) {
+  constructor(kind: Kind<V, C>, cell: Here<C>, store: Store<V, D>, begin?: () => D) {
     this.store = store;
+    this.begin = begin ?? (() => undefined as D);
     this.#kind = kind;
     this.#cell = cell;
     this.#ground = this.#groundOf(cell);
@@ -83,11 +103,11 @@ export class Typing<V, C = V> {
   };
 
   get value(): V {
-    return this.#state.at === "rest" ? this.#ground.value : this.#state.value;
+    return (this.#draft ?? this.#entries.at(-1) ?? this.#ground).value;
   }
 
   get refused(): Refused<V> | null {
-    return this.#shown.why === null || this.#state.at === "rest" ? null : this.#state.refused;
+    return this.#shown.why === null ? null : this.#refused;
   }
 
   get canFollow(): boolean {
@@ -98,33 +118,46 @@ export class Typing<V, C = V> {
   see(cell: Here<C>): void {
     if (cell !== this.#cell) {
       this.#cell = cell;
-      this.#go(this.#state);
+      this.#go();
     }
   }
 
   follow(cell: Here<C>): void {
     this.#cell = cell;
     this.#ground = this.#groundOf(cell);
-    this.#go(rest);
+    this.#draft = null;
+    this.#entries = [];
+    this.#failed = [];
+    this.#era += 1;
+    this.#go();
   }
 
   change(value: V): void {
-    const now = this.#state;
-    this.#go(now.at === "rest" ? { at: "typed", value, refused: null } : { ...now, value });
+    const draft = this.#draft;
+    this.#draft = draft === null ? { value, opened: this.begin() } : { ...draft, value };
+    this.#go();
     if (this.#kind.isTimed) {
       this.#wind();
     }
   }
 
   cancel(): void {
-    const now = this.#state;
-    this.#go(now.at === "saving" ? { ...now, value: this.#ground.value } : rest);
+    const isSaving = this.#entries.length > 0;
+    this.#draft = isSaving ? { value: this.#ground.value, opened: this.begin() } : null;
+    this.#go();
   }
 
   save(): Promise<void> {
     clearTimeout(this.#clock?.timer);
     this.#clock = null;
-    this.#queue = this.#queue.then(() => this.#save());
+    const draft = this.#draft;
+    if (draft !== null) {
+      const entry = { ...draft, era: this.#era };
+      this.#draft = null;
+      this.#entries = [...this.#entries, entry];
+      this.#queue = this.#queue.then(() => this.#save(entry));
+      this.#go();
+    }
     return this.#queue;
   }
 
@@ -137,23 +170,31 @@ export class Typing<V, C = V> {
     const { isTimed, same } = this.#kind;
     const { value, own } = this.#ground;
     const { base, kept } = this.#cell;
-    const now = this.#state;
     const saves = own.slice(1);
-    const isOpen = now.at === "saving" || (now.at === "typed" && !same(now.value, value));
-    const refused = isOpen ? now.refused : null;
+    const isOpen = this.#draft !== null || this.#entries.length > 0;
+    const refused = isOpen ? this.#refused : null;
+    const isShown =
+      refused !== null && (isTimed ? !same(this.value, value) : same(this.value, refused.value));
     return {
       isOpen,
-      why: refused && (isTimed || same(this.value, refused.value)) ? refused.why : null,
+      why: isShown ? refused.why : null,
       isNewer: !own.includes(base.version),
       isKept: kept.some((id) => saves.includes(id)),
     };
   }
 
-  #go(state: State<V>): void {
-    if (state.at === "rest" && this.#kind.follows && this.#ground.cell !== this.#cell) {
-      this.#ground = this.#groundOf(this.#cell);
+  #go(): void {
+    const failed = this.#failed.at(-1);
+    if (this.#draft === null && this.#entries.length === 0 && failed !== undefined) {
+      this.#failed = this.#failed.slice(0, -1);
+      this.#draft = { value: failed.value, opened: failed.opened };
+      this.#refused = { value: failed.value, why: failed.why };
+    } else if (this.#draft === null && this.#entries.length === 0) {
+      this.#refused = null;
+      if (this.#kind.follows && this.#ground.cell !== this.#cell) {
+        this.#ground = this.#groundOf(this.#cell);
+      }
     }
-    this.#state = state;
     const next = this.#show();
     const before = this.#shown;
     if (
@@ -177,26 +218,29 @@ export class Typing<V, C = V> {
     this.#clock = { first, timer: setTimeout(() => void this.save(), due) };
   }
 
-  async #save(): Promise<void> {
-    const typed = this.#state;
-    if (typed.at !== "typed") {
+  async #save(entry: Entry<V, D>): Promise<void> {
+    if (entry.era !== this.#era) {
       return;
     }
-    const { same } = this.#kind;
-    const { value: sent, refused } = typed;
-    if (same(sent, this.#ground.value)) {
-      this.#go(rest);
+    if (this.#kind.same(entry.value, this.#ground.value)) {
+      this.#done(entry);
       return;
     }
-    this.#go({ at: "saving", value: sent, refused });
-    const answer = await this.#ask(sent);
-    const now = this.#state;
-    if (now.at !== "saving") {
+    const answer = await this.#ask(entry);
+    if (entry.era !== this.#era) {
       return;
     }
-    const { value } = now;
     if ("why" in answer) {
-      this.#go({ at: "typed", value, refused: { value: sent, why: answer.why } });
+      const { value, opened } = entry;
+      if (this.#draft === null && this.#entries.at(-1) === entry) {
+        this.#draft = { value, opened };
+        this.#refused = { value, why: answer.why };
+      } else if (this.#kind.replaces) {
+        this.#refused = { value, why: answer.why };
+      } else {
+        this.#failed = [...this.#failed, { value, opened, why: answer.why }];
+      }
+      this.#done(entry);
       return;
     }
     const isAway = "away" in answer;
@@ -206,17 +250,23 @@ export class Typing<V, C = V> {
     const isSeen = isAway || seen.includes(answer.base.version);
     this.#ground = {
       cell: isSeen ? null : this.#cell,
-      value: sent,
+      value: this.#kind.replaces ? entry.value : this.#ground.value,
       base: isAway ? base : answer.base,
       own: [...own, ...saves],
       settles: isAway ? answer.away : [],
     };
-    this.#go(same(value, sent) ? rest : { at: "typed", value, refused: null });
+    this.#refused = null;
+    this.#done(entry);
   }
 
-  async #ask(value: V): Promise<Stored> {
+  #done(entry: Entry<V, D>): void {
+    this.#entries = this.#entries.filter((one) => one !== entry);
+    this.#go();
+  }
+
+  async #ask({ value, opened }: Entry<V, D>): Promise<Stored> {
     try {
-      return await this.store(value, this.#ground.base, this.#ground.settles);
+      return await this.store(value, this.#ground.base, this.#ground.settles, opened);
     } catch (failure) {
       console.error(failure);
       return { why: shared.unsaved.failed };
@@ -386,15 +436,18 @@ export function watchTexts(client: Pick<Client, "typed">, page: Page): () => voi
   };
 }
 
-export function useTyping<V, C>(
+export function useTyping<V, C, D = undefined>(
   texts: Texts,
   key: string,
   kind: Kind<V, C>,
   cell: Here<C>,
-  store: Store<V>,
-): Typing<V, C> {
-  const typing = useMemo(() => texts.of(key, () => new Typing(kind, cell, store)), [texts, key]);
+  store: Store<V, D>,
+  begin?: () => D,
+): Typing<V, C, D> {
+  const make = () => new Typing(kind, cell, store, begin);
+  const typing = useMemo(() => texts.of(key, make), [texts, key]);
   typing.store = store;
+  typing.begin = begin ?? typing.begin;
   useLayoutEffect(() => typing.see(cell), [typing, cell]);
   useEffect(
     () => () => {

@@ -11,6 +11,7 @@ export interface Desk {
   readonly typed: Texts;
   dialog(node: ReactNode): void;
   close(): void;
+  hasDialog(): boolean;
   menu(at: Point, label: string, choices: readonly Choice[]): void;
   say(text: string | null): void;
   show(record: RecordId): void;

@@ -9,6 +9,7 @@ import { live } from "../../test/situations.ts";
 import { only } from "../ui/selection.ts";
 import { Texts } from "../ui/typing.ts";
 import { type Desk, DeskProvider } from "./desk.ts";
+import { orderOf } from "./list.tsx";
 import { Pane } from "./pane.tsx";
 import { texts } from "./texts.ts";
 import { fieldsOf } from "./types.ts";
@@ -62,7 +63,9 @@ test("the bar counts a new relation while its list waits, also after an empty li
       <Pane
         pane={{ current: null }}
         selection={only({ record: item, index: 0 })}
+        order={orderOf(library, "all")}
         collections={[]}
+        canTag={false}
         wish={null}
         onWish={() => {}}
       />

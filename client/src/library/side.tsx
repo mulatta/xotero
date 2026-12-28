@@ -1,5 +1,7 @@
 import { type DragEvent, type KeyboardEvent, type RefObject, useRef, useState } from "react";
 import type { Commands, RecordId } from "../api/generated.ts";
+import type { CellOfRecord } from "../core/read/cell.ts";
+import type { Chosen } from "../core/read/chosen.ts";
 import type { RecordAnswer } from "../core/read/record.ts";
 import type { TagRow } from "../core/read/tags.ts";
 import type { CollectionRow, Scope } from "../core/scope.ts";
@@ -11,20 +13,28 @@ import { stepOf } from "../ui/selection.ts";
 import { shared } from "../ui/texts.ts";
 import { ask, useLast } from "./ask.ts";
 import { useDesk } from "./desk.ts";
-import { DeleteTagDialog, NameDialog, PickCollection, RenameTagDialog } from "./dialogs.tsx";
+import {
+  DeleteTagDialog,
+  NameDialog,
+  PickCollection,
+  RenameTagDialog,
+  SureDialog,
+} from "./dialogs.tsx";
 import {
   belowOf,
   cleaned,
   createCollection,
   removeTag,
   retold,
+  type Shelved,
   store,
+  tagAll,
   told,
-  trash,
+  trashShelf,
   whyOf,
 } from "./edits.ts";
 import { useKeptFocus } from "./focus.ts";
-import { DRAGGED } from "./list.tsx";
+import { DRAGGED, droppedOf } from "./list.tsx";
 import { plain, spaced, whole } from "./plain.ts";
 import { texts } from "./texts.ts";
 
@@ -84,7 +94,7 @@ export function Side({
   tags: readonly string[];
   onScope: (scope: Scope) => void;
   onTags: (tags: readonly string[]) => void;
-  onCollect: (records: readonly RecordId[], collection: RecordId, name: string) => unknown;
+  onCollect: (chosen: readonly Chosen[], collection: RecordId, name: string) => unknown;
 }) {
   const { side } = texts;
   return (
@@ -119,7 +129,7 @@ function Collections({
   rows: readonly CollectionRow[];
   scope: Scope | null;
   onScope: (scope: Scope) => void;
-  onCollect: (records: readonly RecordId[], collection: RecordId, name: string) => unknown;
+  onCollect: (chosen: readonly Chosen[], collection: RecordId, name: string) => unknown;
 }) {
   const desk = useDesk();
   const { client, row: library } = desk;
@@ -129,6 +139,8 @@ function Collections({
   const [open, setOpen] = useState<ReadonlySet<RecordId>>(new Set());
   const [stop, setStop] = useState<RecordId | null>(null);
   const [over, setOver] = useState<RecordId | "top" | null>(null);
+  const shown = useRef({ scope, onScope });
+  shown.current = { scope, onScope };
   const nodes = nodesOf(rows, open);
   const tabbed = nodes.some(({ row }) => row.record === stop) ? stop : nodes[0]?.row.record;
 
@@ -140,6 +152,13 @@ function Collections({
       next.delete(record);
     }
     setOpen(next);
+    const chosen =
+      typeof scope === "object" && scope !== null && "collection" in scope
+        ? scope.collection
+        : null;
+    if (!isOpen && chosen !== null && chosen !== record && belowOf(rows, record).has(chosen)) {
+      onScope({ collection: record });
+    }
   };
   const focus = (record: RecordId | undefined) =>
     setTimeout(() => tree.current?.querySelector<HTMLElement>(`[data-stop="${record}"]`)?.focus());
@@ -218,24 +237,32 @@ function Collections({
       />,
     );
   };
-  const remove = async ({ record }: CollectionRow) => {
+  const remove = async (
+    { record }: CollectionRow,
+    gone: ReadonlySet<RecordId>,
+    read: Promise<readonly CellOfRecord[]>,
+  ): Promise<Shelved> => {
     const isStill = untilInput();
     const index = nodes.findIndex(({ row }) => row.record === record);
-    const gone = belowOf(rows, record);
     const next = nodes.slice(index).find(({ row }) => !gone.has(row.record)) ?? nodes[index - 1];
-    const changed = await trash(at, [record], true);
+    const shelved = await trashShelf(at, record, gone, await read);
+    if (shelved.is !== "trashed") {
+      return shelved;
+    }
+    const { changed } = shelved;
     desk.say(told(changed, texts.act.done.trash));
-    if (changed.why === null) {
+    if (changed.count > 0) {
+      const { scope: now, onScope: go } = shown.current;
       if (
-        typeof scope === "object" &&
-        scope !== null &&
-        "collection" in scope &&
-        gone.has(scope.collection)
+        typeof now === "object" &&
+        now !== null &&
+        "collection" in now &&
+        gone.has(now.collection)
       ) {
-        onScope("all");
+        go("all");
       }
       if (!isStill()) {
-        return;
+        return shelved;
       }
       if (next === undefined) {
         desk.toList();
@@ -243,12 +270,43 @@ function Collections({
         focus(next.row.record);
       }
     }
+    return shelved;
+  };
+  const askToRemove = (row: CollectionRow, listed: readonly CollectionRow[] = rows) => {
+    const said = texts.ask.shelf;
+    const { record } = row;
+    const gone = belowOf(listed, record);
+    const read = ask(client, {
+      ask: "cell",
+      library: at.library,
+      records: [record],
+      cell: "trashed",
+    });
+    const name = plain(row.name, 80) || texts.list.untitled;
+    const confirm = async () => {
+      const shelved = await remove(row, gone, read);
+      if (shelved.is === "hidden") {
+        desk.say(said.hidden(name));
+      } else if (shelved.is === "changed" && desk.hasDialog()) {
+        desk.say(said.changed(name));
+      } else if (shelved.is === "changed") {
+        askToRemove(shelved.row, shelved.rows);
+      }
+    };
+    desk.dialog(
+      <SureDialog
+        title={said.title(name)}
+        lines={[...(gone.size > 1 ? [said.inside(gone.size - 1)] : []), said.items]}
+        confirm={side.remove}
+        onConfirm={confirm}
+      />,
+    );
   };
   const choicesOf = (row: CollectionRow): Choice[] => [
     { label: side.newBelow, run: () => create(row.record) },
     { label: side.rename, run: () => void rename(row) },
     { label: side.move, run: () => move(row) },
-    { label: side.remove, run: () => void remove(row) },
+    { label: side.remove, run: () => askToRemove(row) },
   ];
   const showMenu = (row: CollectionRow, at: Element) => {
     const name = plain(row.name) || texts.list.untitled;
@@ -267,7 +325,7 @@ function Collections({
     } else if (event.key === "F2" && library.rights.records) {
       void rename(row);
     } else if (event.key === "Delete" && library.rights.records) {
-      void remove(row);
+      askToRemove(row);
     } else if (isMenuKey(event) && library.rights.records) {
       showMenu(row, event.currentTarget);
     } else {
@@ -289,7 +347,7 @@ function Collections({
     const records = event.dataTransfer.getData(DRAGGED);
     const shelf = event.dataTransfer.getData(SHELF);
     if (records !== "" && target !== null) {
-      onCollect(JSON.parse(records), target.record, plain(target.name));
+      onCollect(await droppedOf(client, records), target.record, plain(target.name));
     } else if (shelf !== "") {
       desk.say(await put(shelf as RecordId, target?.record ?? null));
     }
@@ -367,7 +425,7 @@ function Collections({
               <span
                 aria-hidden="true"
                 className={hasMore ? "twist" : "twist twist-none"}
-                data-open={isOpen}
+                data-open={hasMore && isOpen}
                 onClick={(event) => {
                   if (hasMore) {
                     event.stopPropagation();
@@ -458,6 +516,19 @@ function Tags({
   const all = shownTags(rows, chosen, words);
   const shown = listed(all, chosen);
   const tabbed = shown.some(({ tag }) => tag === stop) ? stop : shown[0]?.tag;
+  const [over, setOver] = useState<string | null>(null);
+  const canDrop = (event: DragEvent) =>
+    library.rights.records && event.dataTransfer.types.includes(DRAGGED);
+  const drop = async (event: DragEvent, tag: string) => {
+    setOver(null);
+    if (!canDrop(event)) {
+      return;
+    }
+    event.preventDefault();
+    const chosen = await droppedOf(client, event.dataTransfer.getData(DRAGGED));
+    const changed = await tagAll({ client, library: library.library }, chosen, tag);
+    desk.say(told(changed, (n) => texts.act.done.tagged(n, spaced(tag, 60))));
+  };
 
   const paint = async ({ tag, color }: TagRow, value: Commands["tag.color"]["color"]) => {
     if (color.text === "here") {
@@ -551,7 +622,10 @@ function Tags({
           const isChosen = chosen.includes(tag);
           const name = spaced(tag, 200);
           return (
-            <div key={tag} className="side-row tag-row">
+            <div
+              key={tag}
+              className={over === tag ? "side-row tag-row drop-now" : "side-row tag-row"}
+            >
               <button
                 type="button"
                 data-stop={tag}
@@ -579,6 +653,14 @@ function Tags({
                     showActions(row, event.currentTarget);
                   }
                 }}
+                onDragOver={(event) => {
+                  if (canDrop(event)) {
+                    event.preventDefault();
+                    setOver(tag);
+                  }
+                }}
+                onDragLeave={() => setOver(null)}
+                onDrop={(event) => void drop(event, tag)}
               >
                 <Swatch colour={colourOf(row)} />
                 <bdi className="side-name" title={spaced(tag)}>

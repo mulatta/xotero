@@ -27,8 +27,10 @@ import {
   renamingOf,
   saveText,
   store,
+  tagAll,
   told,
   trash,
+  trashShelf,
   whyOf,
 } from "./edits.ts";
 import { SLICE } from "../ui/slices.ts";
@@ -44,9 +46,10 @@ const cell = (value: unknown, base = none): Cell<unknown> => ({
 });
 
 function opened(
-  cells: readonly CellOfRecord[] = [],
+  cells: readonly (CellOfRecord & { readonly name?: string })[] = [],
   answers: Partial<Client> = {},
   below: Record<RecordId, readonly RecordId[]> = {},
+  shelves: readonly CollectionRow[] = [],
 ) {
   const batches: Draft[][] = [];
   const attached: string[] = [];
@@ -59,12 +62,18 @@ function opened(
     watch: (question: Question) =>
       live(
         question.ask === "cell"
-          ? question.records.flatMap((asked) => cells.filter(({ record }) => record === asked))
+          ? question.records.flatMap((asked) =>
+              cells.filter(
+                ({ record, name = question.cell }) => record === asked && name === question.cell,
+              ),
+            )
           : question.ask === "family"
             ? question.records.flatMap((record) =>
                 [...(below[record] ?? []), record].map((record) => ({ record })),
               )
-            : undefined,
+            : question.ask === "collections"
+              ? [...shelves]
+              : undefined,
       ),
     edit: async (_: unknown, drafts: Draft[]): Promise<Saved> => {
       batches.push(drafts);
@@ -157,18 +166,163 @@ describe("a change of many records", () => {
     expect(edit).toHaveBeenCalledTimes(1);
   });
 
+  const chosen = (n: number, kind: Kind, members: [string, Base][] = [], held: string[] = []) => ({
+    ...{ record: recordId(n), kind, isListed: true },
+    ...{ members: new Map(members), held: new Set(held) },
+  });
+
   test("puts only items into a collection", async () => {
     const kinds: Kind[] = ["item", "note", "attachment"];
     const { at, batches } = opened(
       kinds.map((kind, n) => ({ record: recordId(n + 1), kind, cell: cell(null) })),
     );
-    expect(await collect(at, [1, 2, 3].map(recordId), recordId(9), true)).toEqual({
+    const all = kinds.map((kind, n) => chosen(n + 1, kind));
+    expect(await collect(at, all, recordId(9), true)).toEqual({
       count: 1,
       refused: 0,
       why: expect.stringContaining("cannot be in a collection"),
     });
-    expect(await collect(at, [recordId(1)], recordId(9), true)).toMatchObject({ why: null });
+    expect(await collect(at, [chosen(1, "item")], recordId(9), true)).toMatchObject({ why: null });
     expect(batches[0]).toMatchObject([{ item: recordId(1), collection: recordId(9) }]);
+  });
+
+  test("gives a tag to the items that lack it when it is stored, on the bases of the tags it began with", async () => {
+    const [removed, other, held, newer] = ["r", "o", "h", "n"].map(
+      (version) => ({ version }) as unknown as Base,
+    ) as [Base, Base, Base, Base];
+    const items = [
+      chosen(1, "item", [["tag:snow", other]]),
+      chosen(2, "item", [
+        ["tag:snow", other],
+        ["tag:ice", removed],
+      ]),
+      chosen(3, "item", [["tag:ice", held]], ["tag:ice"]),
+      chosen(4, "note"),
+      chosen(5, "attachment"),
+      chosen(6, "item"),
+    ];
+    const now = (n: number, kind: Kind, name: string, value: unknown, base = none) => ({
+      ...{ record: recordId(n), kind, name },
+      cell: cell(value, base),
+    });
+    const { at, batches } = opened([
+      ...[1, 2, 3, 6].map((n) => now(n, "item", "tag:snow", true, other)),
+      now(1, "item", "tag:ice", null),
+      now(2, "item", "tag:ice", false, newer),
+      now(3, "item", "tag:ice", true, held),
+      now(4, "note", "tag:ice", null),
+      now(5, "attachment", "tag:ice", null),
+      now(6, "item", "tag:ice", true, newer),
+    ]);
+    expect(await tagAll(at, items, "ice")).toEqual({
+      count: 2,
+      refused: 0,
+      why: texts.act.onlyItemsTag,
+      isUntaken: false,
+    });
+    expect(batches).toEqual([
+      [
+        { type: "item.tag", item: recordId(1), tag: "ice", present: true, base: none },
+        { type: "item.tag", item: recordId(2), tag: "ice", present: true, base: removed },
+      ],
+    ]);
+    expect(await tagAll(at, [chosen(1, "item")], "ice")).toMatchObject({ why: null });
+  });
+
+  test("says when the device took none of a tag", async () => {
+    const one = chosen(1, "item");
+    const edit = async (): Promise<Saved> => ({ saved: false, why: "disk full" });
+    const { at } = opened([{ ...one, cell: cell(null) }], { edit });
+    expect(await tagAll(at, [one], "ice")).toMatchObject({ count: 0, isUntaken: true });
+    const { at: notes } = opened([], { edit });
+    const note = { ...one, kind: "note" as const };
+    expect(await tagAll(notes, [note], "ice")).toMatchObject({ count: 0, isUntaken: false });
+  });
+
+  test("files and unfiles items on the bases of their memberships when the action began", async () => {
+    const [one, two, newer] = ["a", "b", "n"].map(
+      (version) => ({ version }) as unknown as Base,
+    ) as [Base, Base, Base];
+    const name = `collection:${recordId(9)}`;
+    const began = [
+      chosen(1, "item", [[name, one]], [name]),
+      chosen(2, "item", [[name, two]]),
+      chosen(3, "item", [[name, two]], [name]),
+      chosen(4, "note", [[name, one]], [name]),
+    ];
+    const now = (n: number, value: boolean) => ({
+      ...{ record: recordId(n), kind: n === 4 ? ("note" as const) : ("item" as const) },
+      cell: cell(value, newer),
+    });
+    const { at, batches } = opened([now(1, true), now(2, true), now(3, false), now(4, true)]);
+    expect(await collect(at, began, recordId(9), false)).toEqual({
+      count: 2,
+      refused: 0,
+      why: null,
+    });
+    const out = { type: "item.collect", collection: recordId(9), present: false } as const;
+    expect(batches).toEqual([
+      [
+        { ...out, item: recordId(1), base: one },
+        { ...out, item: recordId(2), base: two },
+      ],
+    ]);
+    batches.length = 0;
+    expect(await collect(at, began, recordId(9), true)).toMatchObject({ count: 1 });
+    expect(batches).toEqual([[{ ...out, present: true, item: recordId(3), base: two }]]);
+  });
+
+  const shelf = (n: number, parent: number | null): CollectionRow => ({
+    record: recordId(n),
+    parent: parent === null ? null : recordId(parent),
+    name: `${n}`,
+  });
+
+  test("puts a collection into the trash on the base that its question read", async () => {
+    const [old, newer] = ["o", "n"].map((version) => ({ version }) as unknown as Base) as [
+      Base,
+      Base,
+    ];
+    const read = { record: recordId(1), kind: "collection" as const, cell: cell(null, old) };
+    const shelves = [shelf(1, null), shelf(2, 1)];
+    const gone = belowOf(shelves, recordId(1));
+    const { at, batches } = opened([{ ...read, cell: cell(false, newer) }], {}, {}, shelves);
+    const trashed = (changed: object) => ({ is: "trashed", changed });
+    expect(await trashShelf(at, recordId(1), gone, [read])).toEqual(
+      trashed({ count: 1, refused: 0, why: null }),
+    );
+    expect(await trashShelf(at, recordId(1), gone, [{ ...read, cell: cell(true, old) }])).toEqual(
+      trashed({ count: 0, refused: 0, why: null }),
+    );
+    expect(await trashShelf(at, recordId(3), new Set([recordId(3)]), [read])).toEqual({
+      is: "hidden",
+    });
+    expect(batches).toEqual([
+      [{ type: "record.trash", record: recordId(1), trashed: true, base: old }],
+    ]);
+  });
+
+  test("looks at the collections inside one again when the edits before it end", async () => {
+    const read = { record: recordId(1), kind: "collection" as const, cell: cell(null) };
+    const item = { record: recordId(5), kind: "item" as const, cell: cell(null) };
+    const shelves = [shelf(1, null), shelf(2, 1), shelf(3, null)];
+    const gone = belowOf(shelves, recordId(1));
+    const gate = Promise.withResolvers<void>();
+    const batches: Draft[][] = [];
+    const edit = async (_: unknown, drafts: Draft[]): Promise<Saved> => {
+      batches.push(drafts);
+      await gate.promise;
+      return { saved: true, fates: [] };
+    };
+    const { at } = opened([read, item], { edit }, {}, shelves);
+    const before = trash(at, [recordId(5)], true);
+    const shelved = trashShelf(at, recordId(1), gone, [read]);
+    await new Promise((done) => setTimeout(done));
+    shelves.splice(0, shelves.length, shelf(1, null), shelf(2, null), shelf(3, 1));
+    gate.resolve();
+    await before;
+    expect(await shelved).toEqual({ is: "changed", row: shelf(1, null), rows: shelves });
+    expect(batches.flat().map(({ type }) => type)).toEqual(["record.trash"]);
   });
 
   test("goes out in parts, so that other edits come between, and stops at a full disk", async () => {

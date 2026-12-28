@@ -96,3 +96,46 @@ export function cellsOf(
     ),
   );
 }
+
+export const isTag = (name: string) => `${name} >= 'tag:' and ${name} < 'tag;'`;
+const isMember = (name: string) =>
+  `(${isTag(name)} or ${name} >= 'collection:' and ${name} < 'collection;')`;
+
+export function membersOf(
+  look: Look,
+  at: ShownCopy,
+  records: readonly LocalRecord[],
+  named = isMember,
+) {
+  const chosen = JSON.stringify(records);
+  const cells = Map.groupBy(
+    look.all<RawCell & { record: LocalRecord }>(
+      `select c.record, c.name, c.value, c.version, c.number from json_each(?) i
+         cross join cell c on c.copy = ? and c.record = i.value and ${named("c.name")}`,
+      chosen,
+      at.copy,
+    ),
+    ({ record }) => record,
+  );
+  const writes = Map.groupBy(
+    look.all<RawWrite & { record: LocalRecord }>(
+      `select w.record, ${writeColumns} from json_each(?) i
+         cross join write w on w.record = i.value and ${named("w.cell")}
+         cross join edit d on d.seq = w.edit
+       where d.state in ('waiting', 'applied') order by w.edit`,
+      chosen,
+    ),
+    ({ record }) => record,
+  );
+  return (local: LocalRecord) => {
+    const { seen, cell } = cellsFrom(at.rank, cells.get(local) ?? [], writes.get(local) ?? []);
+    const held = seen.filter(([name]) => {
+      const shown = cell<boolean>(name);
+      return shown.text === "here" && shown.value === true;
+    });
+    return {
+      members: new Map(seen.map(([name, version]) => [name, { version } as Base])),
+      held: new Set(held.map(([name]) => name)),
+    };
+  };
+}

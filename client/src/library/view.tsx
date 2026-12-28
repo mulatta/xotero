@@ -1,6 +1,7 @@
 import { type DragEvent, type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { itemTypes, limits, type RecordId } from "../api/generated.ts";
+import type { Chosen } from "../core/read/chosen.ts";
 import type { LibraryRow } from "../core/read/libraries.ts";
 import type { Scope } from "../core/scope.ts";
 import type { Client, Found } from "../host/tab.ts";
@@ -13,7 +14,7 @@ import { shared } from "../ui/texts.ts";
 import { textsOf } from "../ui/typing.ts";
 import { ask } from "./ask.ts";
 import { type Desk, DeskProvider } from "./desk.ts";
-import { LinkDialog, PickCollection, PurgeDialog } from "./dialogs.tsx";
+import { LinkDialog, PickCollection, PurgeDialog, SureDialog } from "./dialogs.tsx";
 import {
   addFiles,
   type Changed,
@@ -26,7 +27,7 @@ import {
 } from "./edits.ts";
 import { AddByIdentifier, AddFromFile, type Adding } from "./incoming.tsx";
 import { lateReader } from "../reader/dialog.tsx";
-import { List, type Order, orderOf, type Sort, useOrder } from "./list.tsx";
+import { chosenOf, List, type Order, orderOf, type Sort, useChosen, useOrder } from "./list.tsx";
 import { whyNot } from "./may.ts";
 import { ExportDialog } from "./outgoing.tsx";
 import { lateEditor } from "./note-part.tsx";
@@ -60,6 +61,7 @@ interface InFiles {
 }
 
 type Act = Choice & { readonly icon?: "trash" | "restore" };
+type Work = (picked: Selection, chosen: readonly Chosen[]) => unknown;
 
 const first: Look = { scope: "all", tags: [], match: "", sort: "title", down: false };
 const encoder = new TextEncoder();
@@ -103,7 +105,12 @@ export function LibraryView({
   const [selection, setSelection] = useState<Selection>(nothing);
   const latest = useRef(selection);
   latest.current = selection;
-  const [dialog, setDialog] = useState<ReactNode>(null);
+  const [dialog, showDialog] = useState<ReactNode>(null);
+  const opened = useRef<ReactNode>(null);
+  const setDialog = (node: ReactNode) => {
+    opened.current = node;
+    showDialog(node);
+  };
   const [menu, setMenu] = useState<{ at: Point; label: string; choices: readonly Choice[] } | null>(
     null,
   );
@@ -131,8 +138,9 @@ export function LibraryView({
   });
   const asked = useOrder(client, wanted);
   const order = asked?.order ?? wanted;
-  const total =
-    useAnswer(client, { ask: "list", ...order, from: 0, to: 0 })?.total ?? asked?.total ?? null;
+  const counted = useAnswer(client, { ask: "list", ...order, from: 0, to: 0 });
+  const total = counted?.total ?? asked?.total ?? null;
+  const shown = useChosen(client, order, selection, counted);
   const isBusy = JSON.stringify(order) !== JSON.stringify(wanted) || total === null;
   const isEmpty = total === 0 && !isBusy;
   useEffect(() => {
@@ -150,7 +158,11 @@ export function LibraryView({
   };
   const go = (scope: Scope) => {
     setSelection(nothing);
-    change({ scope });
+    const isElsewhere = found !== null || JSON.stringify(scope) !== JSON.stringify(look.scope);
+    if (isElsewhere) {
+      setTypedWords("");
+    }
+    change(isElsewhere ? { scope, match: "", tags: [] } : {});
   };
   const show = (record: RecordId) => setSelection(only({ record, index: -1 }));
   const desk: Desk = useMemo(
@@ -160,6 +172,7 @@ export function LibraryView({
       typed,
       dialog: setDialog,
       close: () => setDialog(null),
+      hasDialog: () => opened.current !== null,
       menu: (at, label, choices) => setMenu({ at, label, choices }),
       say,
       show,
@@ -189,6 +202,10 @@ export function LibraryView({
   const wholeName = whole(label ?? shelfName ?? "") || list.untitled;
 
   const tell = (changed: Changed, done: (n: number) => string) => say(told(changed, done));
+  const goneOf = (picked: Selection, chosen: readonly Chosen[]): Selection => ({
+    ...picked,
+    records: new Set(chosen.map(({ record }) => record)),
+  });
   const afterRemoval = async ({ active, records }: Selection): Promise<RecordId | null> => {
     if (active === null) {
       return null;
@@ -201,13 +218,14 @@ export function LibraryView({
     return next ?? (await part(from - records.size - 1, from)).findLast(stays) ?? null;
   };
   const removing = async (
+    picked: Selection,
     gone: Selection,
     work: (records: readonly RecordId[]) => Promise<Changed>,
     done: (n: number) => string,
   ) => {
     const next = await afterRemoval(gone);
     const changed = await work([...gone.records]);
-    if (latest.current.records === gone.records) {
+    if (latest.current.records === picked.records) {
       if (changed.why === null) {
         setSelection(next === null ? nothing : only({ record: next, index: -1 }));
       }
@@ -215,84 +233,115 @@ export function LibraryView({
     }
     tell(changed, done);
   };
-  const setTrashed = (gone: Selection, trashed: boolean) =>
-    removing(
-      gone,
-      (records) => trash(at, records, trashed),
-      trashed ? act.done.trash : act.done.restore,
-    );
-  const askToPurge = (gone: Selection) =>
-    gone.records.size > PURGED
-      ? say(act.tooMany(PURGED))
-      : setDialog(
-          <PurgeDialog
-            records={[...gone.records]}
-            onPurge={(work) => removing(gone, work, act.done.purge)}
-          />,
-        );
-  const collectInto = async (records: readonly RecordId[], collection: RecordId) => {
-    const { count, why } = await collect(at, records, collection, true);
+  const setTrashed =
+    (trashed: boolean): Work =>
+    async (picked, chosen) => {
+      const done = trashed ? act.done.trash : act.done.restore;
+      const work = (records: readonly RecordId[]) => trash(at, records, trashed);
+      await removing(picked, goneOf(picked, chosen), work, done);
+    };
+  const askToPurge: Work = (picked, chosen) => {
+    const gone = goneOf(picked, chosen);
+    if (gone.records.size > PURGED) {
+      say(act.tooMany(PURGED));
+    } else {
+      setDialog(
+        <PurgeDialog
+          records={[...gone.records]}
+          onPurge={(work) => removing(picked, gone, work, act.done.purge)}
+        />,
+      );
+    }
+  };
+  const collectInto = async (chosen: readonly Chosen[], collection: RecordId) => {
+    const { count, refused, why } = await collect(at, chosen, collection, true);
     const name = collections.find(({ record }) => record === collection)?.name ?? "";
     const done = (shown: string) => act.done.collect(count, shown || list.untitled);
+    const rest = told({ count: 0, refused, why }, () => "");
     say(
       count === 0 ? (
-        why
+        rest
       ) : (
         <>
           <span className="confirmed" title={done(whole(name))}>
             {done(plain(name))}
           </span>
-          {why}
+          {rest}
         </>
       ),
     );
   };
-  const askForCollection = ({ records }: Selection) =>
+  const uncollect =
+    (collection: RecordId): Work =>
+    async (picked, chosen) => {
+      const work = () => collect(at, chosen, collection, false);
+      await removing(picked, goneOf(picked, chosen), work, act.done.uncollect);
+    };
+  const askToUncollect =
+    (collection: RecordId): Work =>
+    (picked, chosen) => {
+      const gone = goneOf(picked, chosen);
+      setDialog(
+        <SureDialog
+          title={texts.ask.uncollect.title(
+            gone.records.size,
+            plain(shelfName ?? "", 80) || list.untitled,
+          )}
+          lines={[texts.ask.uncollect.text(gone.records.size)]}
+          confirm={act.uncollect}
+          onConfirm={() =>
+            removing(picked, gone, () => collect(at, chosen, collection, false), act.done.uncollect)
+          }
+        />,
+      );
+    };
+  const askForCollection = (picked: Selection) => {
+    const chosen = chosenOf(client, order, picked.records);
     setDialog(
       <PickCollection
         title={act.collect}
         confirm={texts.ask.add}
         rows={collections}
-        onPick={(collection) =>
-          collection === null ? undefined : collectInto([...records], collection)
+        onPick={async (collection) =>
+          collection === null ? undefined : collectInto(await chosen, collection)
         }
       />,
     );
+  };
   const askToExport = () =>
     setDialog(
       <ExportDialog
-        chosen={[...selection.records]}
+        chosen={[...shown.records]}
         shelf={shelf === null ? null : { record: shelf, name: plain(shelfName ?? "", 80) }}
       />,
     );
-  const isSome = selection.records.size > 0;
-  const choicesOf = (selection: Selection): Act[] =>
+  const isSome = shown.records.size > 0;
+  const worksOf = (): (Omit<Act, "run"> & { readonly work: Work })[] =>
     !canEdit
       ? []
       : inTrash
         ? [
-            { label: act.restore, run: () => setTrashed(selection, false), icon: "restore" },
-            { label: act.purge, run: () => askToPurge(selection), isDanger: true },
+            { label: act.restore, work: setTrashed(false), icon: "restore" },
+            { label: act.purge, work: askToPurge, isDanger: true },
           ]
         : [
-            ...(collections.length > 0
-              ? [{ label: act.collect, run: () => askForCollection(selection) }]
-              : []),
-            ...(shelf === null
-              ? []
-              : [
-                  {
-                    label: act.uncollect,
-                    run: () =>
-                      removing(
-                        selection,
-                        (records) => collect(at, records, shelf, false),
-                        act.done.uncollect,
-                      ),
-                  },
-                ]),
-            { label: act.trash, run: () => setTrashed(selection, true), icon: "trash" },
+            ...(shelf === null ? [] : [{ label: act.uncollect, work: uncollect(shelf) }]),
+            { label: act.trash, work: setTrashed(true), icon: "trash" },
           ];
+  const choicesOf = (picked: Selection): Act[] => [
+    ...(canEdit && !inTrash && collections.length > 0
+      ? [{ label: act.collect, run: () => askForCollection(picked) }]
+      : []),
+    ...worksOf().map(({ work, ...choice }) => ({
+      ...choice,
+      run: async () => {
+        const chosen = await chosenOf(client, order, picked.records);
+        if (chosen.length > 0) {
+          await work(picked, chosen);
+        }
+      },
+    })),
+  ];
 
   const choices = choicesOf(selection);
 
@@ -568,6 +617,7 @@ export function LibraryView({
               isBusy={isBusy}
               name={name}
               selection={selection}
+              entries={shown}
               grid={grid}
               isDraggable={canEdit && !inTrash}
               onSelect={setSelection}
@@ -581,7 +631,11 @@ export function LibraryView({
                 })
               }
               onOpen={want}
-              onDelete={(chosen) => choicesOf(chosen).at(-1)?.run()}
+              onDelete={(picked, chosen) =>
+                canEdit && shelf !== null
+                  ? askToUncollect(shelf)(picked, chosen)
+                  : worksOf().at(-1)?.work(picked, chosen)
+              }
               onMenu={(at, chosen) => {
                 const choices = choicesOf(chosen);
                 if (choices.length > 0 && chosen.records.size > 0) {
@@ -593,14 +647,16 @@ export function LibraryView({
           </section>
           <footer className="status">
             <span>{total !== null && list.count(total)}</span>
-            {selection.records.size > 1 && <span>{list.selected(selection.records.size)}</span>}
+            {shown.records.size > 1 && <span>{list.selected(shown.records.size)}</span>}
             <span role="status">{isSearching ? search.asking : message}</span>
           </footer>
         </section>
         <Pane
           pane={pane}
-          selection={selection}
+          selection={shown}
+          order={order}
           collections={collections}
+          canTag={canEdit && !inTrash}
           wish={wish}
           onWish={want}
         />

@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { call } from "../src/api/call.ts";
-import { limits as counts, type RecordId } from "../src/api/generated.ts";
+import { type CommandId, limits as counts, type RecordId } from "../src/api/generated.ts";
 import { line, pdf } from "../test/pdf.ts";
 import type { Locator, Tab, Upload } from "./browser.ts";
 import {
@@ -28,7 +28,7 @@ import {
 } from "./devices.ts";
 import { limits, until } from "./limits.ts";
 import { buildClient } from "./site.ts";
-import { logIn, options, report, Stage, synced, toLogin } from "./stage.ts";
+import { logIn, options, report, Stage, say, synced, toLogin } from "./stage.ts";
 
 declare global {
   interface Window {
@@ -36,6 +36,7 @@ declare global {
     held?: string[];
     keeps?: (name: string) => boolean;
     letGo?: (name: string) => void;
+    letOne?: (names: readonly string[]) => void;
     lost?: string[];
     watched?: {
       readonly moved: Map<Element, string>;
@@ -91,6 +92,18 @@ const names = [
   "a narrow window",
   "a tag that is renamed",
   "a new name that is not taken",
+  "a change of place",
+  "delete in a collection",
+  "a tag for several entries",
+  "the list after a click",
+  "a question that waits",
+  "a row that leaves a selection",
+  "a question whose collection is hidden",
+  "a tag that is typed during its save",
+  "a deletion that reads once",
+  "a tag that reads once",
+  "a filing that is refused",
+  "the one picked row that is left",
 
   "parts that were never opened",
   "files that a device does not keep",
@@ -1286,6 +1299,8 @@ async function works(at: Trial, tab: Tab): Promise<void> {
   });
   await shelfOf(tab, "Air").focus();
   await tab.keyboard.press("Delete");
+  await tab.getByRole("dialog", { name: "Move “Air” to the trash?" }).waitFor();
+  await tab.getByRole("dialog").getByRole("button", { name: "Move to the trash" }).click();
   await until("a deleted collection", async () => (await shelfOf(tab, "Air").count()) === 0);
   await focusIs("treeitem");
 
@@ -1770,7 +1785,7 @@ async function byKeyboard(at: Trial): Promise<void> {
   await tab.getByRole("dialog", { name: "Delete 2 entries permanently?" }).waitFor();
   await tabTo("Delete permanently");
   await keyboard.press("Enter");
-  await tab.getByText("Nothing matches the words and tags.").waitFor();
+  await tab.getByText("The trash is empty.").waitFor();
   await until("the list after the deletion", () => isAt("Entries in Trash"));
   await tabTo("All entries", "Shift+Tab");
   await keyboard.press("Enter");
@@ -3903,6 +3918,1602 @@ async function besideMenu(at: Trial): Promise<void> {
   await until("the focus on the tag after a choice", () => focusIsAt(tab, "old, 1 item"));
 }
 
+const chosenTags = (tab: Tab) => tab.locator('.side-tags [aria-pressed="true"]').count();
+const toDecide = async (tab: Tab) => {
+  const button = tab.getByRole("button", { name: /^Changes to decide/ });
+  return (await button.count()) === 0 ? 0 : Number(await button.locator(".badge").innerText());
+};
+const tagsSent = (device: Device) => {
+  const commands = new Map(
+    device.way.bodies
+      .flatMap((body) => (JSON.parse(body) as { commands: (Sent & { id: string })[] }).commands)
+      .map((command) => [command.id, command] as const),
+  );
+  return [...commands.values()].flatMap((command) =>
+    command.type === "item.tag" ? [command] : [],
+  );
+};
+const cellOf = async (record: RecordId, field: string) =>
+  ((await server.sql(
+    `select command_id from cells where record_id = '${record}' and field = '${field}'`,
+  )) || null) as CommandId | null;
+
+async function changeOfPlace(at: Trial): Promise<void> {
+  const { send } = await program(at.user);
+  const outer = newId<RecordId>();
+  const inner = newId<RecordId>();
+  const alpha = newId<RecordId>();
+  const gamma = newId<RecordId>();
+  await send(
+    { type: "collection.create", collection: outer, parent: null, values: { name: "Outer" } },
+    { type: "collection.create", collection: inner, parent: outer, values: { name: "Inner" } },
+    { type: "item.create", item: alpha, values: { type: "book", title: "Alpha" } },
+    { type: "item.create", item: newId(), values: { type: "book", title: "Beta" } },
+    { type: "item.create", item: gamma, values: { type: "book", title: "Gamma" } },
+    { type: "item.collect", item: alpha, collection: inner, present: true, base: null },
+    { type: "item.collect", item: gamma, collection: outer, present: true, base: null },
+    { type: "item.tag", item: alpha, tag: "ice", present: true, base: null },
+    ...["Delta", "Delta bis", "Epsilon"].flatMap((title): Sent[] => {
+      const item = newId<RecordId>();
+      const dew: Sent = { type: "item.tag", item, tag: "dew", present: true, base: null };
+      return [
+        { type: "item.create", item, values: { type: "book", title } },
+        ...(title === "Delta bis" ? [] : [dew]),
+      ];
+    }),
+  );
+  const everything = ["Alpha", "Beta", "Delta", "Delta bis", "Epsilon", "Gamma"];
+  const tab = await at.device(0).open(at.user);
+  await synced(tab);
+  await shows(tab, ...everything);
+  const button = (name: string) => tab.getByRole("button", { name, exact: true });
+  const cleared = async (about: string) => {
+    await at.becomesEqual(() => searchOf(tab).inputValue(), "", `${about} clears the words`);
+    at.equal(await chosenTags(tab), 0, `${about} clears the chosen tags`);
+  };
+
+  await searchOf(tab).fill("Alpha");
+  await shows(tab, "Alpha");
+  await shelfOf(tab, "Outer").click();
+  await shows(tab, "Gamma");
+  await cleared("a collection");
+  await button("All entries").click();
+  await shows(tab, ...everything);
+  await button("ice, 1 item").click();
+  await shows(tab, "Alpha");
+  await button("Unfiled").click();
+  await shows(tab, "Beta", "Delta", "Delta bis", "Epsilon");
+  await cleared("Unfiled");
+  await button("dew, 2 items").click();
+  await searchOf(tab).fill("Delta");
+  await shows(tab, "Delta");
+  await button("Unfiled").click();
+  await sleep(300);
+  await shows(tab, "Delta");
+  at.equal(await searchOf(tab).inputValue(), "Delta", "the place that is shown keeps the words");
+  at.equal(await chosenTags(tab), 1, "the place that is shown keeps the chosen tag");
+  await button("All entries").click();
+  await shows(tab, ...everything);
+  await cleared("All entries");
+  await button("ice, 1 item").click();
+  await searchOf(tab).fill("Al");
+  await shows(tab, "Alpha");
+  await button("Trash").click();
+  await tab.getByText("The trash is empty.").waitFor();
+  await cleared("the trash");
+
+  await shelfOf(tab, "Outer").locator(".twist").click();
+  await shelfOf(tab, "Inner").click();
+  await shows(tab, "Alpha");
+  await searchOf(tab).fill("Al");
+  await shelfOf(tab, "Outer").locator(".twist").click();
+  await shelfOf(tab, "Inner").waitFor({ state: "hidden" });
+  await at.becomesEqual(
+    () => shelfOf(tab, "Outer").getAttribute("aria-selected"),
+    "true",
+    "the collection that closes over the chosen one is chosen",
+  );
+  await tab.getByRole("heading", { name: "Outer", exact: true }).waitFor();
+  await shows(tab, "Gamma");
+  await cleared("a collection that closes over the chosen one");
+}
+
+async function deleteInCollection(at: Trial): Promise<void> {
+  const { send } = await program(at.user);
+  const [shelf, rack] = [newId<RecordId>(), newId<RecordId>()];
+  const items = ["Alpha", "Beta", "Gamma"].map((title) => ({ title, item: newId<RecordId>() }));
+  await send(
+    { type: "collection.create", collection: shelf, parent: null, values: { name: "Shelf" } },
+    { type: "collection.create", collection: newId(), parent: shelf, values: { name: "Inner" } },
+    { type: "collection.create", collection: rack, parent: null, values: { name: "Rack" } },
+    { type: "item.create", item: newId(), values: { type: "book", title: "Delta" } },
+    ...items.flatMap(({ title, item }): Sent[] => [
+      { type: "item.create", item, values: { type: "book", title } },
+      { type: "item.collect", item, collection: shelf, present: true, base: null },
+    ]),
+    {
+      type: "item.collect",
+      item: items[0]?.item as RecordId,
+      collection: rack,
+      present: true,
+      base: null,
+    },
+  );
+  const tab = await at.device(0).open(at.user);
+  await synced(tab);
+  const { keyboard } = tab;
+  const dialog = tab.getByRole("dialog");
+  const asks = (name: string) => tab.getByRole("dialog", { name, exact: true }).waitFor();
+  const confirm = (name: string) => dialog.getByRole("button", { name, exact: true }).click();
+  const button = (name: string) => tab.getByRole("button", { name, exact: true });
+  const trashIs = async (...titles: string[]) => {
+    await button("Trash").click();
+    if (titles.length === 0) {
+      await tab.getByText("The trash is empty.").waitFor();
+    } else {
+      await shows(tab, ...titles);
+    }
+  };
+
+  await shelfOf(tab, "Shelf").click();
+  await shows(tab, "Alpha", "Beta", "Gamma");
+  await lineOf(tab, "Alpha").click();
+  await keyboard.press("Delete");
+  await asks("Remove 1 item from “Shelf”?");
+  await dialog.getByText("It stays in the library and in its other collections.").waitFor();
+  await keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+  await sleep(300);
+  await shows(tab, "Alpha", "Beta", "Gamma");
+  await keyboard.press("Delete");
+  await asks("Remove 1 item from “Shelf”?");
+  await confirm("Remove from this collection");
+  await shows(tab, "Beta", "Gamma");
+  await tab.getByText("1 item removed from the collection").waitFor();
+  await shelfOf(tab, "Rack").click();
+  await shows(tab, "Alpha");
+  await trashIs();
+  await shelfOf(tab, "Shelf").click();
+  await shows(tab, "Beta", "Gamma");
+  await lineOf(tab, "Beta").click();
+  await lineOf(tab, "Gamma").click({ modifiers: ["Control"] });
+  await keyboard.press("Delete");
+  await asks("Remove 2 items from “Shelf”?");
+  await dialog.getByText("They stay in the library and in their other collections.").waitFor();
+  await confirm("Remove from this collection");
+  await tab.getByText("This collection is empty.", { exact: false }).waitFor();
+  await trashIs();
+  await button("All entries").click();
+  await shows(tab, "Alpha", "Beta", "Delta", "Gamma");
+  await lineOf(tab, "Delta").click();
+  await keyboard.press("Delete");
+  await shows(tab, "Alpha", "Beta", "Gamma");
+  at.equal(await dialog.count(), 0, "Delete in the library asks nothing");
+  await trashIs("Delta");
+
+  await shelfOf(tab, "Rack").focus();
+  await keyboard.press("Delete");
+  await asks("Move “Rack” to the trash?");
+  await keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+  await sleep(300);
+  at.equal(await shelfOf(tab, "Rack").count(), 1, "Escape keeps the collection");
+  await shelfOf(tab, "Shelf").click({ button: "right" });
+  await choose(tab, "Move to the trash");
+  await asks("Move “Shelf” to the trash?");
+  await dialog.getByText("1 collection inside it goes with it.").waitFor();
+  await dialog.getByText("The items in it stay in the library.").waitFor();
+  await confirm("Move to the trash");
+  await shelfOf(tab, "Shelf").waitFor({ state: "hidden" });
+  await shows(tab, "Delta", "Shelf");
+  await shelfOf(tab, "Rack").focus();
+  await keyboard.press("Delete");
+  await asks("Move “Rack” to the trash?");
+  at.equal(
+    await dialog.getByText("inside it", { exact: false }).count(),
+    0,
+    "a collection without collections inside names none",
+  );
+  await keyboard.press("Tab");
+  await keyboard.press("Enter");
+  await shelfOf(tab, "Rack").waitFor({ state: "hidden" });
+  await shows(tab, "Delta", "Rack", "Shelf");
+  await button("All entries").click();
+  await shows(tab, "Alpha", "Beta", "Gamma");
+}
+
+async function questionThatWaits(at: Trial): Promise<void> {
+  const send = async (...commands: Sent[]) => (await program(at.user)).send(...commands);
+  const named = ["Shelf", "Rack", "Loose", "Box", "Attic"] as const;
+  const [shelf, rack, loose, box, attic] = named.map(() => newId<RecordId>()) as RecordId[] as [
+    RecordId,
+    RecordId,
+    RecordId,
+    RecordId,
+    RecordId,
+  ];
+  const [alpha, beta, gamma] = [newId<RecordId>(), newId<RecordId>(), newId<RecordId>()];
+  const peg = newId<RecordId>();
+  const [crate, lid, spare] = [newId<RecordId>(), newId<RecordId>(), newId<RecordId>()];
+  await send(
+    ...[shelf, rack, loose, box, attic].map(
+      (collection, n): Sent => ({
+        ...{ type: "collection.create", collection, parent: null },
+        values: { name: named[n] as string },
+      }),
+    ),
+    { type: "collection.create", collection: newId(), parent: shelf, values: { name: "Inner" } },
+    { type: "collection.create", collection: peg, parent: rack, values: { name: "Peg" } },
+    { type: "collection.create", collection: crate, parent: null, values: { name: "Crate" } },
+    { type: "collection.create", collection: lid, parent: crate, values: { name: "Lid" } },
+    { type: "collection.create", collection: spare, parent: null, values: { name: "Spare" } },
+    ...(
+      [
+        [alpha, "Alpha", attic],
+        [beta, "Beta", shelf],
+        [gamma, "Gamma", shelf],
+        [newId<RecordId>(), "Delta", box],
+      ] as const
+    ).flatMap(([item, title, collection]): Sent[] => [
+      { type: "item.create", item, values: { type: "book", title } },
+      { type: "item.collect", item, collection, present: true, base: null },
+    ]),
+  );
+  const device = at.device(0);
+  await device.launch();
+  await mayHold(device);
+  const tab = await device.newTab();
+  await device.signIn(tab, at.user);
+  await synced(tab);
+  const { keyboard } = tab;
+  const dialog = tab.getByRole("dialog");
+  const asks = (name: string) => tab.getByRole("dialog", { name, exact: true }).waitFor();
+  const confirm = (name: string) => dialog.getByRole("button", { name, exact: true }).click();
+  const versionOf = async (record: RecordId, field: string) =>
+    (await server.sql(
+      `select command_id from cells where record_id = '${record}' and field = '${field}'`,
+    )) || null;
+  const filed = `collection:${shelf}`;
+
+  await shelfOf(tab, "Shelf").click();
+  await shows(tab, "Beta", "Gamma");
+  await lineOf(tab, "Gamma").click();
+  await keyboard.press("Delete");
+  await asks("Remove 1 item from “Shelf”?");
+  const before = await versionOf(gamma, filed);
+  await send({
+    type: "item.collect",
+    item: gamma,
+    collection: shelf,
+    present: false,
+    base: before as CommandId,
+  });
+  await shows(tab, "Beta");
+  const between = await versionOf(gamma, filed);
+  await send({
+    type: "item.collect",
+    item: gamma,
+    collection: shelf,
+    present: true,
+    base: between as CommandId,
+  });
+  await shows(tab, "Beta", "Gamma");
+  const after = await versionOf(gamma, filed);
+  await confirm("Remove from this collection");
+  await at.becomesEqual(
+    () => toDecide(tab),
+    1,
+    "an old question to remove from a collection comes back as a conflict",
+    "sync",
+  );
+  at.equal(await versionOf(gamma, filed), after, "the server keeps the newer filing of the other");
+  await at.becomesEqual(
+    () => titlesOf(tab),
+    ["Beta", "Gamma"],
+    "the entry stays in the collection",
+  );
+
+  await shelfOf(tab, "Rack").focus();
+  await keyboard.press("Delete");
+  await asks("Move “Rack” to the trash?");
+  await dialog.getByText("1 collection inside it goes with it.").waitFor();
+  const [pegAbove, looseAbove] = [await cellOf(peg, "parent"), await cellOf(loose, "parent")];
+  await send(
+    { type: "record.move", record: peg, parent: null, base: pegAbove },
+    { type: "record.move", record: loose, parent: rack, base: looseAbove },
+  );
+  await shelfOf(tab, "Loose").waitFor({ state: "hidden", timeout: limits.sync });
+  await shelfOf(tab, "Peg").waitFor({ timeout: limits.sync });
+  const rackTrashed = await cellOf(rack, "trashed");
+  await confirm("Move to the trash");
+  await sleep(1_000);
+  at.equal(
+    [
+      await dialog.getByText("1 collection inside it goes with it.").count(),
+      await shelfOf(tab, "Rack").count(),
+      await cellOf(rack, "trashed"),
+    ],
+    [1, 1, rackTrashed],
+    "a question asks again when other collections are inside the one that it named, as many as before",
+  );
+  if ((await dialog.count()) > 0) {
+    await confirm("Move to the trash");
+  }
+  await shelfOf(tab, "Rack").waitFor({ state: "hidden" });
+  at.equal(await shelfOf(tab, "Peg").count(), 1, "the collection that moved out stays");
+
+  await shows(tab, "Beta", "Gamma");
+  const swap = async (out: RecordId, into: RecordId) => {
+    const [outAbove, intoAbove] = [await cellOf(out, "parent"), await cellOf(into, "parent")];
+    await send(
+      { type: "record.move", record: out, parent: null, base: outAbove },
+      { type: "record.move", record: into, parent: crate, base: intoAbove },
+    );
+  };
+  const crateTrashed = await cellOf(crate, "trashed");
+  await hold(tab, "edit");
+  await lineOf(tab, "Gamma").dragTo(shelfOf(tab, "Crate"));
+  await keeps(tab, "edit");
+  await shelfOf(tab, "Crate").focus();
+  await keyboard.press("Delete");
+  await asks("Move “Crate” to the trash?");
+  await dialog.getByText("1 collection inside it goes with it.").waitFor();
+  await confirm("Move to the trash");
+  await dialog.waitFor({ state: "hidden" });
+  await tab.getByRole("button", { name: "New collection", exact: true }).click();
+  const coasts = tab.getByRole("dialog", { name: "New collection" }).getByLabel("Name");
+  await coasts.fill("Coasts");
+  await swap(lid, spare);
+  await shelfOf(tab, "Spare").waitFor({ state: "hidden", timeout: limits.sync });
+  await shelfOf(tab, "Lid").waitFor({ timeout: limits.sync });
+  await letGo(tab, "edit");
+  await at.becomesEqual(
+    () =>
+      tab
+        .getByText("The collections inside “Crate” changed. Nothing went to the trash.", {
+          exact: true,
+        })
+        .count(),
+    1,
+    "a question that would ask again while another dialog is open says that nothing went",
+  );
+  at.equal(
+    [
+      await coasts.inputValue(),
+      await dialog.getByText("1 collection inside it goes with it.").count(),
+      await shelfOf(tab, "Crate").count(),
+      await cellOf(crate, "trashed"),
+    ],
+    ["Coasts", 0, 1, crateTrashed],
+    "a question that would ask again leaves another dialog as it is, and trashes nothing",
+  );
+  await tab.getByRole("button", { name: "Cancel", exact: true }).click();
+  await tab.getByRole("button", { name: "Discard it", exact: true }).click();
+  await dialog.waitFor({ state: "hidden" });
+
+  await hold(tab, "edit");
+  await lineOf(tab, "Beta").dragTo(shelfOf(tab, "Crate"));
+  await keeps(tab, "edit");
+  await shelfOf(tab, "Crate").focus();
+  await keyboard.press("Delete");
+  await asks("Move “Crate” to the trash?");
+  await dialog.getByText("1 collection inside it goes with it.").waitFor();
+  await confirm("Move to the trash");
+  await dialog.waitFor({ state: "hidden" });
+  await swap(spare, lid);
+  await shelfOf(tab, "Lid").waitFor({ state: "hidden", timeout: limits.sync });
+  await shelfOf(tab, "Spare").waitFor({ timeout: limits.sync });
+  await letGo(tab, "edit");
+  await sleep(1_000);
+  at.equal(
+    [
+      await dialog.getByText("1 collection inside it goes with it.").count(),
+      await shelfOf(tab, "Crate").count(),
+      await cellOf(crate, "trashed"),
+    ],
+    [1, 1, crateTrashed],
+    "a question looks at its set again when the edits before it have ended",
+  );
+  if ((await dialog.count()) > 0) {
+    await confirm("Move to the trash");
+  }
+  await shelfOf(tab, "Crate").waitFor({ state: "hidden" });
+  at.equal(
+    await shelfOf(tab, "Spare").count(),
+    1,
+    "the collection that moved out while the edits waited stays",
+  );
+
+  await shelfOf(tab, "Box").focus();
+  await keyboard.press("Delete");
+  await asks("Move “Box” to the trash?");
+  const shown = await versionOf(box, "trashed");
+  await send({ type: "record.trash", record: box, trashed: true, base: shown as CommandId | null });
+  await shelfOf(tab, "Box").waitFor({ state: "hidden", timeout: limits.sync });
+  const trashed = await versionOf(box, "trashed");
+  await send({ type: "record.trash", record: box, trashed: false, base: trashed as CommandId });
+  await shelfOf(tab, "Box").waitFor({ timeout: limits.sync });
+  const restored = await versionOf(box, "trashed");
+  await confirm("Move to the trash");
+  await at.becomesEqual(
+    () => toDecide(tab),
+    2,
+    "an old question to trash a collection comes back as a conflict",
+    "sync",
+  );
+  at.equal(await versionOf(box, "trashed"), restored, "the server keeps the restored collection");
+  await at.becomesEqual(() => shelfOf(tab, "Box").count(), 1, "the restored collection stays");
+
+  await shelfOf(tab, "Shelf").click();
+  await shows(tab, "Beta", "Gamma");
+  await hold(tab, "edit");
+  await shelfOf(tab, "Shelf").focus();
+  await keyboard.press("Delete");
+  await asks("Move “Shelf” to the trash?");
+  await confirm("Move to the trash");
+  await keeps(tab, "edit");
+  await shelfOf(tab, "Attic").click();
+  await shows(tab, "Alpha");
+  await searchOf(tab).fill("Al");
+  await shows(tab, "Alpha");
+  await letGo(tab, "edit");
+  await shelfOf(tab, "Shelf").waitFor({ state: "hidden" });
+  await sleep(500);
+  at.equal(
+    [await searchOf(tab).inputValue(), await tab.getByRole("heading", { name: "Attic" }).count()],
+    ["Al", 1],
+    "a collection that goes to the trash late leaves the place and the words that came after",
+  );
+
+  await tab.getByRole("button", { name: "All entries", exact: true }).click();
+  await shows(tab, "Alpha", "Beta", "Delta", "Gamma");
+  await searchOf(tab).fill("Alpha");
+  await shows(tab, "Alpha");
+  await hold(tab, "edit");
+  await shelfOf(tab, "Attic").click({ button: "right" });
+  await choose(tab, "Move to the trash");
+  await asks("Move “Attic” to the trash?");
+  await confirm("Move to the trash");
+  await keeps(tab, "edit");
+  await shelfOf(tab, "Attic").click();
+  await shows(tab, "Alpha");
+  await searchOf(tab).fill("Beta");
+  await shows(tab);
+  await letGo(tab, "edit");
+  await shelfOf(tab, "Attic").waitFor({ state: "hidden" });
+  await sleep(500);
+  at.equal(
+    [
+      await searchOf(tab).inputValue(),
+      await tab.getByRole("heading", { name: "All entries", exact: true }).count(),
+      await titlesOf(tab),
+    ],
+    ["", 1, ["Alpha", "Beta", "Delta", "Gamma"]],
+    "a collection that goes to the trash late while the list shows it leaves for All entries",
+  );
+
+  await shelfOf(tab, "Box").click();
+  await shows(tab, "Delta");
+  await searchOf(tab).fill("De");
+  await shows(tab, "Delta");
+  await shelfOf(tab, "Box").focus();
+  await keyboard.press("Delete");
+  await asks("Move “Box” to the trash?");
+  await device.connect(tab, false);
+  const second = await device.newTab();
+  await isOpen(second);
+  await say(second, false);
+  await shelfOf(second, "Box").click({ button: "right" });
+  await choose(second, "Move to the trash");
+  const elsewhere = second.getByRole("dialog", { name: "Move “Box” to the trash?", exact: true });
+  await elsewhere.getByRole("button", { name: "Move to the trash", exact: true }).click();
+  await shelfOf(second, "Box").waitFor({ state: "hidden" });
+  await second.getByRole("button", { name: "Trash", exact: true }).click();
+  await lineOf(second, "Box").click();
+  await second.getByRole("button", { name: "Restore", exact: true }).click();
+  await shelfOf(second, "Box").waitFor();
+  await second.close();
+  await shelfOf(tab, "Box").waitFor();
+  await confirm("Move to the trash");
+  await tab
+    .getByText("A change of yours was not taken. It is kept under “Changes to decide”.", {
+      exact: true,
+    })
+    .waitFor();
+  await sleep(300);
+  at.equal(
+    [await searchOf(tab).inputValue(), await tab.getByRole("heading", { name: "Box" }).count()],
+    ["De", 1],
+    "a trash that the device refuses keeps the collection and its words",
+  );
+  await device.connect(tab, true);
+  await synced(tab);
+  await at.becomesEqual(() => toDecide(tab), 3, "the refused trash waits to be decided", "sync");
+}
+
+async function tagForSeveral(at: Trial): Promise<void> {
+  const to = await program(at.user);
+  const titles = ["Alpha", "Beta", "Gamma"] as const;
+  const items = titles.map(() => newId<RecordId>());
+  const [alpha, beta, gamma] = items as [RecordId, RecordId, RecordId];
+  const tagged = (item: RecordId, tag: string): Sent => ({
+    ...{ type: "item.tag", item, tag },
+    ...{ present: true, base: null },
+  });
+  await to.send(
+    ...titles.map((title, n): Sent => {
+      const values = { type: "book" as const, title };
+      return { type: "item.create", item: items[n] as RecordId, values };
+    }),
+    tagged(gamma, "ice"),
+    tagged(gamma, "dew"),
+    tagged(gamma, "mist"),
+    { type: "note.create", note: newId(), parent: null, values: { text: "<p>Loose words</p>" } },
+    { type: "note.create", note: newId(), parent: null, values: { text: "<p>Dry words</p>" } },
+  );
+  const device = at.device(0);
+  device.way.keeps = /^POST .*\/commands$/;
+  const tab = await device.open(at.user);
+  await synced(tab);
+  await shows(tab, "Alpha", "Beta", "Dry words", "Gamma", "Loose words");
+  const { keyboard } = tab;
+  const button = (name: string) => tab.getByRole("button", { name, exact: true });
+  const pane = paneOf(tab);
+  const field = pane.getByLabel("Add a tag");
+  const notesHaveNone = "A file or a note without an item cannot have a tag.";
+  const holders = async (tag: string) =>
+    (await tagsOf(tab)).filter((name) => name?.startsWith(`${tag}, `));
+  const versionOf = (item: RecordId, tag: string) =>
+    server.sql(`select command_id from cells where record_id = '${item}' and field = 'tag:${tag}'`);
+  const sent = () => tagsSent(device);
+  const sentFor = (item: RecordId, tag: string) =>
+    sent().flatMap((command) =>
+      command.item === item && command.tag === tag ? [command.base] : [],
+    );
+
+  await tabUntil(tab, "Entries in All entries");
+  await keyboard.press("Control+a");
+  await pane.getByText("5 entries selected").waitFor();
+  await searchOf(tab).fill("Alpha");
+  await shows(tab, "Alpha");
+  await at.becomesEqual(
+    () => pane.getByText(/entries selected$/).count(),
+    0,
+    "a search takes the rows that it hides out of a selection without an active row",
+  );
+  await lineOf(tab, "Alpha").dragTo(button("dew, 1 item"));
+  await at.becomesEqual(
+    () => holders("dew"),
+    ["dew, 2 items"],
+    "a drop after a search tags only the row that the list shows",
+  );
+  await searchOf(tab).fill("");
+  await shows(tab, "Alpha", "Beta", "Dry words", "Gamma", "Loose words");
+
+  await lineOf(tab, "Alpha").click();
+  await lineOf(tab, "Beta").click({ modifiers: ["Control"] });
+  await lineOf(tab, "Alpha").dragTo(button("ice, 1 item"));
+  await button("ice, 3 items").waitFor();
+  await tab.getByText("2 items now have the tag ice").waitFor();
+  at.equal(await selectedOf(tab), ["Alpha", "Beta"], "the rows stay selected after the drop");
+
+  await lineOf(tab, "Gamma").click({ modifiers: ["Control"] });
+  await pane.getByText("3 entries selected").waitFor();
+  await pane.getByLabel("Add a tag").fill("snow");
+  await pane.getByLabel("Add a tag").press("Enter");
+  await button("snow, 3 items").waitFor();
+  await tab.getByText("3 items now have the tag snow").waitFor();
+  await at.becomesEqual(() => pane.getByLabel("Add a tag").inputValue(), "", "the field is empty");
+
+  await field.fill("frost");
+  await field.press("Escape");
+  await at.becomesEqual(() => field.inputValue(), "", "Escape takes back the tag for several");
+  await sleep(500);
+  at.equal(await holders("frost"), [], "Escape gives the tag to no entry");
+  at.equal(await focusIsAt(tab, "Add a tag"), true, "Escape leaves the focus in the field");
+  await field.press("Escape");
+  await until("the focus on the list after Escape in an empty field", () =>
+    gridOf(tab).evaluate((grid) => grid === document.activeElement),
+  );
+
+  await lineOf(tab, "Loose words").click({ modifiers: ["Control"] });
+  await pane.getByText("4 entries selected").waitFor();
+  await pane.getByLabel("Add a tag").fill("hail");
+  await pane.getByLabel("Add a tag").press("Enter");
+  await button("hail, 3 items").waitFor();
+  await tab.getByText(`3 items now have the tag hail. ${notesHaveNone}`).waitFor();
+  await lineOf(tab, "Loose words").click();
+  await lineOf(tab, "Alpha").click({ modifiers: ["Control"] });
+  await lineOf(tab, "Loose words").dragTo(button("ice, 3 items"));
+  await tab.getByText(notesHaveNone, { exact: true }).waitFor();
+  await sleep(300);
+  at.equal(await button("ice, 3 items").count(), 1, "a drop gives nothing twice");
+
+  await lineOf(tab, "Loose words").click();
+  await lineOf(tab, "Dry words").click({ modifiers: ["Control"] });
+  await pane.getByText("2 entries selected").waitFor();
+  await field.fill("rime");
+  await field.press("Enter");
+  await at.becomesEqual(
+    () => field.inputValue(),
+    "",
+    "a tag that no selected entry can have is not kept for another try",
+  );
+  await lineOf(tab, "Alpha").click();
+  await lineOf(tab, "Beta").click({ modifiers: ["Control"] });
+  await pane.getByText("2 entries selected").waitFor();
+  at.equal(await field.inputValue(), "", "the field of other entries is empty");
+  await lineOf(tab, "Gamma").click();
+  await sleep(500);
+  at.equal(await holders("rime"), [], "a tag that notes cannot have goes to no other entry");
+
+  const long = "y".repeat(5_000);
+  await lineOf(tab, "Alpha").click();
+  await lineOf(tab, "Beta").click({ modifiers: ["Control"] });
+  await pane.getByText("2 entries selected").waitFor();
+  await field.fill(long);
+  await field.press("Enter");
+  await pane.getByText(/^This is too long\./).waitFor();
+  await lineOf(tab, "Gamma").click();
+  await lineOf(tab, "Dry words").click({ modifiers: ["Control"] });
+  await pane.getByText("2 entries selected").waitFor();
+  await sleep(300);
+  at.equal(await field.inputValue(), "", "a tag that is not taken stays with its entries");
+  await lineOf(tab, "Alpha").click();
+  await lineOf(tab, "Beta").click({ modifiers: ["Control"] });
+  await at.becomesEqual(
+    () => field.inputValue(),
+    long,
+    "a tag that is not taken comes back with its entries",
+  );
+  await field.fill("");
+  await field.press("Enter");
+  await at.becomesEqual(() => mayClose(tab), true, "a tag that is taken back holds nothing");
+
+  await field.fill("sl");
+  await (await program(at.user)).send(tagged(beta, "sleet"));
+  await tagOf(tab, "sleet, 1 item").waitFor({ timeout: limits.sync });
+  const added = await versionOf(beta, "sleet");
+  await (await program(at.user)).send({
+    ...{ type: "item.tag", item: beta, tag: "sleet" },
+    ...{ present: false, base: added as CommandId },
+  });
+  await tagOf(tab, "sleet, 1 item").waitFor({ state: "hidden", timeout: limits.sync });
+  const removed = await versionOf(beta, "sleet");
+  await keyboard.type("eet");
+  await field.press("Enter");
+  await tab.getByText("2 items now have the tag sleet").waitFor();
+  await at.becomesEqual(
+    () => toDecide(tab),
+    1,
+    "the other removal comes back as a conflict",
+    "sync",
+  );
+  at.equal(
+    [sentFor(alpha, "sleet"), sentFor(beta, "sleet")],
+    [[null], [null]],
+    "a save after pages sends the versions that the field began with",
+  );
+  at.equal(await versionOf(beta, "sleet"), removed, "the server keeps the removal of the other");
+  await at.becomesEqual(() => holders("sleet"), ["sleet, 1 item"], "only Alpha has sleet");
+
+  await device.connect(tab, false);
+  await lineOf(tab, "Gamma").click();
+  await lineOf(tab, "Loose words").click({ modifiers: ["Control"] });
+  await pane.getByText("2 entries selected").waitFor();
+  await field.fill("mist");
+  const second = await device.newTab();
+  await isOpen(second);
+  await say(second, false);
+  await select(second, "Gamma");
+  const chip = paneOf(second).getByRole("button", { name: "Remove the tag mist" });
+  await chip.click();
+  await chip.waitFor({ state: "hidden" });
+  await field.press("Enter");
+  const refused = `A change of yours was not taken. It is kept under “Changes to decide”. ${notesHaveNone}`;
+  await at.becomesEqual(
+    () => tab.getByText(refused, { exact: true }).count(),
+    1,
+    "a refusal beside a note is said with the way to the change",
+  );
+  await second.close();
+  await device.connect(tab, true);
+  await synced(tab);
+  await at.becomesEqual(() => toDecide(tab), 2, "the refused tag waits to be decided", "sync");
+
+  at.equal(
+    sent()
+      .map(
+        ({ item, tag, present }) => `${titles[items.indexOf(item)]} ${tag}${present ? "" : " off"}`,
+      )
+      .sort(),
+    [
+      ...["Alpha dew", "Alpha hail", "Alpha ice", "Alpha sleet", "Alpha snow"],
+      ...["Beta hail", "Beta ice", "Beta sleet", "Beta snow"],
+      ...["Gamma hail", "Gamma mist off", "Gamma snow"],
+    ].sort(),
+    "each entry gets each tag once, and none goes out for a note",
+  );
+
+  const other = await at.device(1).open(at.user);
+  await synced(other);
+  await shows(other, "Alpha", "Beta", "Dry words", "Gamma", "Loose words");
+  for (const [tag, n] of [
+    ["ice", 3],
+    ["snow", 3],
+    ["hail", 3],
+    ["dew", 2],
+  ] as const) {
+    await other.getByRole("button", { name: `${tag}, ${n} items`, exact: true }).waitFor();
+  }
+  await other.getByRole("button", { name: "sleet, 1 item", exact: true }).waitFor();
+  at.equal(
+    (await tagsOf(other)).filter((name) => name?.startsWith("mist, ")),
+    [],
+    "the tag that the other tab took off stays off",
+  );
+}
+
+async function rowThatLeaves(at: Trial): Promise<void> {
+  const send = async (...commands: Sent[]) => (await program(at.user)).send(...commands);
+  const [shelf, box] = [newId<RecordId>(), newId<RecordId>()];
+  const titles = ["Gamma", "Oak", "Rivers", "Yew", "Zeta"] as const;
+  const items = titles.map(() => newId<RecordId>());
+  const item = (title: (typeof titles)[number]) => items[titles.indexOf(title)] as RecordId;
+  const filed = `collection:${shelf}`;
+  const into = (
+    title: (typeof titles)[number],
+    present: boolean,
+    base: CommandId | null,
+  ): Sent => ({
+    ...{ type: "item.collect", item: item(title), collection: shelf },
+    ...{ present, base },
+  });
+  await send(
+    { type: "collection.create", collection: shelf, parent: null, values: { name: "Shelf" } },
+    { type: "collection.create", collection: box, parent: null, values: { name: "Box" } },
+    ...titles.flatMap((title): Sent[] => [
+      { type: "item.create", item: item(title), values: { type: "book", title } },
+      ...(title === "Oak" ? [] : [into(title, true, null)]),
+    ]),
+    { type: "item.tag", item: item("Gamma"), tag: "ice", present: true, base: null },
+  );
+  const device = at.device(0);
+  device.way.keeps = /^POST .*\/commands$/;
+  await device.launch();
+  await mayHold(device);
+  const tab = await device.newTab();
+  await device.signIn(tab, at.user);
+  await synced(tab);
+  const pane = paneOf(tab);
+  const many = () => pane.getByText(/entries selected$/).allInnerTexts();
+  const gotTag = (tag: string) =>
+    tagsSent(device)
+      .flatMap((command) => (command.tag === tag ? [titles[items.indexOf(command.item)]] : []))
+      .sort();
+
+  await shelfOf(tab, "Shelf").click();
+  await shows(tab, "Gamma", "Rivers", "Yew", "Zeta");
+  await lineOf(tab, "Rivers").click();
+  await lineOf(tab, "Zeta").click({ modifiers: ["Control"] });
+  await pane.getByText("2 entries selected").waitFor();
+  await send(into("Rivers", false, await cellOf(item("Rivers"), filed)));
+  await shows(tab, "Gamma", "Yew", "Zeta");
+  await at.becomesEqual(many, [], "a row that leaves the list leaves the selection", "look");
+  await lineOf(tab, "Zeta").dragTo(tagOf(tab, "ice, 1 item"));
+  await tagOf(tab, "ice, 2 items").waitFor();
+  await at.becomesEqual(
+    () => gotTag("ice"),
+    ["Zeta"],
+    "a drop after a row left gives the tag only to rows of the list",
+    "sync",
+  );
+
+  await lineOf(tab, "Gamma").click();
+  await lineOf(tab, "Yew").click({ modifiers: ["Control"] });
+  await lineOf(tab, "Zeta").click({ modifiers: ["Control"] });
+  await pane.getByText("3 entries selected").waitFor();
+  await send(into("Gamma", false, await cellOf(item("Gamma"), filed)), into("Oak", true, null));
+  await shows(tab, "Oak", "Yew", "Zeta");
+  await at.becomesEqual(
+    many,
+    ["2 entries selected"],
+    "a row that leaves the list leaves the selection when another takes its place",
+    "look",
+  );
+  const field = pane.getByLabel("Add a tag");
+  await field.fill("dew");
+  await field.press("Enter");
+  await tab.getByText(/ now ha(s|ve) the tag dew$/).waitFor();
+  await at.becomesEqual(
+    () => gotTag("dew"),
+    ["Yew", "Zeta"],
+    "a tag that is typed after a row left goes only to rows of the list",
+    "sync",
+  );
+  await field.fill("sl");
+  await send(into("Oak", false, await cellOf(item("Oak"), filed)));
+  await shows(tab, "Yew", "Zeta");
+  await sleep(500);
+  at.equal(
+    [
+      await field.inputValue(),
+      await field.evaluate((input) => input === document.activeElement),
+      gotTag("sl"),
+    ],
+    ["sl", true, []],
+    "a row that leaves without being picked keeps a tag that is typed open",
+  );
+  await field.press("Escape");
+  await sleep(500);
+  at.equal(
+    [await field.inputValue(), gotTag("sl")],
+    ["", []],
+    "Escape then takes the tag back and sends nothing",
+  );
+  await send(into("Oak", true, await cellOf(item("Oak"), filed)));
+  await shows(tab, "Oak", "Yew", "Zeta");
+
+  const title = () =>
+    pane
+      .getByLabel("Title", { exact: true })
+      .inputValue()
+      .catch(() => null);
+  const bar = tab.getByRole("toolbar", { name: "Actions for the selection", exact: true });
+  const isOff = (name: string) =>
+    bar
+      .getByRole("button", { name, exact: true })
+      .evaluate((button) => (button as HTMLButtonElement).disabled);
+  await lineOf(tab, "Oak").click();
+  await at.becomesEqual(title, "Oak", "a click shows the row beside the list", "look");
+  await send(
+    into("Oak", false, await cellOf(item("Oak"), filed)),
+    into("Gamma", true, await cellOf(item("Gamma"), filed)),
+  );
+  await shows(tab, "Gamma", "Yew", "Zeta");
+  await sleep(500);
+  at.equal(
+    [await title(), await isOff("Move to the trash")],
+    ["Oak", false],
+    "a lone row that leaves the list stays in the entry beside it, and the bar acts on that entry",
+  );
+  await gridOf(tab).focus();
+  await tab.keyboard.press("Delete");
+  await sleep(500);
+  at.equal(
+    [await tab.getByRole("dialog").count(), await titlesOf(tab)],
+    [0, ["Gamma", "Yew", "Zeta"]],
+    "Delete in the list acts on no row that left it",
+  );
+  const reads = ["ids", "chosen"];
+  for (const name of reads) {
+    await hold(tab, name);
+  }
+  await lineOf(tab, "Yew").click({ modifiers: ["Control"] });
+  await lineOf(tab, "Zeta").click({ modifiers: ["Control"] });
+  await keeps(tab, "ids");
+  at.equal(
+    [await selectedOf(tab), await title(), await many()],
+    [["Yew", "Zeta"], "Oak", []],
+    "while the list looks at new picks, the entry beside it stays that of the last answer",
+  );
+  await press(tab, "Export");
+  await at.becomesEqual(
+    () => tab.getByRole("dialog").locator("fieldset").first().locator("label").allInnerTexts(),
+    ["The selection (1 entry)", "The collection Shelf", "The whole library, without the trash"],
+    "the export offers the entries of the last answer, as the entry beside the list",
+    "look",
+  );
+  await tab.keyboard.press("Escape");
+  await tab.getByRole("dialog").waitFor({ state: "hidden" });
+  await lineOf(tab, "Yew").dragTo(tagOf(tab, "ice, 2 items"));
+  await bar.getByRole("button", { name: "Add to collection", exact: true }).click();
+  await sleep(300);
+  at.equal(
+    await tab.getByRole("dialog", { name: "Add to collection" }).count(),
+    1,
+    "Add to collection opens at once, while the list looks",
+  );
+  for (const name of reads) {
+    await letGo(tab, name);
+  }
+  await at.becomesEqual(
+    many,
+    ["2 entries selected"],
+    "rows added to a lone row that left count without it",
+    "look",
+  );
+  await tab.getByRole("option", { name: "Box", exact: true }).click();
+  await tab.getByRole("dialog").getByRole("button", { name: "Add", exact: true }).click();
+  await tab.getByRole("dialog").waitFor({ state: "hidden" });
+  await field.fill("frost");
+  await field.press("Enter");
+  await tagOf(tab, "frost, 2 items").waitFor();
+  await at.becomesEqual(
+    () => gotTag("frost"),
+    ["Yew", "Zeta"],
+    "a tag typed after the list has looked goes only to rows of the list",
+    "sync",
+  );
+  await tagOf(tab, "ice, 3 items").waitFor();
+  await at.becomesEqual(
+    () => gotTag("ice"),
+    ["Yew", "Zeta"],
+    "a drop of rows added to a lone row that left gives the tag only to rows of the list",
+    "sync",
+  );
+  await at.becomesEqual(
+    async () => [
+      Boolean(await cellOf(item("Oak"), `collection:${box}`)),
+      Boolean(await cellOf(item("Yew"), `collection:${box}`)),
+      Boolean(await cellOf(item("Zeta"), `collection:${box}`)),
+    ],
+    [false, true, true],
+    "a choice of the bar before the list has looked acts only on rows of the list",
+    "sync",
+  );
+
+  await lineOf(tab, "Gamma").click();
+  await lineOf(tab, "Yew").click({ modifiers: ["Control"] });
+  await pane.getByText("2 entries selected").waitFor();
+  await send(into("Gamma", false, await cellOf(item("Gamma"), filed)));
+  await shows(tab, "Yew", "Zeta");
+  await at.becomesEqual(title, "Yew", "the row that is left is the entry beside the list", "look");
+  await lineOf(tab, "Yew").click({ modifiers: ["Control"] });
+  await sleep(500);
+  at.equal(
+    [await selectedOf(tab), await title(), await isOff("Move to the trash")],
+    [[], null, true],
+    "a click with the control key on the last row that the list shows leaves nothing picked",
+  );
+  await send(into("Gamma", true, await cellOf(item("Gamma"), filed)));
+  await shows(tab, "Gamma", "Yew", "Zeta");
+  await lineOf(tab, "Gamma").click();
+  await lineOf(tab, "Zeta").click({ modifiers: ["Control"] });
+  await pane.getByText("2 entries selected").waitFor();
+  await send(into("Gamma", false, await cellOf(item("Gamma"), filed)));
+  await shows(tab, "Yew", "Zeta");
+  await at.becomesEqual(title, "Zeta", "the row that is left is the entry beside the list", "look");
+  await gridOf(tab).focus();
+  await tab.keyboard.press("Control+Space");
+  await sleep(500);
+  at.equal(
+    [await selectedOf(tab), await title(), await isOff("Move to the trash")],
+    [[], null, true],
+    "Control and Space on the last row that the list shows leave nothing picked",
+  );
+
+  await tab.getByRole("button", { name: "All entries", exact: true }).click();
+  await shows(tab, "Gamma", "Oak", "Rivers", "Yew", "Zeta");
+  await lineOf(tab, "Gamma").click();
+  await lineOf(tab, "Rivers").click({ modifiers: ["Shift"] });
+  await pane.getByText("3 entries selected").waitFor();
+  await hold(tab, "edit");
+  await tab.keyboard.press("Delete");
+  await keeps(tab, "edit");
+  await send({
+    ...{ type: "record.trash", record: item("Rivers"), trashed: true },
+    base: await cellOf(item("Rivers"), "trashed"),
+  });
+  await shows(tab, "Gamma", "Oak", "Yew", "Zeta");
+  await at.becomesEqual(many, ["2 entries selected"], "a row that goes elsewhere leaves", "look");
+  await letGo(tab, "edit");
+  await shows(tab, "Yew", "Zeta");
+  await at.becomesEqual(
+    () =>
+      pane
+        .getByLabel("Title", { exact: true })
+        .inputValue()
+        .catch(() => null),
+    "Yew",
+    "a deletion selects the next row when the selection lost rows while it waited",
+    "look",
+  );
+}
+
+async function hiddenCollection(at: Trial): Promise<void> {
+  const send = async (...commands: Sent[]) => (await program(at.user)).send(...commands);
+  const [parent, shelf, loose] = [newId<RecordId>(), newId<RecordId>(), newId<RecordId>()];
+  await send(
+    { type: "collection.create", collection: parent, parent: null, values: { name: "Parent" } },
+    { type: "collection.create", collection: shelf, parent, values: { name: "Shelf" } },
+    { type: "collection.create", collection: loose, parent: null, values: { name: "Loose" } },
+  );
+  const tab = await at.device(0).open(at.user);
+  await synced(tab);
+  const dialog = tab.getByRole("dialog", { name: "Move “Shelf” to the trash?", exact: true });
+
+  await shelfOf(tab, "Parent").locator(".twist").click();
+  await shelfOf(tab, "Shelf").focus();
+  await tab.keyboard.press("Delete");
+  await dialog.waitFor();
+  const before = await cellOf(shelf, "trashed");
+  await send(
+    { type: "record.move", record: loose, parent: shelf, base: await cellOf(loose, "parent") },
+    { type: "record.trash", record: parent, trashed: true, base: await cellOf(parent, "trashed") },
+  );
+  await shelfOf(tab, "Parent").waitFor({ state: "hidden", timeout: limits.sync });
+  await shelfOf(tab, "Loose").waitFor({ state: "hidden" });
+  await dialog.getByRole("button", { name: "Move to the trash", exact: true }).click();
+  await at.becomesEqual(
+    () =>
+      tab
+        .getByText("“Shelf” is no longer among the collections. Nothing went to the trash.", {
+          exact: true,
+        })
+        .count(),
+    1,
+    "a question whose collection is hidden says so",
+    "look",
+  );
+  await sleep(500);
+  at.equal(await cellOf(shelf, "trashed"), before, "a hidden collection does not go to the trash");
+  await send({
+    ...{ type: "record.trash", record: parent, trashed: false },
+    base: await cellOf(parent, "trashed"),
+  });
+  await shelfOf(tab, "Parent").waitFor({ timeout: limits.sync });
+  await at.becomesEqual(
+    () => shelfOf(tab, "Shelf").count(),
+    1,
+    "the collection that the question named comes back with its parent",
+    "look",
+  );
+  if ((await shelfOf(tab, "Shelf").count()) > 0) {
+    await shelfOf(tab, "Shelf").locator(".twist").click();
+  }
+  await at.becomesEqual(
+    () => shelfOf(tab, "Loose").count(),
+    1,
+    "the collection that moved into it comes back too",
+    "look",
+  );
+}
+
+async function typedDuringSave(at: Trial): Promise<void> {
+  const send = async (...commands: Sent[]) => (await program(at.user)).send(...commands);
+  const titles = ["Alpha", "Beta", "Gamma"] as const;
+  const items = titles.map(() => newId<RecordId>());
+  const beta = items[1] as RecordId;
+  await send(
+    ...titles.map((title, n): Sent => {
+      const values = { type: "book" as const, title };
+      return { type: "item.create", item: items[n] as RecordId, values };
+    }),
+  );
+  const device = at.device(0);
+  device.way.keeps = /^POST .*\/commands$/;
+  await device.launch();
+  await mayHold(device);
+  const tab = await device.newTab();
+  await device.signIn(tab, at.user);
+  await synced(tab);
+  await shows(tab, ...titles);
+  const pane = paneOf(tab);
+  const field = pane.getByLabel("Add a tag");
+  const holders = async (tag: string) =>
+    (await tagsOf(tab)).filter((name) => name?.startsWith(`${tag}, `));
+  const sentFor = (item: RecordId, tag: string) =>
+    tagsSent(device).flatMap((command) =>
+      command.item === item && command.tag === tag ? [command.base] : [],
+    );
+
+  await tabUntil(tab, "Entries in All entries");
+  await tab.keyboard.press("Control+a");
+  await pane.getByText("3 entries selected").waitFor();
+  await hold(tab, "edit");
+  await field.fill("ice");
+  await field.press("Enter");
+  await field.press("Enter");
+  await keeps(tab, "edit");
+  await field.fill("r");
+  await letGo(tab, "edit");
+  await tagOf(tab, "ice, 3 items").waitFor();
+  await sleep(500);
+  at.equal(await field.inputValue(), "r", "a text that is typed during a save stays in the field");
+  at.equal(
+    [await holders("r"), sentFor(beta, "r")],
+    [[], []],
+    "a second Enter during a save gives what is typed next to no entry",
+  );
+
+  await field.fill("");
+  await at.becomesEqual(() => mayClose(tab), true, "an empty field holds nothing");
+  await hold(tab, "edit");
+  await field.fill("hail");
+  await field.press("Enter");
+  await keeps(tab, "edit");
+  await field.press("Escape");
+  await letGo(tab, "edit");
+  await tagOf(tab, "hail, 3 items").waitFor();
+  await at.becomesEqual(() => mayClose(tab), true, "Escape during a save leaves nothing open");
+  await send({ type: "item.tag", item: beta, tag: "sleet", present: true, base: null });
+  await tagOf(tab, "sleet, 1 item").waitFor({ timeout: limits.sync });
+  await send({
+    ...{ type: "item.tag", item: beta, tag: "sleet" },
+    ...{ present: false, base: await cellOf(beta, "tag:sleet") },
+  });
+  await tagOf(tab, "sleet, 1 item").waitFor({ state: "hidden", timeout: limits.sync });
+  const removed = await cellOf(beta, "tag:sleet");
+  await field.fill("sleet");
+  await field.press("Enter");
+  await tab.getByText(/ now ha(s|ve) the tag sleet$/).waitFor();
+  await at.becomesEqual(
+    () => sentFor(beta, "sleet"),
+    [removed],
+    "a text after Escape during a save begins on the versions of its first key",
+    "sync",
+  );
+  await at.becomesEqual(
+    () => holders("sleet"),
+    ["sleet, 3 items"],
+    "the tag goes to the entry whose tag was taken off before the first key",
+    "sync",
+  );
+  at.equal(await toDecide(tab), 0, "nothing waits to be decided");
+
+  await hold(tab, "edit");
+  await field.fill("rain");
+  await field.press("Enter");
+  await keeps(tab, "edit");
+  await tab.keyboard.type("s");
+  await field.press("Enter");
+  await tab.keyboard.press("Backspace");
+  await letGo(tab, "edit");
+  await at.becomesEqual(
+    () => holders("rains"),
+    ["rains, 3 items"],
+    "an Enter that waits goes out when the field comes back to the words before it",
+    "look",
+  );
+  at.equal(await field.inputValue(), "rain", "the words typed after an Enter that waits stay");
+
+  await field.fill("");
+  await at.becomesEqual(() => mayClose(tab), true, "an emptied field holds nothing");
+  await hold(tab, "edit");
+  await field.fill("art");
+  await field.press("Enter");
+  await keeps(tab, "edit");
+  await tab.keyboard.type("s");
+  await letGo(tab, "edit");
+  await tagOf(tab, "art, 3 items").waitFor();
+  await send({ type: "item.tag", item: beta, tag: "artist", present: true, base: null });
+  await tagOf(tab, "artist, 1 item").waitFor({ timeout: limits.sync });
+  await send({
+    ...{ type: "item.tag", item: beta, tag: "artist" },
+    ...{ present: false, base: await cellOf(beta, "tag:artist") },
+  });
+  await tagOf(tab, "artist, 1 item").waitFor({ state: "hidden", timeout: limits.sync });
+  const away = await cellOf(beta, "tag:artist");
+  at.equal(await field.inputValue(), "arts", "the letter typed during a save stays");
+  await tab.keyboard.press("Backspace");
+  await tab.keyboard.type("ist");
+  await field.press("Enter");
+  await at.becomesEqual(
+    () => sentFor(beta, "artist"),
+    [null],
+    "a text that comes back to the saved words keeps the versions of its first key",
+    "sync",
+  );
+  await at.becomesEqual(
+    () => toDecide(tab),
+    1,
+    "the removal of the other comes back as a conflict",
+    "sync",
+  );
+  at.equal(await cellOf(beta, "tag:artist"), away, "the server keeps the removal of the other");
+
+  await at.becomesEqual(() => field.inputValue(), "", "the field rests empty after its saves");
+  await hold(tab, "edit");
+  await field.fill("hue");
+  await field.press("Enter");
+  await keeps(tab, "edit");
+  await tab.keyboard.type("s");
+  await letGo(tab, "edit");
+  await tagOf(tab, "hue, 3 items").waitFor();
+  await send({
+    ...{ type: "item.tag", item: beta, tag: "hue" },
+    ...{ present: false, base: await cellOf(beta, "tag:hue") },
+  });
+  await tagOf(tab, "hue, 2 items").waitFor({ timeout: limits.sync });
+  const taken = await cellOf(beta, "tag:hue");
+  await hold(tab, "edit");
+  await field.press("Enter");
+  await keeps(tab, "edit");
+  await field.press("Escape");
+  at.equal(await field.inputValue(), "", "Escape during a second save leaves the field empty");
+  await letGo(tab, "edit");
+  await tagOf(tab, "hues, 3 items").waitFor();
+  await sleep(500);
+  await tab.keyboard.press("Tab");
+  await sleep(500);
+  at.equal(
+    [sentFor(beta, "hue"), await cellOf(beta, "tag:hue")],
+    [[null], taken],
+    "Escape after several saves sends none of the tags before again",
+  );
+  await at.becomesEqual(() => mayClose(tab), true, "Escape after several saves holds nothing");
+
+  const long = "y".repeat(5_000);
+  await hold(tab, "edit");
+  await field.fill("fog");
+  await field.press("Enter");
+  await keeps(tab, "edit");
+  await field.fill(long);
+  await field.press("Enter");
+  await field.fill("dusk");
+  await field.press("Enter");
+  await letGo(tab, "edit");
+  await tagOf(tab, "dusk, 3 items").waitFor();
+  await at.becomesEqual(
+    () => field.inputValue(),
+    long,
+    "a tag that is not taken comes back when a later one is taken",
+    "look",
+  );
+  at.equal(
+    await pane.getByText(/^This is too long\./).count(),
+    1,
+    "a tag that is not taken comes back with its reason",
+  );
+  await field.press("Escape");
+  await at.becomesEqual(() => mayClose(tab), true, "a tag that is taken back holds nothing");
+}
+
+async function listAfterClick(at: Trial): Promise<void> {
+  const { send } = await program(at.user);
+  const alpha = newId<RecordId>();
+  const outer = newId<RecordId>();
+  await send(
+    { type: "collection.create", collection: outer, parent: null, values: { name: "Outer" } },
+    { type: "collection.create", collection: newId(), parent: outer, values: { name: "Inner" } },
+    { type: "item.create", item: alpha, values: { type: "book", title: "Alpha", date: "1990" } },
+    { type: "note.create", note: newId(), parent: alpha, values: { text: "<p>Wet note</p>" } },
+    ...Array.from(
+      { length: 40 },
+      (_, n): Sent => ({
+        type: "item.create",
+        item: newId(),
+        values: { type: "book", title: `Item ${String(n + 10)}`, date: String(2000 + n) },
+      }),
+    ),
+  );
+  const tab = await at.device(0).open(at.user);
+  await synced(tab);
+  await calm(tab);
+  await lineOf(tab, "Item 49").waitFor({ state: "attached" });
+  const { keyboard } = tab;
+  const grid = gridOf(tab);
+  const pane = paneOf(tab);
+  const menu = tab.getByRole("menu");
+
+  await tabUntil(tab, "Entries in All entries");
+  const ring = await grid.evaluate((grid) => {
+    const { outlineStyle, outlineWidth, boxShadow } = getComputedStyle(grid);
+    return (outlineStyle !== "none" && Number.parseFloat(outlineWidth) > 0) || boxShadow !== "none";
+  });
+  at.holds(ring, "the list without a cursor shows that it has the focus");
+
+  await lineOf(tab, "Item 15").click();
+  await grid.getByRole("button", { name: "Year" }).click();
+  await keyboard.press("ArrowDown");
+  await at.becomesEqual(
+    () => selectedOf(tab),
+    ["Item 16"],
+    "an arrow key after a click on the head moves in the list",
+  );
+
+  await lineOf(tab, "Item 16").click({ button: "right" });
+  await menu.waitFor();
+  await lineOf(tab, "Item 12").hover();
+  await tab.mouse.wheel(0, 200);
+  await at.becomesEqual(() => menu.count(), 0, "the wheel over the list closes the menu");
+
+  await grid.getByRole("button", { name: "Title" }).click();
+  await lineOf(tab, "Alpha").click();
+  await pane.getByRole("button", { name: "Show Wet note" }).click();
+  await tab.locator("#pane-back").waitFor();
+  await keyboard.press("Escape");
+  await lineOf(tab, "Alpha").click();
+  await tab.locator("#pane-back").waitFor({ state: "hidden" });
+  await at.becomesEqual(
+    () => pane.getByLabel("Title", { exact: true }).inputValue(),
+    "Alpha",
+    "a click on the row of the entry shows the entry",
+  );
+
+  await shelfOf(tab, "Outer").locator(".twist").click();
+  await shelfOf(tab, "Inner").click({ button: "right" });
+  await choose(tab, "Move to");
+  await tab.getByRole("option", { name: "Not inside another collection" }).click();
+  await press(tab, "Move");
+  await until("Inner at the top", async () => {
+    return (await shelfOf(tab, "Inner").getAttribute("aria-level")) === "1";
+  });
+  await at.becomesEqual(
+    () =>
+      shelfOf(tab, "Outer")
+        .locator(".twist")
+        .evaluate((twist) => getComputedStyle(twist, "::before").content),
+    '""',
+    "a collection without collections inside shows no twist",
+  );
+}
+
+async function deletionReadOnce(at: Trial): Promise<void> {
+  const send = async (...commands: Sent[]) => (await program(at.user)).send(...commands);
+  const shelf = newId<RecordId>();
+  const [gamma, yew] = [newId<RecordId>(), newId<RecordId>()];
+  const filed = `collection:${shelf}`;
+  const into = async (present: boolean): Promise<Sent> => ({
+    ...{ type: "item.collect", item: gamma, collection: shelf, present },
+    base: await cellOf(gamma, filed),
+  });
+  await send(
+    { type: "collection.create", collection: shelf, parent: null, values: { name: "Shelf" } },
+    { type: "item.create", item: gamma, values: { type: "book", title: "Gamma" } },
+    { type: "item.create", item: yew, values: { type: "book", title: "Yew" } },
+  );
+  const device = at.device(0);
+  await device.launch();
+  await mayHold(device);
+  const tab = await device.newTab();
+  await device.signIn(tab, at.user);
+  await synced(tab);
+  const pane = paneOf(tab);
+  const reads = ["ids", "chosen"];
+  const title = () => pane.getByLabel("Title", { exact: true }).inputValue();
+
+  await tab.getByRole("button", { name: "Unfiled", exact: true }).click();
+  await shows(tab, "Gamma", "Yew");
+  await lineOf(tab, "Gamma").click();
+  await lineOf(tab, "Yew").click({ modifiers: ["Control"] });
+  await pane.getByText("2 entries selected").waitFor();
+  await send(await into(true));
+  await shows(tab, "Yew");
+  await at.becomesEqual(
+    async () => [await selectedOf(tab), await title()],
+    [["Yew"], "Yew"],
+    "a picked row that leaves leaves the entry beside the list",
+    "look",
+  );
+  for (const name of reads) {
+    await hold(tab, name);
+  }
+  await gridOf(tab).focus();
+  await tab.keyboard.press("Delete");
+  await keepsOne(tab, reads);
+  await letOne(tab, reads);
+  await sleep(300);
+  await send(await into(false));
+  await until("the row that came back", async () => (await titlesOf(tab)).includes("Gamma"));
+  for (const name of reads) {
+    await letGo(tab, name);
+  }
+  await at.becomesEqual(
+    () => titlesOf(tab),
+    ["Gamma"],
+    "Delete moves to the trash only what the list showed at the key, also when a row comes back",
+    "look",
+  );
+  await tab.getByRole("button", { name: "Trash", exact: true }).click();
+  await at.becomesEqual(() => titlesOf(tab), ["Yew"], "the trash holds only that row", "look");
+}
+
+async function tagReadOnce(at: Trial): Promise<void> {
+  const send = async (...commands: Sent[]) => (await program(at.user)).send(...commands);
+  const [alpha, gamma] = [newId<RecordId>(), newId<RecordId>()];
+  await send(
+    { type: "item.create", item: alpha, values: { type: "book", title: "Alpha" } },
+    { type: "item.create", item: gamma, values: { type: "book", title: "Gamma" } },
+    { type: "item.tag", item: gamma, tag: "mist", present: true, base: null },
+    { type: "item.tag", item: gamma, tag: "haze", present: true, base: null },
+    { type: "item.tag", item: gamma, tag: "fog", present: true, base: null },
+  );
+  const device = at.device(0);
+  device.way.keeps = /^POST .*\/commands$/;
+  await device.launch();
+  await mayHold(device);
+  const tab = await device.newTab();
+  await device.signIn(tab, at.user);
+  await synced(tab);
+  const pane = paneOf(tab);
+  const field = pane.getByLabel("Add a tag");
+  const reads = ["ids", "chosen", "tagsOf"];
+  const sentFor = (item: RecordId, tag: string) =>
+    tagsSent(device).flatMap((command) =>
+      command.item === item && command.tag === tag ? [command.base] : [],
+    );
+  const takenOff = async (tag: string) => {
+    const before = await cellOf(gamma, `tag:${tag}`);
+    await send({ type: "item.tag", item: gamma, tag, present: false, base: before });
+    await tagOf(tab, `${tag}, 1 item`).waitFor({ state: "hidden", timeout: limits.sync });
+    return { before, after: await cellOf(gamma, `tag:${tag}`) };
+  };
+
+  await shows(tab, "Alpha", "Gamma");
+  await lineOf(tab, "Alpha").click();
+  await lineOf(tab, "Gamma").click({ modifiers: ["Control"] });
+  await pane.getByText("2 entries selected").waitFor();
+  for (const name of reads) {
+    await hold(tab, name);
+  }
+  await field.press("m");
+  await keepsOne(tab, reads);
+  await letOne(tab, reads);
+  await sleep(300);
+  const mist = await takenOff("mist");
+  for (const name of reads) {
+    await letGo(tab, name);
+  }
+  await tab.keyboard.type("ist");
+  await field.press("Enter");
+  await at.becomesEqual(() => sentFor(gamma, "mist").length, 1, "the tag goes out", "sync");
+  await synced(tab);
+  at.equal(
+    sentFor(gamma, "mist"),
+    [mist.before],
+    "the first key of a tag reads the entries and the versions of their tags in one answer",
+  );
+  await at.becomesEqual(
+    () => toDecide(tab),
+    1,
+    "a removal between the two looks of the first key comes back as a conflict",
+    "look",
+  );
+  at.equal(await cellOf(gamma, "tag:mist"), mist.after, "the server keeps that removal");
+
+  await hold(tab, "edit");
+  await lineOf(tab, "Alpha").dragTo(tagOf(tab, "haze, 1 item"));
+  await keeps(tab, "edit");
+  const haze = await takenOff("haze");
+  await letGo(tab, "edit");
+  await at.becomesEqual(
+    () => sentFor(alpha, "haze"),
+    [null],
+    "the drop tags the other entry",
+    "sync",
+  );
+  await sleep(500);
+  at.equal(
+    [sentFor(gamma, "haze"), await cellOf(gamma, "tag:haze")],
+    [[], haze.after],
+    "a drop leaves out an entry that has the tag when its edit is made",
+  );
+
+  await hold(tab, "cell");
+  await lineOf(tab, "Alpha").dragTo(tagOf(tab, "fog, 1 item"));
+  await keeps(tab, "cell");
+  const fog = await takenOff("fog");
+  await letGo(tab, "cell");
+  await at.becomesEqual(
+    () => [sentFor(alpha, "fog"), sentFor(gamma, "fog")],
+    [[null], [fog.before]],
+    "a drop sends the versions that it read with its entries, also after a removal between its two looks",
+    "sync",
+  );
+  await at.becomesEqual(
+    () => toDecide(tab),
+    2,
+    "a removal between the two looks of a drop comes back as a conflict",
+    "sync",
+  );
+  at.equal(
+    await cellOf(gamma, "tag:fog"),
+    fog.after,
+    "the server keeps the removal before the drop",
+  );
+}
+
+async function refusedFiling(at: Trial): Promise<void> {
+  const send = async (...commands: Sent[]) => (await program(at.user)).send(...commands);
+  const box = newId<RecordId>();
+  const [alpha, gamma, yew] = [newId<RecordId>(), newId<RecordId>(), newId<RecordId>()];
+  await send(
+    { type: "collection.create", collection: box, parent: null, values: { name: "Box" } },
+    ...(
+      [
+        [alpha, "Alpha"],
+        [gamma, "Gamma"],
+        [yew, "Yew"],
+      ] as const
+    ).map(
+      ([item, title]): Sent => ({ type: "item.create", item, values: { type: "book", title } }),
+    ),
+    ...[gamma, yew].map(
+      (item): Sent => ({ type: "item.collect", item, collection: box, present: true, base: null }),
+    ),
+  );
+  const device = at.device(0);
+  await device.launch();
+  await mayHold(device);
+  const tab = await device.newTab();
+  await device.signIn(tab, at.user);
+  await synced(tab);
+  const pane = paneOf(tab);
+  const dialog = tab.getByRole("dialog");
+  const refused = "A change of yours was not taken. It is kept under “Changes to decide”.";
+  const said = () =>
+    tab.locator('.status [role="status"]').evaluate((status) => status.textContent);
+  const unfile = async (title: string) => {
+    const second = await device.newTab();
+    await isOpen(second);
+    await say(second, false);
+    await shelfOf(second, "Box").click();
+    await lineOf(second, title).click();
+    await second.keyboard.press("Delete");
+    const asked = second.getByRole("dialog");
+    await asked.getByRole("button", { name: "Remove from this collection", exact: true }).click();
+    await lineOf(second, title).waitFor({ state: "hidden" });
+    await second.close();
+  };
+
+  await shows(tab, "Alpha", "Gamma", "Yew");
+  await device.connect(tab, false);
+  await lineOf(tab, "Alpha").click();
+  await lineOf(tab, "Gamma").click({ modifiers: ["Control"] });
+  await pane.getByText("2 entries selected").waitFor();
+  await tab.getByRole("button", { name: "Add to collection", exact: true }).click();
+  await dialog.getByRole("option", { name: "Box", exact: true }).waitFor();
+  await unfile("Gamma");
+  await dialog.getByRole("option", { name: "Box", exact: true }).click();
+  await dialog.getByRole("button", { name: "Add", exact: true }).click();
+  await at.becomesEqual(
+    said,
+    `1 item added to Box${refused}`,
+    "an addition to a collection says how many were not taken and where they wait",
+    "look",
+  );
+
+  await lineOf(tab, "Yew").click();
+  await pane.getByLabel("Title", { exact: true }).waitFor();
+  await hold(tab, "cell");
+  await lineOf(tab, "Yew").dragTo(shelfOf(tab, "Box"));
+  await keeps(tab, "cell");
+  await unfile("Yew");
+  await letGo(tab, "cell");
+  await at.becomesEqual(
+    said,
+    refused,
+    "a drop on a collection that is not taken says so and where it waits",
+    "look",
+  );
+  await device.connect(tab, true);
+  await synced(tab);
+  await at.becomesEqual(
+    () => toDecide(tab),
+    2,
+    "both refused additions wait to be decided",
+    "sync",
+  );
+}
+
+async function soleRowLeft(at: Trial): Promise<void> {
+  const twig = newId<RecordId>();
+  const { tab, pane, opens } = await withFiles(at, undefined, [
+    { type: "item.create", item: twig, values: { type: "book", title: "Twig" } },
+  ]);
+  const { send } = await program(at.user);
+  const trashed = async (is: boolean) => {
+    const base = await cellOf(twig, "trashed");
+    await send({ type: "record.trash", record: twig, trashed: is, base });
+    await lineOf(tab, "Twig").waitFor({ state: is ? "hidden" : "visible", timeout: limits.sync });
+    await pane.getByText("2 entries selected").waitFor({ state: is ? "hidden" : "visible" });
+  };
+
+  await lineOf(tab, "Lone.pdf").click();
+  await lineOf(tab, "Twig").click({ modifiers: ["Control"] });
+  await pane.getByText("2 entries selected").waitFor();
+  await trashed(true);
+  await gridOf(tab).focus();
+  await tab.keyboard.press("Enter");
+  await opens("Enter on the one picked row that the list still shows", "Lone.pdf");
+  await trashed(false);
+  await trashed(true);
+  await lineOf(tab, "Lone.pdf").dblclick();
+  await opens("a double click on the one picked row that the list still shows", "Lone.pdf");
+}
+
 const mayHold = (device: Device): Promise<void> =>
   device.context.addInitScript(() => {
     const { postMessage } = BroadcastChannel.prototype;
@@ -3926,6 +5537,10 @@ const mayHold = (device: Device): Promise<void> =>
       }
       kept.splice(0, kept.length, ...kept.filter((one) => one.name !== name));
     };
+    window.letOne = (names) => {
+      const at = kept.findIndex((one) => names.includes(one.name));
+      kept.splice(at, at < 0 ? 0 : 1).forEach(({ send }) => send());
+    };
   });
 
 const hold = (tab: Tab, name: string) => tab.evaluate((name) => void window.held?.push(name), name);
@@ -3934,6 +5549,12 @@ const keeps = (tab: Tab, name: string) =>
   until(`a request of the kind ${name} that waits`, () =>
     tab.evaluate((name) => window.keeps?.(name) === true, name),
   );
+const keepsOne = (tab: Tab, names: readonly string[]) =>
+  until(`a request of one of the kinds ${names.join(", ")} that waits`, () =>
+    tab.evaluate((names) => names.some((name) => window.keeps?.(name) === true), names),
+  );
+const letOne = (tab: Tab, names: readonly string[]) =>
+  tab.evaluate((names) => window.letOne?.(names), names);
 
 async function withFiles(
   at: Trial,
@@ -4591,6 +6212,7 @@ async function clickAfterSide(at: Trial): Promise<void> {
   await hold(tab, "edit");
   await shelfOf(tab, "Shelf").click({ button: "right" });
   await choose(tab, "Move to the trash");
+  await dialog.getByRole("button", { name: "Move to the trash" }).click();
   await lineOf(tab, "Loose words").dblclick();
   await until("the focus in the editor of the note", () => isIn(editorOf(tab)));
   await letGo(tab, "edit");
@@ -4943,7 +6565,8 @@ async function notSaved(at: Trial): Promise<void> {
   await write(second, "Extra", "x".repeat(70_000));
   await paneOf(second).getByText(tooLong).waitFor();
   await paneOf(second).getByLabel("Date", { exact: true }).fill("1999");
-  const dated = () => server.sql(`select count(*) from cells where value = '"1999"'`);
+  const dated = () =>
+    server.sql(`select count(*) from cells where record_id = '${beta}' and value = '"1999"'`);
   await sleep(1_500);
   at.equal(await dated(), "0", "a field that the user has not left is not saved yet");
   await press(tab, "Sign out");
@@ -6240,6 +7863,18 @@ const scenarios: Partial<Record<Name, (at: Trial) => Promise<void>>> = {
   "a narrow window": narrowWindow,
   "a tag that is renamed": renamedTag,
   "a new name that is not taken": nameNotTaken,
+  "a change of place": changeOfPlace,
+  "delete in a collection": deleteInCollection,
+  "a tag for several entries": tagForSeveral,
+  "the list after a click": listAfterClick,
+  "a question that waits": questionThatWaits,
+  "a row that leaves a selection": rowThatLeaves,
+  "a question whose collection is hidden": hiddenCollection,
+  "a tag that is typed during its save": typedDuringSave,
+  "a deletion that reads once": deletionReadOnce,
+  "a tag that reads once": tagReadOnce,
+  "a filing that is refused": refusedFiling,
+  "the one picked row that is left": soleRowLeft,
   "parts that were never opened": neverOpened,
   "files that a device does not keep": notKept,
   // Only Chromium lets a trial set the space of a site.
