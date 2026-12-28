@@ -330,14 +330,36 @@ Node has a document, so the focus, the dialogs and the real service worker are l
 browser](#the-page-and-its-updates-in-a-browser).
 
 **The library.** The tests in `client/src/library` cover what needs no document: the text of a
-field from the first key until it is stored, the selection, the edits of many records, the fields of
-each type, and what is left of a text from somebody else. `search.test.ts` in `client/src/host`
-holds the five answers of a search in files. `translation.test.ts` beside it covers each reason why
+field from the first key until it is stored, the selection, the edits of many records, the edits
+that rename a tag or delete it in the whole library, the fields of each type, and what is left of a
+text from somebody else. `whole.test.ts` in `client/src/host` renames and deletes a tag with the
+whole client: without a connection, in the trash, with a colour, and on an item whose old or new tag
+another account changed first. It also plays a server that refuses a rename with `413` or `invalid`,
+an item that gets the tag while a deletion runs, another tab that writes after the dialog opened or
+right before its save, and pages that bring later versions of both tags while the dialog is open, after
+which the rename sends the versions of the opening. In one of them the tab misses the notices of the
+owner after another account moved the new tag from the item to a second item, so the pane and the
+sidebar still show the new tag on the first item, the same number of items for each tag, and no
+colour: the dialog says from its own answer that the item gets the new tag back and which colour it
+replaces, which differs from what a dialog opened before the move says, and sends that answer.
+The group "a rename of a tag" of `log.test.ts` in `client/src/core`
+has the rules of a command on two cells. `whole.test.ts` beside it plays orders in which a rename could
+cost an item both names: a rename that fails until it is too old, one
+whose answer is lost and that the user renames back or takes again after 91 days, a deletion of the new
+name after a refused rename, a rename given up while the library is out of reach that arrives late, and
+a second tab that takes an expired rename again. It also renames from two tabs, under and over unsent
+edits, across a restore, with a colour, and on an item without room for the new name. After each order
+both devices show the same tags and at least one of the two names. The group "a rename whose answer
+was lost" plays three traces of `traces.rs` through the client, page by page: a page that proves the
+rename by one of its cells leaves both cells and the lists of tags to the copy, and a late answer after
+a page changes nothing that the page shows. `search.test.ts` in
+`client/src/host` holds the five answers of a search in files. `translation.test.ts` beside it covers each reason why
 the translation service gave nothing, a session that was refreshed, and a device without a
 connection, which sends nothing. `adding.test.ts` has a test for each field, type and form of a
 creator that a [found item](API.md#items-of-an-answer) can have, the hostile parts of a note, the
 forms of an identifier, the lines that stay after an add, and the files that the device refuses.
-`incoming.test.tsx` renders what the preview says is left out. `exporting.test.ts` covers an export of several requests.
+`incoming.test.tsx` renders what the preview says is left out. `dialogs.test.tsx` renders the question
+before a tag is deleted with the longest name. `exporting.test.ts` covers an export of several requests.
 `keys.test.ts` has what Enter and Escape do in each kind of field.
 `menu.test.ts` in `client/src/ui`
 holds that Enter and the space bar do not press the button that opened a menu while a choice runs,
@@ -902,17 +924,17 @@ holds that no count is asked for the library.
 A second table in `rules.rs` lists every `run` of `spec/sync_test.qnt` with
 the tests that replay it. `secondTabTest`, `renameOnBaseAsideTest` and
 `renameFromSecondTabTest` are left to the client, because they have no step
-of the server. The client sends no rename yet, so no test of the client
-holds the two traces of a rename. A test fails when the spec gains a trace
-that the table lacks.
+of the server. The group "a rename of a tag" of `client/src/core/log.test.ts`
+holds the two traces of a rename: the device refuses a rename whose base for the
+new name was put aside, and one from a second tab that did not see an unsent edit
+of the new name. A test fails when the spec gains a trace that the table lacks.
 
 A trace of `traces.rs` has a twin in `client/test/server.test.ts`. The twin sends its commands to
 the [model server of the client tests](#the-client-without-a-browser) and expects the answers of
 the real server. The title of a twin is the name of its trace, or the names of several traces that
 one test covers. The list `WITHOUT_A_TWIN` in `rules.rs` holds the traces that need no twin, each
 with its reason. `replace` needs none: the client takes an edit back before it sends it, so
-the server gets a single edit. The 21 traces of the rename of a tag have none yet, because the
-model server decides no rename until the client sends one.
+the server gets a single edit.
 
 `every_trace_has_a_twin_on_the_model_server_or_a_reason` compares the names in both files. It fails
 when a trace has neither a twin nor a reason, and when a twin has no trace. It does not catch a
@@ -1903,6 +1925,31 @@ writes through the API makes what a scenario starts with.
   editor.
 - **Typing while another tab signs out.** The mouse is down in an empty field of a dialog when another tab signs
   out. The dialog goes before the mouse is up, so nothing can be typed there any more.
+- **A tag that is renamed.** One device renames a tag by its menu without a connection. The dialog asks
+  before it drops the typed name, and hiding the tab saves nothing. The device shows the new name on every
+  item with the colour of the old one, and says that four changes wait: one for each of three items and
+  one for the colour. Meanwhile a second device takes the old tag off one item and puts it on again. When
+  the connection is back, both devices show that item with the old tag alone and the others with the new
+  one. The first has one change to decide, which names the item and both tags, and "Use my version"
+  renames the tag on that item too. A chosen tag is renamed with F2 and stays chosen. A name that is too
+  long stays in the dialog with the reason. The name of another tag, with spaces around it, merges nothing
+  at the first press, and the dialog says what a second one does. After another name in between it says
+  so again. The second press leaves one tag, and an item with both has it once. The question before a
+  deletion names the number of items, and the tag is gone on both devices. Two names of the longest length
+  that differ in the last letter stand whole in both questions, wrapped inside the dialog, also at 360
+  pixels. In the end the user discards the name while a tag of 1,500 items is renamed, and types into the
+  dialog for a new collection. The rename goes on, and its end leaves this dialog and its text alone. The
+  trial looks for controls without a name in the menu, in the dialog and in the question.
+- **A new name that is not taken.** One device renames a tag without a connection. A second device
+  puts the new tag on the same item and takes it off again. When the connection is back, both devices
+  show the item with the old tag. The one change to decide names both tags and what the server holds for
+  each, and "Use my version" ends with the new tag alone on both devices. Then a tab merges a second tag
+  of the item into the first one, and its page holds the save back while another tab takes the first one
+  off. The device refuses the rename. The message counts no item and names the place of the change, the
+  item keeps its tag, and the filter stays on it. Last, a tab opens the dialog for another tag and types
+  a name, while the second device puts that name on an item and takes it off again. The tab gets both
+  pages and then saves. The rename carries the version of the old tag from the opening and none for the
+  new one, the server refuses it, and the item keeps the old tag.
 
 The trial looks for controls without a name at several places. Not covered are a screen reader,
 phones, and a file that is dragged from the desktop, for which the trial makes the event itself.
@@ -2366,6 +2413,31 @@ of the browser on Linux. Without `/proc` the program adds up what `ps` gives as 
 counts a shared page once for each process and is therefore higher. The first four have the limits of the
 [gate](ROADMAP.md#gate-prototype), and the program ends with status 1 when a run is over one
 of them.
+
+With `--rename` it measures a rename of a tag instead. The number says how many of the items have
+the tag, and a number above `--items` stops the program before a browser starts:
+
+```sh
+node trial/load.ts --browser=firefox --runs=3 --rename=5000
+```
+
+The program shows the library as `--screens` does. It types into the filter of the tags when the
+sidebar has one, opens the
+dialog for the new name with F2, waits until the dialog knows the items of the tag and can be typed in,
+types the new name and presses "Save".
+It takes the commands of the device, answers each as applied and serves them as later pages of changes.
+A run fails unless the program got one `item.retag` for each item. It prints the time from F2 until the
+dialog knows the items of the tag, and from "Save" until the first step is stored, until the sidebar has a row with the new name, until
+the device has stored every edit, until the dialog closes, until the row has every item and the old one
+is gone, until the server has every command, and until the copy on the device has the last of the
+changes. The program also prints the memory that the browser adds from F2 until the end of the rename,
+sampled four times a second. The library is loaded once, and each run renames the tag again in a
+browser that was closed.
+
+After the runs the program renames the tag once more and answers `503` to every command. It closes the
+client then, and [`waiting.ts`](../client/trial/waiting.ts) opens the database of the device. It counts
+the waiting edits, the bytes of their commands, and the pages that the tables of the edits and their
+indexes gained.
 
 With `--without-box` it measures the start of a tab without "Remember this device" instead: the
 load into memory and the first list. The limit of the gate is for 10,000 items:
@@ -2834,7 +2906,7 @@ No check does a restore across two versions of the schema, because there is one 
 | Row of the [alpha scope](ROADMAP.md#alpha-scope) | Scenarios | Check |
 | --- | --- | --- |
 | Personal libraries and private groups with roles and editing rules | `groups.ts`, "the table" and "a rule and a role that change" | `client-groups` |
-| Items, collections, tags with colours, notes with images, linked URLs, links between items, who added an item | `library.ts`, "the scope, online" and "the scope, offline". `notes.ts`, "images". `library.ts`, "a library to read", for who added an item | `client-library`, `client-notes` |
+| Items, collections, tags with colours, notes with images, linked URLs, links between items, who added an item | `library.ts`, "the scope, online" and "the scope, offline". `notes.ts`, "images". `library.ts`, "a library to read", for who added an item. `library.ts`, "a tag that is renamed" and "a new name that is not taken", for a tag that is renamed or deleted in the whole library | `client-library`, `client-notes` |
 | Trash and permanent deletion | `library.ts`, the two scopes, "a late deletion" and "a deletion in parts" | `client-library` |
 | Files, opened and pinned for offline use | `library.ts`, the two scopes: a second device downloads a file, keeps it and opens it without a connection. "Parts that were never opened" and "files that a device does not keep" for a file that the device added, with the setting on and off | `client-library` |
 | Reading a PDF and annotating it | `reader.ts`. `library.ts`, "a file in the reader" | `client-reader`, `client-library` |

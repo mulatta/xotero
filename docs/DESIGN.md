@@ -1354,14 +1354,23 @@ because the server would answer the whole request with `400`.
 
 The device refuses an edit by itself when it knows of the conflict: the base is not
 the last waiting edit of the cell, the base was replaced or put aside, or a purge that
-takes the record waits. The text is then kept as for any other conflict. The device also
-refuses the text of a note whose base was refused. Any other edit on a refused base goes to
-the server, which answers.
+takes the record waits. A [rename of a tag](API.md#renaming-a-tag) or a move of its colour
+sets two cells, and the device judges each of its two bases in this way against its own
+cell. The text is then kept as for any other conflict. The device also refuses the text of
+a note whose base was refused. Any other edit on a refused base goes to the server, which
+answers.
 
 The table `need` names the edits without an outcome that a new edit builds on: its base,
 the versions that a purge names, and the creations of the records in the command. When
 an edit goes aside, all waiting edits that need it go with it. An edit that takes the place
 of another one gets rows of its own, because it can name another parent.
+
+Only an edit of one cell takes the place of an unsent one, and only such an edit is replaced.
+A rename is neither: it writes its two cells, its row names the cell of the old name, and the
+last waiting edit of a cell is the newest one that is unsent and sets the cell on a base, before
+any other. So an edit of a cell after an unsent rename builds on the rename, and the unsent edit
+under the rename stays. The unique index `edit_unsent` allows one unsent edit of a cell on each
+base, which is two or more for a cell under and over a rename.
 
 A draft of a purge names the cells of its record as the user saw them, and in `below` the
 cells of each record below it. `core/command.ts` makes the digest of all of them, and the
@@ -1374,7 +1383,12 @@ in the lists when the server refuses the purge, when the purge is put aside and 
 gives it up.
 
 An edit becomes `applied` through its own outcome, through a page that names it as the
-version of a cell, or through a later edit that has it as its base and wrote. An applied
+version of a cell, or through a later edit of one cell that has it as its base and wrote. A rename
+also writes a cell that holds its value under another version than the rename names, so it proves
+nothing of the edits that it names. A rename that a page or a later edit proves gives up its text and
+its values at once: the page holds one of its cells and no number of the other, so both show the copy,
+and the other can be older than the rename. Only the outcome of the rename puts its values over the
+copy. An applied
 edit also proves the creations of its record and of the records that it names, unless the
 user gave up an earlier edit of the created record. A proof through another edit does not
 tell the number, so the column stays empty until a page or a late answer names it.
@@ -1454,6 +1468,8 @@ uses no other question.
 | `annotations` | The annotations of an attachment, with who made each |
 | `collections` | The collections in the order of their names |
 | `tags` | The tags with their colour and the number of their items |
+| `tagged` | The items that have a tag, each with the version of every tag that it shows, how many items have each tag, and every colour of the library |
+| `holders` | How many items have a tag |
 | `kept` | The edits and files that need a decision |
 | `account` | The id of the account, or nothing before the first list of the libraries |
 | `creation` | The [new group](#groups-and-rights) that waits for the answer of the server, or nothing |
@@ -1472,7 +1488,11 @@ uses no other question.
   of a large note that has not arrived has no base, so the compiler refuses to edit it.
 - `kept` holds the edits that wait for a decision of the user, each beside the present
   value of its cell, and with the kind and the title of its record while the copy has the
-  record. The cell of the record names them too.
+  record. The cell of the record names them too. A rename has the present value of the cell of
+  the new name in `second`. `known` has the values of both cells that the server has as far as
+  the device knows, without the edits of the device that wait, and the decision shows these.
+- `tags` counts the items of the place that the user looks at. `tagged` has every item of the
+  library, those in the trash too, because a tag is renamed and deleted for the whole library.
 - `record` of an attachment has `device`: whether the bytes are `here`, whether they are
   `pinned`, and the file that is `waiting` for the server. The cell `file` is what the
   server has.
@@ -2225,8 +2245,9 @@ paragraph that was typed before the editor was here, and the reason why that par
 from the editor could not be saved, that text stands in the place of the stored one.
 
 **A text with a button.** What is typed into the dialog of a group, the dialog for a new group, the dialogs
-for the name of a collection and the dialog for a link is a `Form` of `ui/form.ts`. It is in `Texts` like
-every other text, so it holds the tab, and a sign-out in any tab counts it. Only its button saves it.
+for the name of a collection, the dialog for the new name of a tag and the dialog for a link is a `Form` of
+`ui/form.ts`. It is in `Texts` like every other text, so it holds the tab, and a sign-out in any tab counts
+it. Only its button saves it.
 Closing the dialog, hiding the tab and a count send nothing. The dialog that renames opens with the old
 name selected, so the first key replaces it. The address that is typed for a link of a note is a
 `Form` without a dialog. It is in its field again when the user comes back to the note, and Escape in the field
@@ -2248,6 +2269,8 @@ or discarded.
   and takes no input. The text can be copied, and it goes when the dialog discards it.
 - An answer that comes after its dialog was closed changes no other dialog. Each dialog of a library clears only
   its own `Form`.
+- A user can discard the text of a dialog of the library while its save runs. The save goes on, and a failure
+  then stands in the message below the list.
 
 The name, the description and the two rules of a group are one such text, a `Draft` in `frame/groups.ts`,
 because they are one change with one version at the server:
@@ -2452,9 +2475,102 @@ back.
 `slicesOf` in `ui/slices.ts` cuts. A permanent
 deletion counts the records that its commands take, so an edit of it takes about 200 records and
 can hold fewer commands. Another edit can
-come between two of them, and a full disk stops the rest. The message says how many were changed.
+come between two of them, and a full disk stops the rest. The message says how many were changed. A
+change that the device refused at once does not count. The message says how many of these there are, and
+that they are under [Changes to decide](#changes-to-decide).
 One such change begins when the one before is stored, so a second click finds nothing left to do.
 Only an item can be in a collection. The message says so when the selection holds a file or a note.
+
+**A tag of the whole library.** The menu of a tag in the sidebar renames the tag and deletes it, and
+F2 renames it. Both open a dialog, and only its button changes anything. `renamingOf` and `removeTag`
+in `library/edits.ts` make the edits.
+
+`tagged` gives the items that have the tag in one answer, each with the version of every tag that the
+screen shows on it and the tags that are set, how many items have each tag, and the colours of the
+library. A rename asks for it when its dialog opens and keeps the answer: the items and the versions of
+both cells are those of the opening, and a cell that the item did not show has none, also when a page
+has brought it since. The name in the dialog cannot be changed and "Save" does nothing until the answer
+is there, so the opening is the moment the user can begin, even when the first answer was lost and a
+later one has what a page brought since. A deletion takes the answer that its question shows when the
+user confirms, so it counts what it deletes. An item that gets the tag later keeps it.
+
+The user confirms the dialog, not the pane or the sidebar. Those keep their answers until the owner
+tells the tab that the database changed, and a tab that misses that notice shows the old answer until
+the next heartbeat, five seconds later. The dialog asks its own question when it opens, so its answer
+can be later than what the pane shows, and the bases of a command are what its editor showed
+([API.md](API.md#the-outbox)). The editor of a rename is therefore the dialog. Before "Save" can be
+pressed, it shows from the answer whose versions "Save" sends what "Save" does to the stored tags: how
+many items lose the old name, how many of them get the new one, and how many items had the new one when
+the dialog opened, so whether the two become one. It also names the colour that moves, which the old
+name loses, and the colour of the new name that it replaces. The old name loses its colour also when the
+new name has the same one and no item has either name, and then that is all "Save" changes. The pane
+shows one item and the sidebar counts one place, so neither shows what a rename of the whole library acts
+on.
+
+Two answers with the same number of items for each name can differ in what "Save" does. When another
+device moves the new name from an item with the old name to an item without it, both names keep their
+numbers, and the rename puts the new name back on the first item. The dialog therefore counts the items
+of the old name whose cell of the new name is not set. A cell that another device cleared still has a
+version, which "Save" sends, so a count of the cells that an item has would take the cleared one for the
+name.
+
+A rename is one `item.retag` for each item, on the version of the old name and that of the new one,
+absence included. The server writes both cells or neither, so no order of requests leaves the item
+without both names. An item that has the new tag gets the command too, and a rename into a name that
+exists therefore leaves one tag on every item. The colour of the old name goes to the new name with one
+`tag.recolor`, and an old name without a colour leaves the colour of the new one. A deletion takes the
+tag off each item with `item.tag` and clears its colour with `tag.color`.
+
+The edits go in steps of at most 200 commands like those above, one for each item. The new name appears
+among the tags with the first step, and the numbers of the two tags move until the last step. The colour
+goes in one step with the last item, so a failure before it leaves the old name with its colour to try
+again. A step that the device does not store ends the change, and the dialog keeps the name with the
+reason. Before the reason it says how many items the steps before changed, and how many of their changes
+the device refused. Pressing "Save" again sends the items of the opening that no step stored, on their
+versions of the opening. The dialog then says how many items the steps before changed, how many the
+device refused and keeps under "Changes to decide", and how many are left, and counts what "Save" does on
+those that are left. A refused item is not sent again. Until the server has the edits, the line of the
+sync counts those that wait.
+[TESTING.md](TESTING.md#the-first-load-of-a-large-library) says how to measure a rename on 5,000 items.
+
+The server decides each command by its two bases. When another device changed the old or the new tag of
+an item since the user saw it, or the item has no room for the new one, the item keeps both cells as they
+are, and the [change to decide](#changes-to-decide) names both tags. A cell that holds the value of the
+rename already fits under any version: when another device put the new tag on the item or took the old
+one off, the server writes both cells and there is nothing to decide. Under "On the server now" the change
+shows what the server has of both cells as far as the device knows, and beside a cell with an edit of the
+device that waits it shows that edit too. A refused deletion shows its tag or its colour in the same way,
+so a second deletion that waits is not taken for the value of the server. A user who takes their version
+sends a new rename on the versions that the device shows, an edit of its own that waits included, so the
+device sends it after that edit. A removal of the new name by a person who saw it can still leave the item
+without both names, as the server allows.
+
+The new name is [a text with a button](#what-a-user-types). A press of "Save" asks `holders` how many
+items have the new name, and takes the items, their versions and the colours from the answer of the
+opening. What another tab writes after the opening is not renamed, and an edit of another tab that waits
+for the new name makes the device refuse the rename of that item. If an item has a tag of the new name,
+"Save" changes nothing. The dialog says how many items have that tag now, that the two become one, and
+that this cannot be taken back. This count is the one at the press, so a name that got its first items
+after the opening is asked about too. It only asks, and gives no base. The lines under the name say
+"When this dialog opened", and the question says "Now", because the two counts can differ. The question
+goes when the user changes the name, and stays when only the spaces around it change, because "Save"
+takes the name without them. The answer of a dialog for a new name or a link goes too when the user
+changes what they typed. A dialog where the user picks a collection or an item keeps its answer. "Save"
+with the same name then merges them, also when more items have that tag by then. The user has agreed for
+this name until "Save" is pressed with another one, so a full disk brings no second question. A name
+that no item had needs no question. When a full disk ends its rename after some steps, the next press
+asks once, because items have the name by then.
+
+The dialog stays open and busy until every edit is stored. A user who discards the name before that does
+not stop the rename. A tag that filters the list follows its new name when at least one item got it. The
+button that had the focus goes away with the old name, so the focus goes
+[to the tags or to the heading of the page](#the-page). The question before a deletion counts the items of
+the whole library, because the sidebar counts those of one place. This question and the one before a merge
+have the whole name of each tag in their text, so two names that differ only at the end do not look alike.
+The server tells two names apart by their bytes, so the sidebar, the dialogs of a tag and the question
+before a merge keep every space of a name: `spaced` in `library/plain.ts` shows a space at either end or
+beside another one as a space that the browser does not fold, and leaves out the characters that turn the
+direction of a text as `plain` does.
 
 **The trash.** An item in the trash keeps its notes and files, and they are not listed beside it. A
 note or file that was put there by itself is listed. If its item is in the trash too, restoring the
@@ -3036,6 +3152,10 @@ A change of a note also has each text that the user saw as saved before the serv
 stands below the latest one and can be copied. It is open when it has something that the latest
 text lacks, and closed otherwise. One decision ends the change with all its texts. The reason and
 what is offered are those of the first refusal.
+
+A rename of a tag on an item is one change that names both tags, with the present value of both cells. A
+move of a colour names both tags with the colour of each on the server. Taking one's version is a new
+command on the two versions that are shown.
 
 For a note the two texts stand beside each other. `note/diff.ts` compares their words together
 with their form, and marks the words that only one side has. It marks nothing when more than 2,000
