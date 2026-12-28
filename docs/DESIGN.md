@@ -2247,6 +2247,152 @@ signed out does not wait for it. The press itself
 takes the focus from a field and so begins a save. The promises that the client gives the page, such as
 that save, therefore settle after the click too (`calmed`).
 
+### The address
+
+The address of the page names where the user is, so that a reload and Back and Forward of the
+browser lead to the same library, collection, entry and reader. `ui/address.ts` reads it and writes
+it with the history of the browser, and React has no router. The place is in the query and the path
+stays `/`. The [worker](#starting-offline-and-updating) and the [static
+server](#what-the-static-server-sends) therefore answer every address with the same page, offline too,
+and a login comes back to the same `redirect_uri`.
+
+| Address | Place |
+| --- | --- |
+| `/` | All entries of My library |
+| `/?library=<id>` | All entries of the library of a group |
+| `/?collection=<id>` | A collection |
+| `/?in=unfiled`, `/?in=trash` | Unfiled, the trash |
+| `/?files=<words>` | The entries whose files hold these words, found by "Search in files" |
+| `/?entry=<id>` | The entry beside the list, when it shows one entry alone |
+| `/?read=<id>` | The file in the reader |
+| `/?decide` | [Changes to decide](#changes-to-decide) |
+
+The parts go together in this order, as in
+`/?library=<id>&collection=<id>&files=<words>&entry=<id>&read=<id>`. An address without `library` is in
+My library. A part that is not an id in small letters, or not one of these words, counts as absent, and
+so do empty words. A search in files keeps the place where it began beside its words: the list shows
+the results, which cover the whole library, and "Back to the list" leads to that place. The words that
+filter the list, the tags, the order of the list and a selection of several entries are not in the
+address. The ids and the words of a search in files reach the history of the browser, and no title or
+other text does.
+
+Another library, collection, trash or unfiled, a search in files, "Back to the list" after it,
+Changes to decide and an opened reader each add a step to the history. A word typed into the search
+field, or a tag chosen, while the list shows a search in files leaves the search without a step. A
+selection replaces the address of the step that is shown, at most every 250 ms: Firefox ignores the
+history for a while after 200 changes in 10 seconds, and a held arrow key changes the selection many
+times a second. A reload within those 250 ms shows the selection before, and so
+does Forward after a Back within them, because a page can change only the step that the browser
+shows. The browser takes no change of the address while the page unloads.
+
+Back, Forward and a reload arrive at the whole place of their step. A step without an entry selects
+nothing, also after a selection of several entries, so no button acts on entries that the list does
+not show. A step with an entry selects it only once the list of that place, with the words and tags
+that are typed, holds it; until then nothing is selected. A step with a search in files puts its words
+into the search field and shows the results that the tab has for them, or asks the server again; its
+entry waits for the answer. Without one, as offline, the page says why, nothing is selected and the
+address stays, so "Search in files" with the same words asks again and selects the entry and opens its
+file. Until an answer comes the list shows the entries that the words match in their fields, so an entry
+chosen there leaves the search, as a typed word does. An arrival closes an
+open menu of a row, whose choices belong to the rows of the place before. An arrival at the entry that
+is beside the list keeps the selection, also when it is the one row left in the list of several that the
+user picked. The reader closes with a step back to the step it was opened from, and writes there the
+entry it was opened for, also when a selection changed that step after a Back. So a file that Enter
+opened from the one row left of several closes to all of them, and a row that comes back to the list is
+picked again. A reader that the page opened at its start closes in place.
+
+"Show" of an item under Related items leads to All entries with that item, without the typed words and
+tags, because All entries holds every item that is not in the trash, and a related item in the trash is
+not listed. Zotero, too, switches to the library when the collection does not hold an item that it is
+asked to show. The move adds a step, unless All entries is already shown, so Back returns to the entry
+that it was shown from, and a reload opens the item and its file again.
+
+**A place belongs to one account.** The state of each step names the account whose place it is: the
+id of the account with "Remember this device", so that [a reload](#the-page) opens it again, and only
+a mark without the box. A link and a new tab name no account, and the account that opens takes the
+step over. Back and Forward to a step of another account, and an account that opens at a step of
+another one, show the first place of the account that is open and write it over that step. A sign-out
+and an order that ends the account set the address back to `/` and drop the correction that waits, the
+notice and what the tab keeps. "Switch account" keeps the address until the page reloads, because the
+browser may first ask about a text that is not saved and the user may stay. After the reload the choice
+of an account starts at `/`. A session that ends leaves the page open at its place, because the tab may
+hold text that is not saved. "Sign in" then leaves for the server, and the login comes back to `/`.
+
+**Back over a dialog.** Back and Forward while a dialog or a picker is open close it as Escape does,
+and the place stays: `ui/dialog.tsx` sends the dialog a `cancel` event and `ui/address.ts` returns the
+history to the step of the dialog. The next Back moves. A dialog that asks "What you typed here is not
+saved." before it closes asks it then; "Go back" keeps the dialog and "Discard it" closes it, and the
+place stays in both cases. The dialog that looks up identifiers asks it too, also at its Cancel, and
+Back over the question answers "Go back". This is what a modal dialog means: the page behind it does
+not change while it is open, so no form or picker acts on records of a place that it does not show. It
+is also what the Back gesture of a phone does to a dialog, which the HTML standard calls a close
+request. A click inside a dialog that leads elsewhere goes at once, because nothing behind a modal
+dialog takes a click.
+
+The reader is a place, so Back closes it. While a comment is not saved, browser Back and a sync that
+takes the file away ask the question of Close first, and the reader and its address stay unless the
+user gives the comment up.
+
+**A place that is gone.** A reload, Back, Forward and an address typed by hand arrive at a place that
+another tab or device may have changed. The page then shows the nearest place that is there, writes
+its address over the old one without a new step, and says once above the list what was gone:
+
+| Gone | Shown |
+| --- | --- |
+| A library that is not among those of the account, or that the account lost | My library |
+| A collection in the trash or deleted | All entries of its library |
+| An entry that is deleted, or in the trash while the place is not the list of the trash | Its place, nothing selected |
+| An entry that is no longer in the trash, while the place is the list of the trash | The trash, nothing selected |
+| An entry that the list of the place does not hold | Its place, nothing selected |
+| A file that the reader does not show | Its entry |
+
+The reader shows a PDF that is the entry itself, or a PDF below the entry that is not in the trash,
+and only with the right to read files. `library/arrival.ts` holds the rule of a place: its collection,
+its entry, the list and the file. The page applies it at each arrival, each time it writes another
+entry or file into the address, each time the tree changes, and each time the entry or the file is
+deleted or goes into or out of the trash. So the page writes no address that a reload would refuse: the
+file of an entry that has left the list does not open in that list, and a collection, an entry or a
+file that sync takes away leads to the same nearest place with the same notice, the reader closes, and
+the address follows. Between arrivals the list is asked only while a file is open. A selection comes
+from a row of the list or from an action that puts the entry there, and [the order that the owner
+keeps](#what-a-screen-reads) for a list may miss a new entry for up to half a second, while the pane
+may still show an entry that has left the list. Only the list of the trash holds entries in the trash; a search in files that
+began there shows none. On a copy that is not `current` in the answer to `libraries` a place that the
+check finds gone waits. `current` says that the server has listed the libraries since the device opened
+its copy, and that the copy holds every change up to the head of that list. A stored copy may be older
+than a collection, an entry or a file made elsewhere, so its link stays in the address, with nothing
+selected, until sync brings the record or confirms that it is gone. The check asks for the tree and the
+records itself, because the answer to `libraries` may come before that of the tree. A collection that
+the user moves to the trash in the tree leads to All entries without a notice, once [the device has
+taken the edit](#the-library). Entries that the user moves to the trash, restores or deletes from
+the list get none either: the sidebar moves the place and the list moves the selection once the client
+has stored the change, before the copy answers that the record is gone, and a check whose place changed
+meanwhile does nothing.
+
+While a dialog of the library is open, a change from another tab or device moves nothing: the check
+waits until the dialog closes and then looks at the place as it is. So a question acts on the place that it shows,
+and a collection that goes to the trash and comes back while it is open leaves the place as it was. The
+first check of an arrival does not wait. A place that sync took away comes back when it holds again:
+until the user presses a key or clicks, the check looks at the place it left at each change of its
+collection, its entry or its file, and arrives there again without the notice. A fixed wait would
+still fall back when the collection stays away longer, and no answer tells the page that another tab
+has ended its edits. The words and tags that the move cleared stay cleared.
+`frame/library.tsx` calls a library unknown or lost only after the server has listed the libraries
+since the arrival (`listed` in the answer to `state`), because the list on a device may be older than a
+group that the account joined elsewhere, or joined again after it lost the group. Until then the page
+shows "Loading", and a group that the server lists opens. A group that the account loses while it is on the screen has [its own
+notice](#an-ended-session-an-order-and-lost-access), and the page shows My library without a second
+one.
+
+**What a tab keeps.** The tab keeps, for each library, the last place without the reader and the
+collections that are open in the tree, both for the account that is open. A click on a library in the
+sidebar leads to its last place, and the tree is open as it was. With "Remember this device"
+`sessionStorage` holds both under the id of the account, so they outlast a reload of the tab and leave
+it never, and another account in the same tab reads none of them. A sign-out, a switch of accounts and
+an order that ends the account delete them. Without the box the client stores nothing, so they last
+while the page is open. A reload of such a tab needs a login, which starts at `/`, or opens an account
+stored on the device, which starts at its first place.
+
 ### What a user types
 
 `Typing` in `ui/typing.ts` holds every text that is saved without a button: the fields and the
@@ -2436,8 +2582,9 @@ browser writes it to the console.
 
 ### The library
 
-`library/view.tsx` holds what the user looks at: the place, the tags, the words, the order and the
-selected records. The sidebar, the list and the entry beside the list get their data through
+`library/view.tsx` holds what the user looks at: the tags, the words, the order and the selected
+records. The place, the search in files, the entry and the reader come from [the
+address](#the-address). The sidebar, the list and the entry beside the list get their data through
 `watch` and share one context, `library/desk.ts`.
 
 **The window.** The end of `library/library.css` has the layout for three widths of the window. A
@@ -2548,9 +2695,12 @@ on the head of a column sorts and gives the focus to the list, so the arrow keys
 that the key Tab reached keeps the focus. The list draws its focus ring around its active row, and
 around itself while it has none.
 
-**A place.** A click on another place in the sidebar clears the search words and the chosen tags, as
-Zotero does, and so does a click on a place while the list shows a search in files. A click on the
-place that the list shows keeps them. When a collection closes and the shown collection is inside
+**A place.** Each change of the place that the list shows clears the search words and the chosen
+tags, as a click on another place in Zotero does: a click in the sidebar, Back and Forward, the move to
+All entries after a collection went to the trash, and the nearest place after a place is gone. The view
+does it where the place of the address changes, so no way to move can leave it out. A click on a place
+while the list shows a search in files clears them too. A click on the place that the list shows keeps
+them, and so does "Back to the list". When a collection closes and the shown collection is inside
 it, the list shows the collection that closed, whose row stays in view. Zotero moves its selection
 in the same way.
 
@@ -2576,8 +2726,10 @@ because it or a collection above it went to the trash elsewhere, nothing goes to
 message says so. The sidebar leaves out every collection inside one in the trash, so the set that
 would go with it can no longer be seen. When the collection that the list shows goes to the trash,
 the list moves to "All entries" only if the place is still inside it when the edit is stored, and
-only if the device took the edit. The move starts from the place that the list shows then, so it
-also clears words typed there meanwhile.
+only if the device took the edit. Until then the place and its words stay, through the question
+and the edit that waits, also when [sync](#the-address) takes the collection away while the question
+is open and brings it back. The move starts from the place that the list shows then, so it also
+clears words typed there meanwhile.
 
 **The latest input.** `ui/inputs.ts` numbers the inputs of the user: each press of a pointer, each
 key, each click and each drop, counted at the window before any handler runs. Shift, Control, Alt
@@ -2992,7 +3144,10 @@ already. The file lacks changes that have not reached the server, and the dialog
 | No right to add | The account may not change the records | Says so in the open dialog, and "Add" does nothing. Without the right the menu "New" is not there |
 
 The client never asks again by itself. The identifiers and the chosen file stay after each of these.
-The identifiers also stay when the dialog is closed, until their items are added. "Add" removes only
+The identifiers also stay when the dialog closes after an add, until their items are added. While
+the field holds text, Cancel, Escape and Back ask first, and "Discard it" empties the field for the
+next time too. While "Adding the items" shows, the question adds that the save may still go through,
+because the items that it adds stay added. "Add" removes only
 the lines whose items are stored. A line that was not looked up, failed or found nothing stays for
 the next time. While the dialog holds work, the tab objects to being closed. A login loads the page
 again, so the line for an ended session tells the user to copy the identifiers.
@@ -3570,7 +3725,8 @@ A first visit that ends before the worker is active leaves a device that cannot 
 Its next start loads the page from the server. A tab that registers the worker and finds it active,
 because another tab stored it, knows from then on that the files are on the device.
 
-The worker answers for `/`, for `/config.json` and for the files under `/assets/`. It answers for no
+The worker answers for `/` with any query, which holds [the address](#the-address), for
+`/config.json` and for the files under `/assets/`. It answers for no
 other address, so the browser sends the requests to the API and the bucket itself. The worker stores
 every file that `sw.js` names: 203 files, 6.3 MB together. Of these, PDF.js needs 1.2 MB of
 character maps, 0.8 MB of fonts and 0.3 MB of decoders for pictures. Without them some files would

@@ -562,6 +562,16 @@ Decisions below that are not listed as replaced stay in force.
   open. Zotero has a reader beside the library for this. "Back" leads to the place before a link or
   another jump, and a file opens again where it was closed. [DESIGN.md](DESIGN.md#the-pdf-reader)
   has the rules.
+- The place lives in the address: a reload and Back and Forward of the browser lead to the same
+  library, collection, entry and reader. A place that is gone leads to the nearest one that is there,
+  and the page says so once. The page checks each address that it writes by the same rule, so a
+  reload shows what was on the screen. [DESIGN.md](DESIGN.md#the-address) names each form of the address.
+  A place belongs to the account that was open there: no other account in the tab is led to it,
+  and a sign-out forgets it. Back and Forward close an open dialog as Escape does and keep the place,
+  and a dialog with typed text asks first, so no dialog acts on a place that it does not show. The
+  reader asks before Back or sync closes it with a comment that is not saved. An arrival selects only
+  an entry that the list of the place shows, and closes the menu of a row. A related item opens in All
+  entries, and a search in files keeps its words in the address, so both reopen after a reload.
 
 #### Decided on 2026-12-29
 

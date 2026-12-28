@@ -175,7 +175,8 @@ with a soft hyphen. It expects the name of a file that waits in place of the nam
 it, and that name again when the sending stops. `db.test.ts` holds that the number of a look moves
 with a commit that changed a row, also a row of the index alone, and stays over a change that
 changed none and over a change that wrote and was rolled back. `read.test.ts` holds that a search
-after such a change takes the kept order and parents.
+after such a change takes the kept order and parents, and that a library is current only while its
+copy holds every change up to the head that the server named.
 
 **Random orders for an edit put aside.** `client/test/aside.ts` plays one device with edits that
 were put aside, in a random order that a seed fixes. A list names a build, the lane asks for its
@@ -319,7 +320,17 @@ VITE_SEED=1000 VITE_SEEDS=500 npx vitest run src/host/parting
 
 **The page.** `library.test.tsx` in `client/src/frame` makes each notice from the `state` that causes
 it, and renders the page to text. `place.test.ts` starts the page on devices with no account, one and
-two, after a login, and with an account that does not open. `entry.test.tsx` renders the screens before
+two, after a login, and with an account that does not open. It keeps the state of the step of the
+history that [the address](DESIGN.md#the-address) wrote, sets the address back at a sign-out, keeps it
+when the user asks for another account until the page reloads, and opens the next account at its first
+place after a sign-out in the same tab and after a reload of a tab without the box.
+`address.test.ts` in `client/src/ui` writes and reads each form of the address, leaves out parts that
+are no id, and plays the steps of the history with a history made by hand: a new place, a correction,
+Back, Forward, and the reader that closes with a step back to the entry it was opened for. It gives each
+step to one account, follows no step of another account, ends the place at a sign-out, keeps two
+accounts apart on one storage, and returns the history to a step that work holds. Back over an open
+dialog closes only the dialog on top, asks no work and keeps the place, and the next Back moves; a
+dialog that has closed already lets Back go. A click to another place goes at once. `entry.test.tsx` renders the screens before
 the libraries. `device.test.tsx` renders the dialog "This device" with the setting on and off. It also
 renders the page with React into a document made by hand, `client/test/dom.ts`. The mouse holds Close
 while a save fails and the warning about the copy comes or goes, and both wait for the release. The
@@ -338,7 +349,9 @@ Node has a document, so the focus, the dialogs and the real service worker are l
 browser](#the-page-and-its-updates-in-a-browser).
 
 **The library.** The tests in `client/src/library` cover what needs no document: the text of a
-field from the first key until it is stored, the selection, the edits of many records, the edits
+field from the first key until it is stored, the place that an address arrives at and the nearest one
+when a part of it is gone or the list of the place does not hold its entry, also for entries in and
+out of the trash that a search in files begun in the trash found (`arrival.test.ts`), the selection, the edits of many records, the edits
 that rename a tag or delete it in the whole library, the fields of each type, and what is left of a
 text from somebody else. `whole.test.ts` in `client/src/host` renames and deletes a tag with the
 whole client: without a connection, in the trash, with a colour, and on an item whose old or new tag
@@ -1729,7 +1742,14 @@ writes through the API makes what a scenario starts with.
   its place, and only `http` and `https` become links.
 - **The text of files.** A search finds a word of a PDF. A search without a result, a refused one, a
   slow one, one that is too long and one without a connection each say something different. The
-  trial answers `403` and `503` in place of the server.
+  trial answers `403` and `503` in place of the server. After a `503` for "water" the user opens the
+  PDF of the paper that the words match in its title; the address leaves the search, and a reload
+  once the server answers opens the PDF and selects the paper. A search in files from the trash
+  selects the paper and opens its PDF. Back keeps the paper selected among the results, Forward opens
+  the PDF again, and the address names the words. A reload opens the reader and the results again,
+  puts the words into the search field and says nothing is gone. A reload whose search gets `503`
+  keeps the address, and "Search in files" then opens the PDF again. "Back to the list" leads to the
+  trash without the paper. A word typed after a search in files leaves it and its address.
 - **A word of every part.** The search field finds a book by its publisher and place, its abstract,
   a creator, a number, a tag and by a word of each other field. It finds the book by a word of the
   note below it, which stands after a thousand letters and across markup, by the title of a link
@@ -1752,8 +1772,9 @@ writes through the API makes what a scenario starts with.
   scroll, the keys and a row that moves. Keys that come at once, or while another place opens, have
   the effect that they have one by one. The trash holds 5,001 notes, which is one too many for one
   permanent deletion.
-- **A late deletion.** One device deletes an item permanently without a connection, and the other
-  one restores it first. The item and the bytes of its file stay on both, and the first device asks
+- **A late deletion.** An entry selected in the trash that the other device restores leaves the
+  trash without a selection, says so, and leaves nothing to delete. One device deletes an item
+  permanently without a connection, and the other one restores it first. The item and the bytes of its file stay on both, and the first device asks
   about one refused deletion. Then two items with a file each go in one deletion, in two orders. In
   the first order the other device changes the title of one item and the title of the file of the
   other item, without a connection, and the deletion reaches the server before these changes. That
@@ -1802,9 +1823,69 @@ writes through the API makes what a scenario starts with.
 - **A file in the reader.** A click and a key open a PDF from the entry of its item, and a file of
   another type offers only the download. The mouse makes a highlight, and keys make an underline
   and delete it. Each time the reader closes, the focus is on the button that opened it. A second
-  device shows both marks. Its reader is open when the first device puts the file into the trash,
-  and the focus then goes to the list. The first device deletes the item permanently. Afterwards
-  neither device has an entry in the library or in the trash, and none has a change to decide.
+  device shows both marks. Its reader is open when the first device puts the file into the trash.
+  The reader closes by itself, the address leaves the file out, the page says so, and the focus goes
+  to the list. The first device deletes the item permanently. Afterwards
+  neither device has an entry in the library or in the trash, and none has a change to decide. Then
+  the second device searches in files from the trash and opens a PDF without an item, and the first
+  device puts it into the trash: the reader closes, the results are empty, the address keeps only the
+  trash and the words, the page says the entry is gone, and a reload shows the same.
+- **The place in the address.** The user opens a collection below another, selects an entry and opens
+  its PDF. A reload shows the same library, collection, entry, reader and open collections. Back closes
+  the reader, the user selects another entry, and Forward opens the reader again; closing it selects
+  the entry it was opened for and leaves no step of its own: Back leads to All entries and Forward to
+  the entry. In a group Back goes to the place before its collection, then to the entry in My library.
+  A click on My library returns there. Without a server and a connection the address of the trash and
+  that of the entry each open offline. Another device puts the selected entry into the trash, and the
+  page shows the collection without it, says what was gone and leaves the entry out of the address
+  before any other step; the address of the entry then does the same. The trash address of the entry
+  selects it until another device takes it out of the trash, and then the trash says so, with nothing
+  selected and nothing beside the list, before any other step and after the next one. Another
+  device puts the collection with a selected entry into the trash, and the page shows All entries and
+  says so; when the collection comes back, the collection, the entry and the address come back and
+  the notice goes. After words typed in All entries a second return of the collection leaves All
+  entries and the words. Another device puts the shown collection into the trash, and the page shows
+  All entries and says so before any other step. An address of a library that the account does not
+  have shows My library and says so.
+- **Back past a selection and a draft.** Ctrl+A in a collection selects both entries; Back to a
+  collection without entries selects nothing and the button "Move to the trash" is off. Back from a
+  group with typed identifiers asks first and keeps the group; after "Go back", and after a second
+  Back over the question, the dialog still has the text, and "Discard it" at the next Back closes it
+  without a move. Forward from My library asks the same. Back from a typed collection name asks first:
+  "Go back" keeps the dialog, "Discard it" closes it and keeps the group, the next Back moves, and the
+  group has no new collection.
+- **The place of each account.** A second account in the same group and the same tab opens the group at
+  its first place, with the tree closed, after the first account opened a collection there and selected
+  an entry. Then "Switch account" with a field that is not saved, and the question of the browser
+  answered with Stay, keep the entry and its address. This comes last, because under Playwright Firefox
+  does not reload a page again after Stay.
+- **A place after a sign-out.** A tab without the box goes to the trash. Its sign-out and the choice
+  of the stored account in the same tab, and on another device a reload, open the stored account at
+  All entries with the plain address, and Back does not go to the trash of the account before.
+- **A link to a group joined elsewhere.** The device last listed only My library. A link to the group
+  opens the group once the server lists it, keeps its address, and says nothing is gone. The owner then
+  removes the user, the tab shows that the group is lost and closes, and the owner adds the user again.
+  A link to the group in a new tab waits for the server again, though the device keeps the group as
+  lost, and opens it.
+- **A link to a collection made elsewhere.** A remembered device is closed, and the program makes a
+  collection. Its link on that device, while the trial holds the answer of the changes, keeps the
+  address and says nothing is gone. Once the changes come, the collection opens. The second device
+  then makes a paper with a PDF, and the link to that PDF waits on the first device in the same way
+  and opens the reader once the changes come.
+- **What Back leaves to act on.** A menu of a row in a second collection is open when Back leads to an
+  entry of the first. The menu closes, and the entry of the second collection stays out of the trash.
+  A search for "Beta" in the second collection, then Back, shows the first collection with the same
+  words; the entry of the address is not in that list and is not selected. A Ctrl-click on the entry
+  that the list shows and "Move to the trash" put into the trash only the entries that the list showed
+  selected, and their restore from the trash says nothing is gone. An entry removed from the first collection, and then its address, selects nothing, says so
+  and leaves the entry out of the address. Back with "Add a link" open below the entry of the second
+  collection closes the form and keeps that entry and its address. With a typed web address Back asks
+  first, and after "Go back" the link that is added belongs to that entry at the server. Back with
+  "Add to collection" open closes the picker the same way, and the entry that it adds afterwards to a
+  third collection is the one it was opened for. "Show" of a related item from the first collection,
+  which does not hold it, leads to All entries
+  with that item. Back and Forward go through its PDF, the item and the entry that it was shown from,
+  and a reload opens the PDF again and says nothing is gone.
 - **A click beside a menu.** The menu of a row is open. A click on another row or on the head of the
   list closes it, and so does a click on the collection or on the tag that a menu belongs to. A
   right click on another row or collection leaves one menu, and its choice acts on that row or
@@ -1850,7 +1931,9 @@ writes through the API makes what a scenario starts with.
   while its PDF and then the place of its row wait, and nothing opens when the PDF or the place
   answers, or when the other tab puts the item back. Nothing opens either when the place answers
   before the PDF, also after the other tab puts the item back and renames it, or puts it back
-  before the PDF answers.
+  before the PDF answers. At the end the item leaves the collection by the button of the pane, and
+  "Open Rivers.pdf" of the pane opens no reader: the page shows the collection without an entry and
+  says that the list does not hold it, and a reload shows the same.
 - **A row that moves while its file waits.** The list has more rows than it draws, and a file
   below the item waits after a double click. The PDF opens after the list was scrolled to its end,
   and after another tab renamed the item so that its row went to the end. Words typed before the
@@ -1870,7 +1953,8 @@ writes through the API makes what a scenario starts with.
 - **A change of place.** Words in the search and a chosen tag go when the user picks a collection,
   "Unfiled", "All entries" or the trash, and stay when the user picks the place that the list shows.
   There each of the two hides a row of its own, so the list shows when either goes. A collection
-  that closes over the chosen one inside it becomes the place of the list.
+  that closes over the chosen one inside it becomes the place of the list, and words typed there go
+  with Back to the collection before.
 - **Delete in a collection.** The key Delete asks there, Escape keeps the item, and the answer takes
   one item and then two out of the collection only. The item stays in its other collection, and the
   trash stays empty. In "All entries" Delete moves an item to the trash without a question. A
@@ -1948,8 +2032,10 @@ writes through the API makes what a scenario starts with.
   other tab takes it out between the answer of the drop and its look at the entry, says the same
   without a count. Both wait to be decided once the device is online.
 - **The one picked row that is left.** One of two selected rows goes to the trash elsewhere. Enter
-  then opens the PDF that is left, and so does a double click on it after the other row came back
-  and went again.
+  then opens the PDF that is left, and after Close the other row comes back picked. A double click
+  opens the PDF after the other row went again. Back from two picked rows, one of them left, to the
+  trash picks nothing; Forward picks the row that was left, and the other row comes back without being
+  picked.
 - **The list after a click.** The list without an active row shows its focus. After a click on the
   head of a column the arrow keys move in the list. The wheel over the list closes the menu of a
   row. A click on the row of an item shows the item when the entry showed a note below it. A
@@ -2121,7 +2207,8 @@ seconds for an answer.
   The service is slow after the first of two parts, and one click asks only for the second. When the
   user changes the format instead, the file begins anew and has entries of the new format only.
 - **What can go wrong.** Offline, no answer, no service, a busy one, a slow one and an ended session
-  each show their own line, and the identifiers or the file stay. The trial counts the requests:
+  each show their own line, and the identifiers or the file stay, also after Escape and "Go back".
+  Cancel with typed identifiers asks first, and the trial discards them. The trial counts the requests:
   none is sent offline or afterwards by itself, and a service that is missing is asked once and not
   for each line. The connection is lost after the first of three lines, its item is added, and the
   other two lines stay. A file that is too large, empty, no UTF-8 or no RIS or BibTeX is not sent,
@@ -2130,8 +2217,9 @@ seconds for an answer.
   damaged `@string`, and its line says that the file may be damaged or the service has a fault. The
   tab objects to being closed while a dialog holds work.
 - **While it adds.** 5,000 entries are added and the dialog is cancelled. The add goes on, and at its
-  end the selection and the focus are still in the field where the user went. A line that is typed
-  during an add stays.
+  end the selection and the focus are still in the field where the user went. Cancel while the dialog
+  of identifiers adds says that the save may still go through, and after "Go back" a line that is
+  typed during the add stays.
 - **A full disk.** The space of the site ends in the middle of 3,000 entries. The dialog says how
   many are stored, and after there is room again "Add" stores the rest, none of them twice. Before
   that click the tab sends all its requests again, as it does while an answer is late. This runs
@@ -2448,7 +2536,8 @@ the methods of a file and a page.
   stays one change. The change has the latest text and, below it, the text from before the refusal.
   The focus is still on the page after the button for the newer version went away.
 - **A note that goes away.** A program moves a note to the trash while a device types in it. The
-  editor closes under the cursor, and the keys up to that moment reach the server.
+  editor closes under the cursor, the page says the entry of the address is in the trash, and the
+  keys up to that moment reach the server. The note in the trash has them.
 - **An address without its link.** The user types an address into the field for a link and does not apply it. The
   tab objects to being closed, and a sign-out in a second tab counts one text. The address is in its field when
   the user comes back to the note, and "Link" does not empty the field. "Set the link" puts the address into the
@@ -2491,10 +2580,16 @@ the methods of a file and a page.
   its annotation is no longer on the device. The trial goes from the reader to the place twice,
   with the button "Decide these changes". The first time it clicks, and the focus is on the change
   of the file. It takes its version with a double click. The second time it uses keys only. A
-  comment that is too long is in its field then, so the reader asks and stays open. After a shorter
+  comment that is too long is in its field then, so the reader asks and stays open, and the Back button
+  of the browser asks the same and keeps the reader, the comment and the address. Before the first
+  click, Back closes the reader, the user types two identifiers in a dialog, and Forward asks first,
+  keeps the address of the list and opens no file; "Go back" keeps the text, "Discard it" at the next
+  Forward closes the dialog, and the Forward after that opens the file again. After a shorter
   comment the keys lead to the place, which has the focus, and give the second change up. The
   reader then lists nothing and has no button, nothing is left to decide, and the second device
-  shows the comment.
+  shows the comment. A comment that is too long is in its field again when the program moves the PDF
+  into the trash: the reader asks before it closes, and after Cancel the reader, the comment and the
+  address stay.
 
 The trial makes the events of a paste and of a drop itself. It does not use the clipboard of the
 system, a real word processor, an input method for Korean, Japanese or Chinese, or a screen
