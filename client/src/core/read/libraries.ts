@@ -15,6 +15,7 @@ export interface LibraryRow {
   readonly skew: Skew;
   readonly shown: boolean;
   readonly whole: boolean;
+  readonly current: boolean;
   readonly loading: { readonly cursor: number; readonly goal: number | null } | null;
 }
 
@@ -31,7 +32,7 @@ function teams(look: Look): Team[] {
   }));
 }
 
-function libraries(look: Look): LibraryRow[] {
+function libraries(look: Look, isListed: boolean): LibraryRow[] {
   const known = teams(look);
   return look
     .all<
@@ -44,6 +45,7 @@ function libraries(look: Look): LibraryRow[] {
         writeFiles: number;
         shown: CopyId | null;
         lacking: number;
+        current: number;
         newest: CopyId | null;
         cursor: number;
         goal: number | null;
@@ -51,6 +53,7 @@ function libraries(look: Look): LibraryRow[] {
     >(
       `select l.uid, l.kind, l.team, l.state, l.skew, l.shown, l.role, l.can_write as write,
          l.can_read_files as files, l.can_write_files as writeFiles, c.id as newest, c.cursor, c.goal,
+         c.id is l.shown and c.cursor >= l.head as current,
          exists(select 1 from cell t indexed by cell_missing
            where t.copy = l.shown and t.value is null and t.name = 'text') as lacking
        from library l left join copy c on c.id = (select max(id) from copy where library = l.id)
@@ -77,6 +80,7 @@ function libraries(look: Look): LibraryRow[] {
         skew: row.skew,
         shown: row.shown !== null,
         whole: row.shown !== null && row.lacking === 0,
+        current: isListed && row.current === 1,
         loading:
           row.newest === row.shown || row.state === "lost"
             ? null
@@ -86,6 +90,6 @@ function libraries(look: Look): LibraryRow[] {
 }
 
 export const query: Query<{ readonly ask: "libraries" }, readonly LibraryRow[]> = {
-  answer: libraries,
+  answer: (look, _question, _orders, { listed }) => libraries(look, listed !== null),
   concerns: (_, { changes, state }) => state || [...changes.values()].includes("all"),
 };

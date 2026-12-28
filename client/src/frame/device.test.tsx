@@ -5,6 +5,7 @@ import { page } from "../../test/dom.ts";
 import { live, stateWith } from "../../test/situations.ts";
 import type { Client } from "../host/tab.ts";
 import { texts as library } from "../library/texts.ts";
+import { type Here, home } from "../ui/address.ts";
 import { calmed, watchPresses } from "../ui/press.ts";
 import { closes, Device, hidden, opens, told } from "./device.tsx";
 import { Library } from "./library.tsx";
@@ -104,8 +105,12 @@ function libraryPage() {
       await new Promise((done) => turn(done));
     }
   };
+  const here = {
+    ...live({ address: home(null), arrival: 1 }),
+    lost: live(null),
+  } as unknown as Here;
   createRoot(root as unknown as HTMLElement).render(
-    <Library place={place} frame={{} as Frame} updates={updates} />,
+    <Library place={place} frame={{} as Frame} here={here} updates={updates} />,
   );
   const device = () => find("button", texts.device.title);
   const warns = () => dialog()?.includes(texts.notices.unprotected.title);

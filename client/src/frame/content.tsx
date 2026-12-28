@@ -3,6 +3,7 @@ import type { LibraryRow } from "../core/read/libraries.ts";
 import { late } from "../host/late.ts";
 import type { Client } from "../host/tab.ts";
 import { NotLoaded, useLate } from "../ui/late.tsx";
+import type { Here, InLibrary } from "../ui/address.ts";
 import { texts } from "./texts.ts";
 
 export const lateLibrary = late(() => import("../library/view.tsx"));
@@ -10,12 +11,15 @@ export const lateLibrary = late(() => import("../library/view.tsx"));
 export interface ContentProps {
   readonly client: Client;
   readonly row: LibraryRow;
+  readonly here: Here;
+  readonly address: InLibrary;
+  readonly arrival: number;
   readonly side: Element | null;
   readonly onDecide: (file?: RecordId) => void;
   readonly onListed: () => void;
 }
 
-export function Content({ client, row, side, onDecide, onListed }: ContentProps) {
+export function Content({ row, ...given }: ContentProps) {
   const library = useLate(lateLibrary);
   const { loading, halted } = texts.content;
   if (row.state === "halted") {
@@ -31,14 +35,5 @@ export function Content({ client, row, side, onDecide, onListed }: ContentProps)
   if (!row.shown || library.at === "coming") {
     return <p className="empty">{loading}</p>;
   }
-  return (
-    <library.part.LibraryView
-      key={row.library}
-      client={client}
-      row={row}
-      side={side}
-      onDecide={onDecide}
-      onListed={onListed}
-    />
-  );
+  return <library.part.LibraryView key={row.library} row={row} {...given} />;
 }

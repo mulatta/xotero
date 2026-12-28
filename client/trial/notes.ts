@@ -1191,7 +1191,10 @@ async function away(at: Trial): Promise<void> {
     "sync",
   );
   const took = Date.now() - began;
-  await paneOf(tab).getByText("This entry is in the trash").waitFor();
+  await tab
+    .locator(".content .alert")
+    .getByText("The entry of this address is in the trash or deleted.")
+    .waitFor();
   const words = typed.slice(0, -1).join("");
   const reader = await programOf(at.user);
   await until(
@@ -1207,6 +1210,9 @@ async function away(at: Trial): Promise<void> {
     });
   });
   await synced(tab);
+  await press(tab, "Trash");
+  await lineOf(tab, "Short note").click();
+  await paneOf(tab).getByText("This entry is in the trash").waitFor();
   await at.becomes(
     () => shownOf(tab).innerText(),
     (text) => text.includes(words),
@@ -1854,6 +1860,37 @@ async function annotations(at: Trial): Promise<void> {
       return activeElement?.getAttribute("aria-label") ?? activeElement?.textContent ?? "";
     });
   await tab.getByText("2 changes need your decision.").waitFor();
+  const addressOf = () => tab.evaluate(() => location.search);
+  const inReader = await addressOf();
+  await tab.goBack();
+  await reader.waitFor({ state: "detached" });
+  const atList = await addressOf();
+  const identifiers = "10.1000/one\n10.1000/two";
+  const typedIn = tab.getByLabel("Identifiers, one on each line");
+  await press(tab, "New item or file");
+  await choose(tab, "By DOI, ISBN, PMID or arXiv id");
+  await typedIn.fill(identifiers);
+  const asks = (about: string) =>
+    until(about, async () => (await tab.locator("dialog.dialog .dialog-discard").count()) === 1);
+  await tab.goForward();
+  await asks("Forward over typed identifiers asks first");
+  await sleep(1_000);
+  at.equal(await reader.count(), 0, "Forward opens no file over typed identifiers");
+  at.equal(await addressOf(), atList, "the address stays at the list of the typed identifiers");
+  await tab.getByRole("button", { name: "Go back", exact: true }).click();
+  at.equal(await typedIn.inputValue(), identifiers, "Go back keeps the typed identifiers");
+  await tab.goForward();
+  await asks("Forward over typed identifiers asks again");
+  await tab.getByRole("button", { name: "Discard it", exact: true }).click();
+  await until(
+    "Discard it closes the dialog of identifiers",
+    async () => (await tab.locator("dialog.dialog").count()) === 0,
+  );
+  at.equal(await addressOf(), atList, "the question over typed identifiers keeps the address");
+  await tab.goForward();
+  await reader.waitFor();
+  at.equal(await addressOf(), inReader, "Forward without a dialog opens the file again");
+  await tab.getByText("2 changes need your decision.").waitFor();
   await toDecide.click();
   const entries = tab.locator(".decide-entry");
   await until("both changes in the place to decide", async () => (await entries.count()) === 2);
@@ -1909,6 +1946,20 @@ async function annotations(at: Trial): Promise<void> {
     long,
     "the comment that is not saved is still in its field",
   );
+  const withComment = await addressOf();
+  await tab.goBack();
+  await until(
+    "a question at Back before the text of a comment is lost",
+    async () => asked.length === 2,
+  );
+  await sleep(300);
+  at.equal(await reader.count(), 1, "Back leaves the reader open with a comment that is not saved");
+  at.equal(await addressOf(), withComment, "the address stays at the file with the comment");
+  at.equal(
+    await markOf(tab, stays).getByRole("textbox").inputValue(),
+    long,
+    "the comment that is not saved is still in its field after Back",
+  );
   await comment(tab, stays, "Mine, shorter");
   await until(
     "the shorter comment is saved",
@@ -1920,7 +1971,7 @@ async function annotations(at: Trial): Promise<void> {
     "the change that is left in the place to decide",
     async () => (await entries.count()) === 1,
   );
-  at.equal(asked.length, 1, "a reader with nothing to lose asks nothing");
+  at.equal(asked.length, 2, "a reader with nothing to lose asks nothing");
   await at.becomesEqual(
     focusOf,
     "Changes to decide",
@@ -1948,6 +1999,28 @@ async function annotations(at: Trial): Promise<void> {
   await synced(tab);
   at.equal(await decideOf(tab).count(), 0, "a second click on a decision made no other change");
   await markOf(other, stays).getByText("Mine, shorter").waitFor({ timeout: limits.sync });
+
+  await comment(tab, stays, long);
+  await markOf(tab, stays)
+    .getByText(/^This is too long\. The server does not take it\./)
+    .waitFor();
+  const withLong = await addressOf();
+  const shown = new URLSearchParams(withLong).get("read") as RecordId;
+  const to = await program(at.user);
+  await to.send({ type: "record.trash", record: shown, trashed: true, base: null });
+  await until(
+    "a question before sync closes a file with a comment that is not saved",
+    async () => asked.length === 3,
+    "sync",
+  );
+  await sleep(300);
+  at.equal(await reader.count(), 1, "the reader stays when sync takes its file and the user stays");
+  at.equal(await addressOf(), withLong, "the address stays at the file with the comment");
+  at.equal(
+    await markOf(tab, stays).getByRole("textbox").inputValue(),
+    long,
+    "the comment that is not saved is still in its field after sync took the file",
+  );
 }
 
 async function killed(at: Trial): Promise<void> {

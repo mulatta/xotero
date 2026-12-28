@@ -4,8 +4,9 @@ import type { CellOfRecord } from "../core/read/cell.ts";
 import type { Chosen } from "../core/read/chosen.ts";
 import type { RecordAnswer } from "../core/read/record.ts";
 import type { TagRow } from "../core/read/tags.ts";
-import type { CollectionRow, Scope } from "../core/scope.ts";
+import type { CollectionRow, Scope, Spot } from "../core/scope.ts";
 import { unset } from "../host/tab.ts";
+import { keepOpen, openOf } from "../ui/address.ts";
 import { untilInput } from "../ui/inputs.ts";
 import { useAnswer } from "../ui/live.ts";
 import { type Choice, isMenuKey, belowOf as underOf } from "../ui/menu.tsx";
@@ -92,7 +93,7 @@ export function Side({
   collections: readonly CollectionRow[];
   scope: Scope | null;
   tags: readonly string[];
-  onScope: (scope: Scope) => void;
+  onScope: (scope: Spot) => void;
   onTags: (tags: readonly string[]) => void;
   onCollect: (chosen: readonly Chosen[], collection: RecordId, name: string) => unknown;
 }) {
@@ -128,7 +129,7 @@ function Collections({
 }: {
   rows: readonly CollectionRow[];
   scope: Scope | null;
-  onScope: (scope: Scope) => void;
+  onScope: (scope: Spot) => void;
   onCollect: (chosen: readonly Chosen[], collection: RecordId, name: string) => unknown;
 }) {
   const desk = useDesk();
@@ -136,7 +137,7 @@ function Collections({
   const at = { client, library: library.library };
   const { side } = texts;
   const tree = useRef<HTMLDivElement>(null);
-  const [open, setOpen] = useState<ReadonlySet<RecordId>>(new Set());
+  const [open, setOpen] = useState(() => openOf(at.library));
   const [stop, setStop] = useState<RecordId | null>(null);
   const [over, setOver] = useState<RecordId | "top" | null>(null);
   const shown = useRef({ scope, onScope });
@@ -159,6 +160,7 @@ function Collections({
     if (!isOpen && chosen !== null && chosen !== record && belowOf(rows, record).has(chosen)) {
       onScope({ collection: record });
     }
+    keepOpen(at.library, next);
   };
   const focus = (record: RecordId | undefined) =>
     setTimeout(() => tree.current?.querySelector<HTMLElement>(`[data-stop="${record}"]`)?.focus());

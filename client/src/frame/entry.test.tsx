@@ -1,5 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, test } from "vitest";
+import type { Here } from "../ui/address.ts";
 import { App } from "./app.tsx";
 import { NotSetUp, Shut, SignIn } from "./entry.tsx";
 import type { Stage } from "./notices.ts";
@@ -69,6 +70,7 @@ test("a page before the libraries offers an update, and says when it does not st
     renderToStaticMarkup(
       <App
         frame={{ place: live({ at: "starting" }) } as unknown as Frame}
+        here={{} as Here}
         updates={{ stage: live(stage) } as unknown as Updates}
       />,
     );

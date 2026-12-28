@@ -7,6 +7,7 @@ export const stateWith = (more: Partial<StateAnswer>): StateAnswer => ({
   tooOld: false,
   diskFull: false,
   stayed: false,
+  listed: null,
   session: "live",
   clockWrong: false,
   waiting: 0,

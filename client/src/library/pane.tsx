@@ -17,7 +17,7 @@ import { type Desk, useDesk } from "./desk.ts";
 import { LinkDialog, PickItem, TypeDialog } from "./dialogs.tsx";
 import { addFiles, createLink, createNote, store, told, trash } from "./edits.ts";
 import { About, AboutAll, Field, hasKept } from "./field.tsx";
-import { FilePart, FileRow, paperOf, reading } from "./file.tsx";
+import { FilePart, FileRow, paperOf } from "./file.tsx";
 import { useKeptFocus } from "./focus.ts";
 import type { Box } from "./keys.ts";
 import { type Order, orderOf } from "./list.tsx";
@@ -43,7 +43,7 @@ const entryIn = (pane: HTMLElement | null) =>
   pane?.querySelector<HTMLElement>(".pane-body") ?? pane;
 
 export function grant(
-  desk: Pick<Desk, "client" | "row" | "dialog">,
+  desk: Pick<Desk, "client" | "row" | "read">,
   pane: HTMLElement | null,
   { to, standing, heard }: Pick<Wish, "to" | "standing" | "heard">,
   answer: RecordAnswer,
@@ -76,7 +76,7 @@ export function grant(
     grantNow(() => (pane?.querySelector<HTMLElement>(what) ?? entryIn(pane))?.focus());
   if (to === "open" && answer.kind !== "note") {
     void paperOf(desk, answer).then((paper) =>
-      paper === null ? into(CONTROLS) : grantNow(() => desk.dialog(reading(paper, null))),
+      paper === null ? into(CONTROLS) : grantNow(() => desk.read(paper, null)),
     );
   } else if (answer.kind !== "note" || isReadOnly || answer.cells.text.text === "here") {
     into(TEXT);

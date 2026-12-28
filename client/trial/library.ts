@@ -72,6 +72,13 @@ const names = [
   "a full item",
   "quick hands",
   "a file in the reader",
+  "the place in the address",
+  "Back past a selection and a draft",
+  "the place of each account",
+  "a place after a sign-out",
+  "a link to a group joined elsewhere",
+  "a link to a collection made elsewhere",
+  "what Back leaves to act on",
   "a click beside a menu",
   "a double click on an entry",
   "a late answer after a double click",
@@ -2179,6 +2186,15 @@ async function textOfFiles(at: Trial): Promise<void> {
   await inFiles("desert");
   await tab.getByRole("heading", { name: "0 entries with “desert” in a file" }).waitFor();
   at.equal(await tab.locator(".refusal").count(), 0, "an empty answer is no refusal");
+  await search.fill("desert sand");
+  await at.becomesEqual(
+    async () => [
+      (await shownIn(tab)).list,
+      new URLSearchParams(await tab.evaluate(() => location.search)).has("files"),
+    ],
+    ["All entries", false],
+    "typed words leave a search in files and its address",
+  );
   device.way.edits = {
     what: /\/search\?/,
     edit: (answer) => JSON.stringify({ ...JSON.parse(answer), more: true }),
@@ -2206,7 +2222,44 @@ async function textOfFiles(at: Trial): Promise<void> {
   device.way.refuses = { what: /\/search\?/, status: 403, code: "denied" };
   await inFiles("estuary now");
   await tab.getByText(/^You may not read the files of this library/).waitFor();
+  const addressOf = () => tab.evaluate(() => location.search);
+  const reader = tab.getByRole("dialog", { name: "Paper.pdf" });
+  device.way.refuses = { what: /\/search\?/, status: 503 };
+  await inFiles("water");
+  await tab
+    .getByRole("alert")
+    .getByText(/^The search took too long/)
+    .waitFor();
+  await shows(tab, "A paper about water");
+  await lineOf(tab, "A paper about water").click();
+  await paneOf(tab).getByRole("button", { name: "Open Paper.pdf" }).click();
+  await reader.waitFor();
+  await until("the address of the file after a failed search", async () =>
+    new URLSearchParams(await addressOf()).has("read"),
+  );
+  at.equal(
+    new URLSearchParams(await addressOf()).has("files"),
+    false,
+    "an entry chosen after a failed search in files leaves the search",
+  );
   device.way.refuses = null;
+  await sleep(500);
+  await tab.reload();
+  await isOpen(tab);
+  await at.becomesEqual(
+    () => reader.count(),
+    1,
+    "a reload after a failed search in files opens the file that was open",
+  );
+  await tab.getByRole("button", { name: "Close the file" }).click();
+  await at.becomesEqual(
+    async () => {
+      const { list, selected } = await shownIn(tab);
+      return [list, selected];
+    },
+    ["All entries", ["A paper about water"]],
+    "a reload after a failed search in files shows the entry that was chosen",
+  );
   await inFiles(`${"long ".repeat(60)}`);
   await tab.getByText(/^The server takes 256 bytes at most/).waitFor();
   await device.connect(tab, false);
@@ -2216,6 +2269,84 @@ async function textOfFiles(at: Trial): Promise<void> {
   await at.picture(tab, "in-files-offline");
   await search.fill("water");
   await shows(tab, "A paper about water");
+
+  await device.connect(tab, true);
+  await press(tab, "Trash");
+  await inFiles("estuary");
+  const found = tab.getByRole("heading", { name: "1 entry with “estuary” in a file" });
+  await found.waitFor();
+  await lineOf(tab, "A paper about water").click();
+  await paneOf(tab).getByRole("button", { name: "Open Paper.pdf" }).click();
+  await reader.waitFor();
+  await until("the address of the file", async () =>
+    new URLSearchParams(await addressOf()).has("read"),
+  );
+  const isAmongFound = (about: string) =>
+    at.becomesEqual(
+      async () => {
+        const { list, selected } = await shownIn(tab);
+        return [list, selected];
+      },
+      ["1 entry with “estuary” in a file", ["A paper about water"]],
+      about,
+    );
+  await tab.goBack();
+  await reader.waitFor({ state: "detached" });
+  await isAmongFound("Back from the file of a search in files shows the entry among its results");
+  await tab.goForward();
+  await at.becomesEqual(
+    () => reader.count(),
+    1,
+    "Forward opens the file of a search in files again",
+  );
+  at.equal(
+    new URLSearchParams(await addressOf()).get("files"),
+    "estuary",
+    "the address names the words of the search in files",
+  );
+  await sleep(500);
+  await tab.reload();
+  await isOpen(tab);
+  await at.becomesEqual(
+    () => reader.count(),
+    1,
+    "a reload opens the file of a search in files from the trash again",
+  );
+  at.equal(
+    await search.inputValue(),
+    "estuary",
+    "a reload puts the words of the search in files into the search field",
+  );
+  at.equal(
+    await tab.getByText("This place is gone").count(),
+    0,
+    "a reload of a file found from the trash says nothing is gone",
+  );
+  const atFile = await addressOf();
+  device.way.refuses = { what: /\/search\?/, status: 503 };
+  await tab.reload();
+  await isOpen(tab);
+  await tab
+    .getByRole("alert")
+    .getByText(/^The search took too long/)
+    .waitFor();
+  at.equal(await addressOf(), atFile, "a refused search in files keeps the entry and file waiting");
+  device.way.refuses = null;
+  await press(tab, "Search in files");
+  await at.becomesEqual(
+    () => reader.count(),
+    1,
+    "the same search in files after a refusal opens the file of its address",
+  );
+  await tab.getByRole("button", { name: "Close the file" }).click();
+  await isAmongFound("a reload shows the results of the search in files again");
+  await press(tab, "Back to the list");
+  await tab.getByRole("heading", { name: "Trash" }).waitFor();
+  await at.becomesEqual(
+    addressOf,
+    "?in=trash",
+    "the list after a search in files is the place where the search began",
+  );
 }
 
 async function everyPart(at: Trial): Promise<void> {
@@ -2803,9 +2934,17 @@ async function lateDeletion(at: Trial): Promise<void> {
   await lineOf(tab, "Lakes").click();
   await restore("Lakes");
   await shows(tab, "Rivers");
-  await press(tab, "Delete permanently");
-  await tab.getByRole("dialog").getByText("This is no longer in the trash.").waitFor();
-  await press(tab, "Cancel");
+  await tab
+    .locator(".content .alert")
+    .getByText("The entry of this address is no longer in the trash.")
+    .waitFor();
+  at.equal(
+    await tab
+      .getByRole("button", { name: "Delete permanently", exact: true })
+      .getAttribute("disabled"),
+    "",
+    "an entry that another device restores leaves nothing to delete in the trash",
+  );
 
   await one.connect(tab, false);
   await tab.getByText("You are offline").waitFor();
@@ -3739,8 +3878,16 @@ async function inReader(at: Trial): Promise<void> {
   await read(second, 2);
   await press(tab, "Move Rivers.pdf to the trash");
   const gone = { state: "detached", timeout: limits.sync } as const;
-  await second.locator('[aria-label="Open Rivers.pdf"]').waitFor(gone);
-  await second.getByRole("button", { name: "Close the file" }).click();
+  await second.locator("dialog.reader").waitFor(gone);
+  at.equal(
+    await second.evaluate(() => new URLSearchParams(location.search).has("read")),
+    false,
+    "the address follows a file that sync takes away",
+  );
+  await second
+    .locator(".content .alert")
+    .getByText("The file of this address does not open in the reader.")
+    .waitFor();
   await until("the focus on the list when the file went away", () =>
     focusIsAt(second, "Entries in All entries"),
   );
@@ -3769,6 +3916,1009 @@ async function inReader(at: Trial): Promise<void> {
     await press(device, "Trash");
     await shows(device);
   }
+
+  await press(tab, "All entries");
+  await tab.locator(".library > input[type=file]").setInputFiles([paper("Lone.pdf", "It stands")]);
+  await lineOf(tab, "Lone.pdf").waitFor();
+  await synced(tab);
+  const { library } = await program(at.user);
+  const to = await programOf(at.user);
+  await until(
+    "the text of Lone.pdf at the server",
+    async () => {
+      const found = await call(to, "search", { params: { library }, query: { q: "stands" } });
+      return found.ok && found.answer.attachments.length === 1;
+    },
+    "sync",
+  );
+  await searchOf(second).fill("stands");
+  await press(second, "Search in files");
+  const results = (n: number) => `${n === 1 ? "1 entry" : `${n} entries`} with “stands” in a file`;
+  await second.getByRole("heading", { name: results(1) }).waitFor();
+  await lineOf(second, "Lone.pdf").click();
+  await paneOf(second).getByRole("button", { name: "Open Lone.pdf" }).click();
+  await second.getByRole("dialog", { name: "Lone.pdf" }).waitFor();
+  await lineOf(tab, "Lone.pdf").click();
+  await press(tab, "Move to the trash");
+  const screen = async () => {
+    const { list, selected } = await shownIn(second);
+    const reader = await second.locator("dialog.reader").count();
+    const address = new URLSearchParams(await second.evaluate(() => location.search));
+    return { list, selected, reader, address: [...address.keys()] };
+  };
+  const after = { list: results(0), selected: [], reader: 0, address: ["in", "files"] };
+  await at.becomesEqual(
+    async () => ({
+      ...(await screen()),
+      lost: await second.getByText("The entry of this address is in the trash or deleted.").count(),
+    }),
+    { ...after, lost: 1 },
+    "sync that trashes a file found from the trash closes it",
+    "sync",
+  );
+  await sleep(500);
+  await second.reload();
+  await isOpen(second);
+  await at.becomesEqual(screen, after, "a reload after sync trashed a file found from the trash");
+}
+
+async function inTheAddress(at: Trial): Promise<void> {
+  const owner = `${at.user}owner`;
+  await server.addUser(owner);
+  await group(owner, at.user, { libraryEditing: "members", fileEditing: "members" });
+  const shared = { type: "collection.create", parent: null, values: { name: "Shared shelf" } };
+  await (await program(owner, "group")).send({ ...shared, collection: newId() } as Sent);
+  const { send } = await program(at.user);
+  const [shelf, inner, alpha] = [newId<RecordId>(), newId<RecordId>(), newId<RecordId>()];
+  const beta = newId<RecordId>();
+  await send(
+    { type: "collection.create", collection: shelf, parent: null, values: { name: "Shelf" } },
+    { type: "collection.create", collection: inner, parent: shelf, values: { name: "Inner" } },
+    ...[alpha, beta].flatMap((item, n): Sent[] => [
+      { type: "item.create", item, values: { type: "book", title: n === 0 ? "Alpha" : "Beta" } },
+      { type: "item.collect", item, collection: inner, present: true, base: null },
+    ]),
+  );
+  const device = at.device(0);
+  const tab = await device.open(at.user);
+  await synced(tab);
+  const addressOf = () => tab.evaluate(() => location.search);
+  const placeOf = () =>
+    tab.evaluate(() => ({
+      library: document.querySelector(".content .heading h1")?.textContent,
+      list: document.querySelector(".library-list .toolbar h2")?.textContent,
+      selected: [...document.querySelectorAll('tr[aria-selected="true"] .line-title bdi')].map(
+        ({ textContent }) => textContent,
+      ),
+      reader: document.querySelector("dialog.reader")?.getAttribute("aria-label") ?? null,
+      tree: [...document.querySelectorAll("[role=treeitem]")].map((row) =>
+        row.getAttribute("aria-label"),
+      ),
+      lost:
+        [...document.querySelectorAll(".content .alert")]
+          .find((alert) => alert.querySelector("h2")?.textContent === "This place is gone")
+          ?.querySelector("p")?.textContent ?? null,
+    }));
+  const isAt = (about: string, place: object) =>
+    at.becomes(
+      placeOf,
+      (found) => JSON.stringify({ ...found, ...place }) === JSON.stringify(found),
+      about,
+    );
+  const mine = ["Shelf", "Inner"];
+  const all = { list: "All entries", selected: [], reader: null };
+  const inInner = { library: "My library", list: "Inner", selected: ["Alpha"], tree: mine };
+  at.equal(await addressOf(), "", "the first place keeps the plain address");
+
+  await shelfOf(tab, "Shelf").press("ArrowRight");
+  await shelfOf(tab, "Inner").click();
+  await lineOf(tab, "Alpha").click();
+  await paneOf(tab)
+    .locator("input[type=file]")
+    .setInputFiles([paper("Rivers.pdf", "Estuary")]);
+  await paneOf(tab).getByRole("button", { name: "Open Rivers.pdf" }).click();
+  await read(tab, 0);
+  const reading = await addressOf();
+  at.holds(
+    ["collection", "entry", "read"].every((key) => new URLSearchParams(reading).has(key)),
+    "the address names the collection, the entry and the file",
+    reading,
+  );
+  await tab.reload();
+  await isAt("a reload keeps the library, the collection, the entry and the reader", {
+    ...inInner,
+    reader: "Rivers.pdf",
+  });
+  await read(tab, 0);
+  await tab.goBack();
+  await isAt("Back closes the reader", { ...inInner, reader: null });
+  await lineOf(tab, "Beta").click();
+  await at.becomes(
+    addressOf,
+    (found) => new URLSearchParams(found).get("entry") === beta,
+    "the address follows a choice below the reader",
+  );
+  await tab.goForward();
+  await read(tab, 0);
+  await isAt("Forward opens the reader again", { ...inInner, reader: "Rivers.pdf" });
+  await tab.getByRole("button", { name: "Close the file" }).click();
+  await isAt("the reader closes to its entry", { ...inInner, reader: null });
+  const atAlpha = await addressOf();
+  await tab.goBack();
+  await isAt("Back goes to the place before the collection", { ...all, tree: mine });
+  await tab.goForward();
+  await isAt("Forward comes back to the entry", { ...inInner, reader: null });
+  at.equal(await addressOf(), atAlpha, "the closed reader left no step of its own");
+
+  await tab.getByRole("button", { name: /^Group of the trial/ }).click();
+  await isAt("a click on a group shows its library", { library: "Group of the trial", ...all });
+  await shelfOf(tab, "Shared shelf").click();
+  await isAt("the group has a collection", { list: "Shared shelf" });
+  await tab.goBack();
+  await isAt("Back stays in the group", { library: "Group of the trial", ...all });
+  await tab.goBack();
+  await isAt("Back leaves the group for the place in My library", inInner);
+  await tab.goForward();
+  await isAt("Forward goes to the group again", { library: "Group of the trial", ...all });
+  await tab.getByRole("button", { name: /^My library/ }).click();
+  await isAt("My library opens where it was, with the same collections open", inInner);
+  await lineOf(tab, "Alpha").click();
+  for (let n = 0; n < 241; n += 1) {
+    await tab.keyboard.press(n % 2 === 0 ? "ArrowDown" : "ArrowUp");
+  }
+  await isAt("a held arrow key ends on its row", { ...inInner, selected: ["Beta"] });
+  await at.becomes(
+    addressOf,
+    (found) => new URLSearchParams(found).get("entry") === beta,
+    "the address follows a held arrow key to its last row",
+  );
+  await tab.reload();
+  await isAt("a reload after a held arrow key shows its last row", {
+    ...inInner,
+    selected: ["Beta"],
+  });
+
+  await tab.locator(".not-offline").waitFor({ state: "detached", timeout: limits.sync });
+  at.offline();
+  for (const [address, place] of [
+    ["?in=trash", { list: "Trash" }],
+    [atAlpha, inInner],
+  ] as const) {
+    const about = `a start offline opens the place of ${address}`;
+    const isLoaded = await tab.goto(`${device.site.origin}/${address}`).then(
+      () => true,
+      () => false,
+    );
+    at.holds(isLoaded, about);
+    await isOpen(tab);
+    await isAt(about, place);
+  }
+  await at.online();
+  await synced(tab);
+
+  await send({ type: "record.trash", record: alpha, trashed: true, base: null });
+  await linesOf(tab)
+    .filter({ hasText: "Alpha" })
+    .waitFor({ state: "detached", timeout: limits.sync });
+  await isAt("an entry that sync takes away leaves its collection shown and says so", {
+    ...inInner,
+    selected: [],
+    lost: "The entry of this address is in the trash or deleted.",
+  });
+  await at.becomesEqual(
+    addressOf,
+    `?collection=${inner}`,
+    "the address follows an entry that sync takes away",
+  );
+  await tab.goto(`${device.site.origin}/${atAlpha}`);
+  await isAt("an entry in the trash leaves its collection shown and says so", {
+    ...inInner,
+    selected: [],
+    lost: "The entry of this address is in the trash or deleted.",
+  });
+  at.equal(await addressOf(), `?collection=${inner}`, "the address names the place that is shown");
+  const inTrash = `?in=trash&entry=${alpha}`;
+  await tab.goto(`${device.site.origin}/${inTrash}`);
+  await isAt("an entry in the trash is chosen in the trash", {
+    list: "Trash",
+    selected: ["Alpha"],
+  });
+  const trashedBy = await server.sql(
+    `select command_id from cells where record_id = '${alpha}' and field = 'trashed' order by number desc limit 1`,
+  );
+  await send({
+    type: "record.trash",
+    record: alpha,
+    trashed: false,
+    base: trashedBy as CommandId,
+  });
+  await linesOf(tab)
+    .filter({ hasText: "Alpha" })
+    .waitFor({ state: "detached", timeout: limits.sync });
+  await isAt(
+    "an entry that sync takes out of the trash is not chosen there, and the trash says so",
+    {
+      list: "Trash",
+      selected: [],
+      lost: "The entry of this address is no longer in the trash.",
+    },
+  );
+  await at.becomesEqual(
+    addressOf,
+    "?in=trash",
+    "the address follows an entry that sync takes out of the trash",
+  );
+  at.equal(
+    await paneOf(tab).getByLabel("Title", { exact: true }).count(),
+    0,
+    "an entry that sync takes out of the trash is not edited beside it",
+  );
+  await tab.goto(`${device.site.origin}/${inTrash}`);
+  await isAt("an entry that left the trash is not chosen in the trash, and the trash says so", {
+    list: "Trash",
+    selected: [],
+    lost: "The entry of this address is no longer in the trash.",
+  });
+  await at.becomesEqual(
+    addressOf,
+    "?in=trash",
+    "the address leaves out an entry that left the trash",
+  );
+
+  await tab.goto(`${device.site.origin}/?collection=${inner}`);
+  await isAt("the collection is shown again", { ...inInner, selected: [] });
+  const trashInner = async (trashed: boolean) => {
+    const base = await cellOf(inner, "trashed");
+    await send({ type: "record.trash", record: inner, trashed, base });
+    await shelfOf(tab, "Inner").waitFor({
+      state: trashed ? "detached" : "visible",
+      timeout: limits.sync,
+    });
+  };
+  const goneFor =
+    "The collection of this address is in the trash or deleted. This is the whole library.";
+  await lineOf(tab, "Beta").click();
+  await at.becomes(
+    addressOf,
+    (found) => new URLSearchParams(found).get("entry") === beta,
+    "the address names Beta in Inner",
+  );
+  const atBeta = await addressOf();
+  await trashInner(true);
+  await isAt("a collection that sync takes away for a moment leaves for the whole library", {
+    ...all,
+    lost: goneFor,
+  });
+  await trashInner(false);
+  await isAt("a collection that comes back brings its place back", {
+    ...inInner,
+    selected: ["Beta"],
+    lost: null,
+  });
+  await at.becomesEqual(addressOf, atBeta, "the address comes back with its collection");
+  await trashInner(true);
+  await isAt("a collection that goes again leaves again", { ...all, lost: goneFor });
+  await searchOf(tab).click();
+  await tab.keyboard.type("Be");
+  await shows(tab, "Beta");
+  await trashInner(false);
+  await sleep(1_000);
+  at.equal(
+    [(await placeOf()).list, await searchOf(tab).inputValue(), await addressOf()],
+    ["All entries", "Be", ""],
+    "a collection that comes back after the user typed elsewhere leaves the place of the typing",
+  );
+  await tab.goto(`${device.site.origin}/?collection=${inner}`);
+  await isAt("the collection is shown once more", { ...inInner, selected: [] });
+  await trashInner(true);
+  await isAt("a collection that sync takes away leaves the whole library shown and says so", {
+    library: "My library",
+    ...all,
+    lost: "The collection of this address is in the trash or deleted. This is the whole library.",
+  });
+  await at.becomesEqual(addressOf, "", "the address follows a collection that sync takes away");
+  await tab.goto(`${device.site.origin}/${atAlpha}`);
+  await isAt("a collection in the trash leaves the whole library shown and says so", {
+    library: "My library",
+    ...all,
+    lost: "The collection of this address is in the trash or deleted. This is the whole library.",
+  });
+  await tab.goto(`${device.site.origin}/?library=${newId()}&in=trash`);
+  await isAt("a library that is not there leaves My library shown and says so", {
+    library: "My library",
+    ...all,
+    lost: "The library of this address is not among yours. This is My library.",
+  });
+  at.equal(await addressOf(), "", "the address names the place that is shown");
+}
+
+const shownIn = (tab: Tab) =>
+  tab.evaluate(() => ({
+    library: document.querySelector(".content .heading h1")?.textContent,
+    list: document.querySelector(".library-list .toolbar h2")?.textContent,
+    selected: [...document.querySelectorAll('tr[aria-selected="true"] .line-title bdi')].map(
+      ({ textContent }) => textContent,
+    ),
+    many:
+      [...document.querySelectorAll(".library-list .status span")]
+        .map(({ textContent }) => textContent)
+        .find((text) => text?.endsWith(" selected")) ?? null,
+    canTrash:
+      document.querySelector<HTMLButtonElement>('.toolbar-actions [aria-label="Move to the trash"]')
+        ?.disabled === false,
+    tree: [...document.querySelectorAll("[role=treeitem]")].map((row) =>
+      row.getAttribute("aria-label"),
+    ),
+    dialog: document.querySelector("dialog.dialog h2")?.textContent ?? null,
+    typed:
+      document.querySelector<HTMLTextAreaElement>("dialog.dialog[open] textarea")?.value ?? null,
+    named: document.querySelector<HTMLInputElement>("dialog.dialog[open] input")?.value ?? null,
+    asks: document.querySelector("dialog.dialog[open] .dialog-discard") !== null,
+  }));
+
+const isShown = (at: Trial, tab: Tab, about: string, place: object) =>
+  at.becomes(
+    () => shownIn(tab),
+    (found) => JSON.stringify({ ...found, ...place }) === JSON.stringify(found),
+    about,
+  );
+
+async function pastWork(at: Trial): Promise<void> {
+  const owner = `${at.user}owner`;
+  await server.addUser(owner);
+  await group(owner, at.user, { libraryEditing: "members", fileEditing: "members" });
+  const { send } = await program(at.user);
+  const [shelf, inner] = [newId<RecordId>(), newId<RecordId>()];
+  const [alpha, beta] = [newId<RecordId>(), newId<RecordId>()];
+  await send(
+    { type: "collection.create", collection: shelf, parent: null, values: { name: "Shelf" } },
+    { type: "collection.create", collection: inner, parent: null, values: { name: "Inner" } },
+    ...[alpha, beta].flatMap((item, n): Sent[] => [
+      { type: "item.create", item, values: { type: "book", title: n === 0 ? "Alpha" : "Beta" } },
+      { type: "item.collect", item, collection: inner, present: true, base: null },
+    ]),
+  );
+  const tab = await at.device(0).open(at.user);
+  await synced(tab);
+  const addressOf = () => tab.evaluate(() => location.search);
+
+  await shelfOf(tab, "Shelf").click();
+  await isShown(at, tab, "a collection without entries", { list: "Shelf", selected: [] });
+  await shelfOf(tab, "Inner").click();
+  await isShown(at, tab, "a collection with two entries", { list: "Inner", selected: [] });
+  await tab
+    .getByRole("searchbox", { name: "Search all fields, tags, notes and file names" })
+    .focus();
+  await tab.keyboard.press("ArrowDown");
+  await tab.keyboard.press("ControlOrMeta+a");
+  await isShown(at, tab, "every entry of the collection is chosen", {
+    list: "Inner",
+    selected: ["Alpha", "Beta"],
+    many: "2 selected",
+    canTrash: true,
+  });
+  await tab.goBack();
+  await isShown(at, tab, "Back to a place without an entry chooses nothing", {
+    list: "Shelf",
+    selected: [],
+    many: null,
+    canTrash: false,
+  });
+  await tab.goForward();
+  await isShown(at, tab, "Forward to a place without an entry chooses nothing", {
+    list: "Inner",
+    selected: [],
+    many: null,
+    canTrash: false,
+  });
+
+  const identifiers = "10.1000/one\n10.1000/two";
+  const lookUp = async () => {
+    await press(tab, "New item or file");
+    await choose(tab, "By DOI, ISBN, PMID or arXiv id");
+    await tab.getByLabel("Identifiers, one on each line").fill(identifiers);
+  };
+  const atInner = await addressOf();
+  await tab.getByRole("button", { name: /^Group of the trial/ }).click();
+  await isShown(at, tab, "a click on a group shows it", { library: "Group of the trial" });
+  const inGroup = await addressOf();
+  const typedIn = { dialog: "By DOI, ISBN, PMID or arXiv id", typed: identifiers };
+  const goBack = () => tab.getByRole("button", { name: "Go back", exact: true }).click();
+  const discards = async (about: string, library: string, address: string) => {
+    await isShown(at, tab, about, { library, ...typedIn, asks: true });
+    await tab.getByRole("button", { name: "Discard it", exact: true }).click();
+    await isShown(at, tab, `Discard it closes the dialog of identifiers in ${library}`, {
+      library,
+      dialog: null,
+    });
+    await sleep(1_000);
+    at.equal(await addressOf(), address, `the question in ${library} keeps the address`);
+  };
+  await lookUp();
+  await tab.goBack();
+  await isShown(at, tab, "Back over typed identifiers asks first and keeps their library", {
+    library: "Group of the trial",
+    ...typedIn,
+    asks: true,
+  });
+  await goBack();
+  await isShown(at, tab, "Go back keeps the typed identifiers", {
+    library: "Group of the trial",
+    ...typedIn,
+    asks: false,
+  });
+  await tab.goBack();
+  await isShown(at, tab, "Back over typed identifiers asks again", { ...typedIn, asks: true });
+  await tab.goBack();
+  await isShown(at, tab, "a second Back over the question keeps the typed identifiers", {
+    library: "Group of the trial",
+    ...typedIn,
+    asks: false,
+  });
+  await sleep(1_000);
+  at.equal(await addressOf(), inGroup, "the address stays at the library of the dialog");
+  await tab.goBack();
+  await discards("Back asks before it drops typed identifiers", "Group of the trial", inGroup);
+  await tab.goBack();
+  await isShown(at, tab, "Back without a dialog goes back", {
+    library: "My library",
+    list: "Inner",
+  });
+  await lookUp();
+  await tab.goForward();
+  await discards("Forward over typed identifiers asks first", "My library", atInner);
+  await tab.goForward();
+  await isShown(at, tab, "Forward without a dialog goes forward", {
+    library: "Group of the trial",
+  });
+
+  await press(tab, "New collection");
+  await tab.getByRole("dialog", { name: "New collection" }).getByLabel("Name").fill("Water");
+  await tab.goBack();
+  await isShown(at, tab, "Back asks first about a typed name", {
+    library: "Group of the trial",
+    dialog: "New collection",
+    named: "Water",
+    asks: true,
+  });
+  await tab.getByRole("button", { name: "Go back", exact: true }).click();
+  await isShown(at, tab, "going back to the name keeps the dialog and its library", {
+    library: "Group of the trial",
+    named: "Water",
+    asks: false,
+  });
+  at.equal(await addressOf(), inGroup, "the address stays at the library of the typed name");
+  await tab.goBack();
+  await isShown(at, tab, "Back asks again", { asks: true });
+  await tab.getByRole("button", { name: "Discard it", exact: true }).click();
+  await isShown(at, tab, "a discarded name closes its dialog and keeps the place", {
+    library: "Group of the trial",
+    dialog: null,
+  });
+  await sleep(1_000);
+  at.equal(await addressOf(), inGroup, "the address stays after a discarded name");
+  await tab.goBack();
+  await isShown(at, tab, "the next Back goes back", { library: "My library", list: "Inner" });
+  await tab.goForward();
+  await isShown(at, tab, "the group has no new collection", {
+    library: "Group of the trial",
+    tree: [],
+  });
+}
+
+async function eachAccount(at: Trial): Promise<void> {
+  const second = `${at.user}b`;
+  await server.addUser(second);
+  await group(at.user, second, { libraryEditing: "members", fileEditing: "members" });
+  const [shelf, inner, gamma, delta] = [
+    newId<RecordId>(),
+    newId<RecordId>(),
+    newId<RecordId>(),
+    newId<RecordId>(),
+  ];
+  await (await program(at.user, "group")).send(
+    {
+      type: "collection.create",
+      collection: shelf,
+      parent: null,
+      values: { name: "Shared shelf" },
+    },
+    {
+      type: "collection.create",
+      collection: inner,
+      parent: shelf,
+      values: { name: "Shared inner" },
+    },
+    { type: "item.create", item: gamma, values: { type: "book", title: "Gamma" } },
+    { type: "item.collect", item: gamma, collection: inner, present: true, base: null },
+  );
+  await (await program(second)).send({
+    type: "item.create",
+    item: delta,
+    values: { type: "book", title: "Delta" },
+  });
+  const device = at.device(0);
+  const tab = await device.open(at.user);
+  await synced(tab);
+  const addressOf = () => tab.evaluate(() => location.search);
+  const names = (record: RecordId) => async () =>
+    new URLSearchParams(await addressOf()).get("entry") === record;
+
+  await tab.getByRole("button", { name: /^Group of the trial/ }).click();
+  await shelfOf(tab, "Shared shelf").press("ArrowRight");
+  await shelfOf(tab, "Shared inner").click();
+  await lineOf(tab, "Gamma").click();
+  await at.becomes(names(gamma), (is) => is, "the address names the entry of the group");
+  await tab.getByRole("button", { name: /^My library/ }).click();
+  await at.becomes(
+    addressOf,
+    (found) => !new URLSearchParams(found).has("library"),
+    "the address is in My library",
+  );
+  await press(tab, "Switch account");
+  await tab.getByRole("heading", { name: "Choose an account" }).waitFor();
+  await device.signIn(tab, second);
+  await synced(tab);
+  await tab.getByRole("button", { name: /^Group of the trial/ }).click();
+  await isShown(at, tab, "another account opens the group at its first place", {
+    library: "Group of the trial",
+    list: "All entries",
+    selected: [],
+    tree: ["Shared shelf"],
+  });
+
+  // In Firefox under Playwright a page whose reload the user stopped reloads no more, so this comes last.
+  await tab.getByRole("button", { name: /^My library/ }).click();
+  await select(tab, "Delta");
+  await at.becomes(names(delta), (is) => is, "the address names the chosen entry");
+  const atDelta = await addressOf();
+  const title = paneOf(tab).getByLabel("Title", { exact: true });
+  await title.fill("x".repeat(70_000));
+  await title.press("Tab");
+  await paneOf(tab).getByText("This is too long. The server does not take it.").waitFor();
+  const asked: string[] = [];
+  tab.on("dialog", (dialog) => {
+    asked.push(dialog.type());
+    void dialog.dismiss();
+  });
+  await tab.getByRole("button", { name: "Switch account", exact: true }).click();
+  await until("the question of the browser", async () => asked.length === 1);
+  await sleep(1_000);
+  await isShown(at, tab, "a switch that the user cancels keeps the entry", {
+    library: "My library",
+    selected: ["Delta"],
+  });
+  at.equal(await addressOf(), atDelta, "a switch that the user cancels keeps the address");
+}
+
+async function afterSignOut(at: Trial): Promise<void> {
+  const guest = `${at.user}guest`;
+  await server.addUser(guest);
+  for (const [n, way] of (["chosen", "reloaded"] as const).entries()) {
+    const device = at.device(n);
+    const tab = await device.open(at.user);
+    await synced(tab);
+    const addressOf = () => tab.evaluate(() => location.search);
+    await press(tab, "Switch account");
+    await tab.getByRole("heading", { name: "Choose an account" }).waitFor();
+    await device.signIn(tab, guest, false);
+    await synced(tab);
+    await press(tab, "Unfiled");
+    await press(tab, "Trash");
+    await isShown(at, tab, "the tab without the box is in its trash", { list: "Trash" });
+    await at.becomesEqual(addressOf, "?in=trash", "the address names the trash");
+    if (way === "reloaded") {
+      await tab.reload();
+    } else {
+      await press(tab, "Sign out");
+      const question = tab.getByRole("dialog", { name: "Sign out?" });
+      await question.getByRole("button", { name: "Sign out", exact: true }).click();
+      await tab.getByRole("heading", { name: "Choose an account" }).waitFor();
+      await tab.getByRole("button", { name: /^Account / }).click();
+    }
+    await synced(tab);
+    await isShown(
+      at,
+      tab,
+      `the stored account ${way} after a tab without the box is at its first place`,
+      {
+        library: "My library",
+        list: "All entries",
+      },
+    );
+    await at.becomesEqual(addressOf, "", `the address of the stored account ${way} is plain`);
+    if (way === "chosen") {
+      await tab.goBack();
+      await sleep(1_000);
+      await isShown(at, tab, "Back does not go to a place of the account before", {
+        library: "My library",
+        list: "All entries",
+      });
+      await at.becomesEqual(addressOf, "", "the address after Back is plain");
+    }
+  }
+}
+
+async function joinedElsewhere(at: Trial): Promise<void> {
+  const owner = `${at.user}owner`;
+  await server.addUser(owner);
+  const device = at.device(0);
+  const first = await device.open(at.user);
+  await synced(first);
+  await first.close();
+  const made = await group(owner, at.user, { libraryEditing: "members", fileEditing: "members" });
+  const { library } = await program(at.user, "group");
+  for (const way of ["joined on another device", "joined again"]) {
+    const list = device.way.hold(/^GET \/v1\/libraries$/);
+    const tab = await device.newTab(`/?library=${library}`);
+    await list.caught;
+    await sleep(2_000);
+    at.equal(
+      await tab.getByText("This place is gone").count(),
+      0,
+      `a link to a group ${way} waits for the server`,
+    );
+    at.holds(
+      (await tab.evaluate(() => location.search)) === `?library=${library}`,
+      `the link to a group ${way} waits in the address`,
+    );
+    list.release();
+    await isShown(at, tab, `a link to a group ${way} opens the group`, {
+      library: "Group of the trial",
+      list: "All entries",
+    });
+    at.equal(
+      await tab.evaluate(() => location.search),
+      `?library=${library}`,
+      `the address keeps the link to a group ${way}`,
+    );
+    at.equal(
+      await tab.getByText("This place is gone").count(),
+      0,
+      `a link to a group ${way} says nothing is gone`,
+    );
+    if (way === "joined again") {
+      break;
+    }
+    const groups = await stage.groupsOf(owner);
+    const member = await server.sql(`select id from users where username = '${at.user}'`);
+    await groups("DELETE", `/${made}/members/${member}`);
+    await tab.getByText("You no longer reach Group of the trial").waitFor({ timeout: limits.sync });
+    await synced(tab);
+    await tab.close();
+    await groups("PUT", `/${made}/members/${member}`, { role: "member" });
+  }
+}
+
+async function madeElsewhere(at: Trial): Promise<void> {
+  const device = at.device(0);
+  const first = await device.open(at.user);
+  await synced(first);
+  await first.close();
+  const { library, send } = await program(at.user);
+  const fresh = newId<RecordId>();
+  await send({
+    type: "collection.create",
+    collection: fresh,
+    parent: null,
+    values: { name: "Fresh" },
+  });
+  const changes = device.way.hold(new RegExp(`^GET .*/${library}/changes$`));
+  const tab = await device.newTab(`/?collection=${fresh}`);
+  await changes.caught;
+  await sleep(2_000);
+  at.equal(
+    await tab.getByText("This place is gone").count(),
+    0,
+    "a link to a collection made elsewhere waits for sync",
+  );
+  at.equal(
+    await tab.evaluate(() => location.search),
+    `?collection=${fresh}`,
+    "the link to a collection made elsewhere waits in the address",
+  );
+  changes.release();
+  await isShown(at, tab, "a link to a collection made elsewhere opens it", { list: "Fresh" });
+  at.equal(
+    await tab.getByText("This place is gone").count(),
+    0,
+    "a link to a collection made elsewhere says nothing is gone",
+  );
+
+  await tab.close();
+  const other = await at.device(1).open(at.user);
+  await synced(other);
+  await create(other, "Article", "A new paper");
+  await paneOf(other)
+    .locator("input[type=file]")
+    .setInputFiles([paper("New.pdf", "New words")]);
+  await paneOf(other).getByRole("button", { name: "Open New.pdf" }).click();
+  await other.getByRole("dialog", { name: "New.pdf" }).waitFor();
+  const linkOf = () => other.evaluate(() => location.search);
+  await until("the address of New.pdf", async () =>
+    new URLSearchParams(await linkOf()).has("read"),
+  );
+  const link = await linkOf();
+  await synced(other);
+  const later = device.way.hold(new RegExp(`^GET .*/${library}/changes$`));
+  const late = await device.newTab(`/${link}`);
+  await later.caught;
+  await sleep(2_000);
+  at.equal(
+    [
+      await late.getByText("This place is gone").count(),
+      await late.evaluate(() => location.search),
+    ],
+    [0, link],
+    "a link to a paper made elsewhere waits for sync in the address",
+  );
+  later.release();
+  await at.becomesEqual(
+    () => late.getByRole("dialog", { name: "New.pdf" }).count(),
+    1,
+    "a link to a paper made elsewhere opens its file",
+    "sync",
+  );
+  at.equal(
+    await late.getByText("This place is gone").count(),
+    0,
+    "a link to a paper made elsewhere says nothing is gone",
+  );
+}
+
+async function leftBehind(at: Trial): Promise<void> {
+  const { send } = await program(at.user);
+  const [first, second, third] = [newId<RecordId>(), newId<RecordId>(), newId<RecordId>()];
+  const [alpha, one, two, gamma] = [
+    newId<RecordId>(),
+    newId<RecordId>(),
+    newId<RecordId>(),
+    newId<RecordId>(),
+  ];
+  await send(
+    { type: "collection.create", collection: first, parent: null, values: { name: "First" } },
+    { type: "collection.create", collection: second, parent: null, values: { name: "Second" } },
+    { type: "collection.create", collection: third, parent: null, values: { name: "Third" } },
+    ...(
+      [
+        [alpha, "Alpha", first],
+        [one, "Beta One", first],
+        [gamma, "Gamma", first],
+        [two, "Beta Two", second],
+      ] as const
+    ).flatMap(([item, title, collection]): Sent[] => [
+      { type: "item.create", item, values: { type: "book", title } },
+      { type: "item.collect", item, collection, present: true, base: null },
+    ]),
+    { type: "item.link", item: alpha, other: two, present: true, base: null },
+  );
+  const device = at.device(0);
+  const tab = await device.open(at.user);
+  await synced(tab);
+  const addressOf = () => tab.evaluate(() => location.search);
+  const names = (record: RecordId) => async () =>
+    new URLSearchParams(await addressOf()).get("entry") === record;
+  const pane = paneOf(tab);
+  const selectedOf = () =>
+    tab.evaluate(() =>
+      [...document.querySelectorAll('tr[aria-selected="true"] .line-title bdi')].map(
+        ({ textContent }) => textContent ?? "",
+      ),
+    );
+  const inFirst = async () => {
+    await shelfOf(tab, "First").click();
+    await lineOf(tab, "Alpha").click();
+    await at.becomes(names(alpha), (is) => is, "the address names Alpha in First");
+  };
+
+  await inFirst();
+  await shelfOf(tab, "Second").click();
+  await lineOf(tab, "Beta Two").click({ button: "right" });
+  await tab.getByRole("menu").waitFor();
+  await tab.goBack();
+  await isShown(at, tab, "Back from an open menu shows Alpha in First", {
+    list: "First",
+    selected: ["Alpha"],
+  });
+  await sleep(500);
+  at.equal(await tab.getByRole("menu").count(), 0, "an arrival closes the menu of a row");
+  const left = tab.getByRole("menuitem", { name: "Move to the trash", exact: true });
+  if ((await left.count()) > 0) {
+    await left.click();
+  }
+  await shelfOf(tab, "Second").click();
+  await calm(tab);
+  await at.becomesEqual(() => titlesOf(tab), ["Beta Two"], "Beta Two stays in Second");
+  await press(tab, "Trash");
+  await calm(tab);
+  await at.becomesEqual(() => titlesOf(tab), [], "the menu of a row left trashes nothing");
+
+  await inFirst();
+  await shelfOf(tab, "Second").click();
+  await lineOf(tab, "Beta Two").click();
+  await at.becomes(names(two), (is) => is, "the address names Beta Two in Second");
+  const atTwo = await addressOf();
+  await pane.locator("input[type=file]").setInputFiles([paper("Two.pdf", "The word is weir")]);
+  await pane.getByRole("button", { name: "Open Two.pdf" }).waitFor();
+  const linkForm = tab.getByRole("dialog", { name: "Add a link" });
+  const addLink = () => pane.getByRole("button", { name: "Add a link", exact: true }).click();
+  const atBetaTwo = { list: "Second", selected: ["Beta Two"] };
+  await addLink();
+  await linkForm.waitFor();
+  await tab.goBack();
+  await isShown(at, tab, "Back closes the form of a link and keeps its entry", {
+    ...atBetaTwo,
+    dialog: null,
+  });
+  await sleep(500);
+  at.equal(await addressOf(), atTwo, "Back that closes a form keeps the address");
+  const url = "https://example.org/beta-two";
+  await addLink();
+  await linkForm.getByLabel("Web address").fill(url);
+  await tab.goBack();
+  await isShown(at, tab, "Back asks first about a typed web address", {
+    ...atBetaTwo,
+    asks: true,
+  });
+  await tab.getByRole("button", { name: "Go back", exact: true }).click();
+  await linkForm.getByRole("button", { name: "Add", exact: true }).click();
+  await linkForm.waitFor({ state: "detached" });
+  await synced(tab);
+  await at.becomesEqual(
+    () =>
+      server.sql(
+        `select value from cells where field = 'parent' and record_id in
+           (select record_id from cells where field = 'url' and value = '"${url}"')`,
+      ),
+    `"${two}"`,
+    "a link added after Back belongs to the entry that its form was opened for",
+  );
+  at.equal(await addressOf(), atTwo, "a form that stayed keeps the address");
+  await tab.goBack();
+  await isShown(at, tab, "the next Back moves", { list: "First", selected: ["Alpha"] });
+  await tab.goForward();
+  await isShown(at, tab, "Forward shows Beta Two again", atBetaTwo);
+  const toolbar = tab.getByRole("toolbar", { name: "Actions for the selection" });
+  const picker = tab.getByRole("dialog", { name: "Add to collection" });
+  await toolbar.getByRole("button", { name: "Add to collection", exact: true }).click();
+  await picker.waitFor();
+  await tab.goBack();
+  await isShown(at, tab, "Back closes the picker of a collection and keeps its entry", {
+    ...atBetaTwo,
+    dialog: null,
+  });
+  await sleep(500);
+  at.equal(await addressOf(), atTwo, "Back that closes a picker keeps the address");
+  await toolbar.getByRole("button", { name: "Add to collection", exact: true }).click();
+  await picker.getByRole("option", { name: /^Third/ }).click();
+  await picker.getByRole("button", { name: "Add", exact: true }).click();
+  await picker.waitFor({ state: "detached" });
+  await synced(tab);
+  const membersOf = (collection: RecordId) => () =>
+    server.sql(
+      `select string_agg(record_id::text, ',' order by record_id::text) from cells
+       where field = 'collection:${collection}' and value = 'true'`,
+    );
+  await at.becomesEqual(
+    membersOf(third),
+    two,
+    "the picker after Back adds the entry that it was opened for",
+  );
+  at.equal(
+    await membersOf(first)(),
+    [alpha, one, gamma].toSorted().join(","),
+    "the collection that a related item is shown from does not hold it",
+  );
+  at.equal(await membersOf(second)(), two, "the collection left behind keeps its entry");
+
+  const reader = tab.getByRole("dialog", { name: "Two.pdf" });
+  const inAll = { list: "All entries", selected: ["Beta Two"] };
+  await inFirst();
+  await pane.getByRole("button", { name: "Show Beta Two" }).click();
+  await isShown(at, tab, "a related item is shown in All entries", inAll);
+  await at.becomesEqual(addressOf, `?entry=${two}`, "the address of a related item is All entries");
+  await pane.getByRole("button", { name: "Open Two.pdf" }).click();
+  await reader.waitFor();
+  await tab.goBack();
+  await reader.waitFor({ state: "detached" });
+  await isShown(at, tab, "Back from the file of a related item keeps it in All entries", inAll);
+  await tab.goBack();
+  await isShown(at, tab, "Back from a related item shows the entry it was shown from", {
+    list: "First",
+    selected: ["Alpha"],
+  });
+  await tab.goForward();
+  await isShown(at, tab, "Forward shows the related item again", inAll);
+  await tab.goForward();
+  await reader.waitFor();
+  await sleep(500);
+  await tab.reload();
+  await isOpen(tab);
+  await at.becomesEqual(() => reader.count(), 1, "a reload opens the file of a related item again");
+  at.equal(
+    await tab.getByText("This place is gone").count(),
+    0,
+    "a reload of the file of a related item says nothing is gone",
+  );
+  await tab.getByRole("button", { name: "Close the file" }).click();
+  await isShown(at, tab, "the reloaded related item is in All entries", inAll);
+
+  await inFirst();
+  await shelfOf(tab, "Second").click();
+  await searchOf(tab).fill("Beta");
+  await shows(tab, "Beta Two");
+  await tab.goBack();
+  await isShown(at, tab, "Back shows First", { list: "First" });
+  await calm(tab);
+  await sleep(500);
+  const shown = await shownIn(tab);
+  at.holds(
+    shown.selected.length > 0 || !shown.canTrash,
+    "Back chooses no entry that the list does not show",
+    shown,
+  );
+  await lineOf(tab, "Beta One").click({ modifiers: ["ControlOrMeta"] });
+  const chosen = await selectedOf();
+  await tab
+    .getByRole("toolbar", { name: "Actions for the selection" })
+    .getByRole("button", { name: "Move to the trash" })
+    .click();
+  await searchOf(tab).fill("");
+  await press(tab, "Trash");
+  await calm(tab);
+  await at.becomesEqual(
+    () => titlesOf(tab),
+    chosen.toSorted(),
+    "the trash holds only the entries that the list showed chosen",
+  );
+  for (const title of chosen) {
+    await lineOf(tab, title).click();
+    await tab
+      .getByRole("toolbar", { name: "Actions for the selection" })
+      .getByRole("button", { name: "Restore" })
+      .click();
+    await lineOf(tab, title).waitFor({ state: "detached" });
+  }
+  await sleep(500);
+  at.equal(
+    await tab.getByText("This place is gone").count(),
+    0,
+    "a restore from the list says nothing is gone",
+  );
+
+  await shelfOf(tab, "First").click();
+  await lineOf(tab, "Gamma").click();
+  await at.becomes(names(gamma), (is) => is, "the address names Gamma in First");
+  const atGamma = await addressOf();
+  await tab
+    .getByRole("toolbar", { name: "Actions for the selection" })
+    .getByRole("button", { name: "Remove from this collection" })
+    .click();
+  await lineOf(tab, "Gamma").waitFor({ state: "detached" });
+  await synced(tab);
+  await tab.goto(`${device.site.origin}/${atGamma}`);
+  await isShown(at, tab, "a link to an entry that left its collection chooses nothing", {
+    list: "First",
+    selected: [],
+    many: null,
+    canTrash: false,
+  });
+  await at.becomesEqual(
+    () =>
+      tab.evaluate(
+        () =>
+          [...document.querySelectorAll(".content .alert")]
+            .find((alert) => alert.querySelector("h2")?.textContent === "This place is gone")
+            ?.querySelector("p")?.textContent ?? null,
+      ),
+    "The entry of this address is not in this list.",
+    "a link to an entry that left its collection says so",
+  );
+  await at.becomesEqual(
+    addressOf,
+    `?collection=${first}`,
+    "the address leaves out an entry that is not in the list",
+  );
 }
 
 async function besideMenu(at: Trial): Promise<void> {
@@ -4016,6 +5166,12 @@ async function changeOfPlace(at: Trial): Promise<void> {
   await tab.getByRole("heading", { name: "Outer", exact: true }).waitFor();
   await shows(tab, "Gamma");
   await cleared("a collection that closes over the chosen one");
+  await searchOf(tab).fill("Gam");
+  await shows(tab, "Gamma");
+  await tab.goBack();
+  await tab.getByRole("heading", { name: "Inner", exact: true }).waitFor();
+  await shows(tab, "Alpha");
+  await cleared("Back to another place");
 }
 
 async function deleteInCollection(at: Trial): Promise<void> {
@@ -5494,11 +6650,15 @@ async function soleRowLeft(at: Trial): Promise<void> {
     { type: "item.create", item: twig, values: { type: "book", title: "Twig" } },
   ]);
   const { send } = await program(at.user);
-  const trashed = async (is: boolean) => {
+  const two = pane.getByText("2 entries selected");
+  const away = async (is: boolean) => {
     const base = await cellOf(twig, "trashed");
     await send({ type: "record.trash", record: twig, trashed: is, base });
     await lineOf(tab, "Twig").waitFor({ state: is ? "hidden" : "visible", timeout: limits.sync });
-    await pane.getByText("2 entries selected").waitFor({ state: is ? "hidden" : "visible" });
+  };
+  const trashed = async (is: boolean) => {
+    await away(is);
+    await two.waitFor({ state: is ? "hidden" : "visible" });
   };
 
   await lineOf(tab, "Lone.pdf").click();
@@ -5512,6 +6672,43 @@ async function soleRowLeft(at: Trial): Promise<void> {
   await trashed(true);
   await lineOf(tab, "Lone.pdf").dblclick();
   await opens("a double click on the one picked row that the list still shows", "Lone.pdf");
+
+  await away(false);
+  await tab.getByRole("button", { name: "Trash", exact: true }).click();
+  await tab.getByRole("button", { name: "All entries", exact: true }).click();
+  await lineOf(tab, "Lone.pdf").click();
+  await lineOf(tab, "Twig").click({ modifiers: ["Control"] });
+  await two.waitFor();
+  await away(true);
+  await at.becomes(
+    () => tab.evaluate(() => new URLSearchParams(location.search).has("entry")),
+    (is) => is,
+    "the address names the one picked row that is left",
+  );
+  await sleep(500);
+  await tab.goBack();
+  await tab.getByRole("heading", { name: "Trash", exact: true }).waitFor();
+  await calm(tab);
+  await sleep(500);
+  at.equal(
+    [await selectedOf(tab), await two.count()],
+    [[], 0],
+    "Back from the one picked row that is left to a step without an entry chooses nothing",
+  );
+  await tab.goForward();
+  await tab.getByRole("heading", { name: "All entries", exact: true }).waitFor();
+  await at.becomesEqual(
+    () => selectedOf(tab),
+    ["Lone.pdf"],
+    "Forward to the step of the one row that is left chooses that row",
+  );
+  await away(false);
+  await sleep(500);
+  at.equal(
+    [await selectedOf(tab), await two.count()],
+    [["Lone.pdf"], 0],
+    "the row that left before a Back is not chosen again when it comes back",
+  );
 }
 
 const mayHold = (device: Device): Promise<void> =>
@@ -6164,6 +7361,31 @@ async function keyAfterItsRow(at: Trial): Promise<void> {
     );
     await leaves();
   }
+
+  await comesBack();
+  await select(tab, "Rivers");
+  await pane.getByRole("button", { name: "Remove from the collection Shelf" }).click();
+  await shows(tab, "Zeta");
+  await pane.getByRole("button", { name: "Open Rivers.pdf" }).click();
+  const screen = async () => {
+    const { list, selected } = await shownIn(tab);
+    const reader = await tab.locator("dialog.reader").count();
+    return { list, selected, reader, address: await tab.evaluate(() => location.search) };
+  };
+  const atShelf = { list: "Shelf", selected: [], reader: 0, address: `?collection=${shelf}` };
+  await at.becomesEqual(
+    async () => ({
+      ...(await screen()),
+      lost: await tab.getByText("The entry of this address is not in this list.").count(),
+    }),
+    { ...atShelf, lost: 1 },
+    "the file of an entry that left the list does not open in that list",
+  );
+  await sleep(500);
+  await tab.reload();
+  await isOpen(tab);
+  await calm(tab);
+  await at.becomesEqual(screen, atShelf, "a reload shows the list that the entry left, as before");
 }
 
 async function clickAfterSide(at: Trial): Promise<void> {
@@ -7296,6 +8518,8 @@ async function olderBuild(at: Trial): Promise<void> {
     return now !== undefined && now !== old;
   });
   await isOpen(tab);
+  await read(tab, 0);
+  await readerOf(tab).getByRole("button", { name: "Close the file" }).click();
   await lineOf(tab, brook).click();
   await editorOf(tab).waitFor();
   await openPaper(tab);
@@ -7843,6 +9067,13 @@ const scenarios: Partial<Record<Name, (at: Trial) => Promise<void>>> = {
   "a full item": fullItem,
   "quick hands": quickHands,
   "a file in the reader": inReader,
+  "the place in the address": inTheAddress,
+  "Back past a selection and a draft": pastWork,
+  "the place of each account": eachAccount,
+  "a place after a sign-out": afterSignOut,
+  "a link to a group joined elsewhere": joinedElsewhere,
+  "a link to a collection made elsewhere": madeElsewhere,
+  "what Back leaves to act on": leftBehind,
   "a click beside a menu": besideMenu,
   "a double click on an entry": doubleClick,
   "a late answer after a double click": lateAfterDoubleClick,

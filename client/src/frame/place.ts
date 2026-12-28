@@ -3,6 +3,7 @@ import type { StateAnswer } from "../core/read/state.ts";
 import { type Accounts, accounts, fromLogin, hasCopy, leaving, toLogin } from "../host/accounts.ts";
 import type { AccountDir } from "../host/disk.ts";
 import { type Client, type Live, open } from "../host/tab.ts";
+import type { Here } from "../ui/address.ts";
 import { calmed, endPress } from "../ui/press.ts";
 import type { Work } from "../ui/format.ts";
 import { type Settings, settings } from "./settings.ts";
@@ -50,14 +51,6 @@ export async function canStore(): Promise<boolean> {
   }
 }
 
-// The state of the history belongs to one tab and outlives a reload, so an update opens the same account.
-interface Kept {
-  readonly account?: AccountDir;
-  readonly isChoosing?: true;
-}
-const kept = (): Kept => Object(history.state);
-const keep = (next: Kept) => history.replaceState(next, "");
-
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // A device with nothing but a server of its own calls itself offline, so navigator.onLine does not tell.
@@ -99,7 +92,7 @@ export interface Frame {
   leaveAccount(): void;
 }
 
-export function frame(): Frame {
+export function frame(where: Here): Frame {
   let place: Place = { at: "starting" };
   let known: Settings | null = null;
   const changed = new Set<() => void>();
@@ -156,7 +149,7 @@ export function frame(): Frame {
     if (!isOver || place.at !== "open" || place.state !== state) {
       return;
     }
-    keep({});
+    where.leave();
     const { waiting, undecided, files, session, stored } = answer;
     const { client } = place;
     const home = homeOf(place.libraries);
@@ -185,7 +178,7 @@ export function frame(): Frame {
     } catch (failure) {
       const { why } = Object(failure);
       if (why === "signing out" || why === "deleted by order") {
-        keep({});
+        where.leave();
         await rest(why === "signing out" ? null : { is: "deleted", lost: noLoss });
       } else {
         shut(failure, why === "another build");
@@ -194,13 +187,14 @@ export function frame(): Frame {
     }
     const state = client.watch({ ask: "state" });
     const libraries = client.watch({ ask: "libraries" });
-    const keepAccount = () => {
-      const account = homeOf(libraries);
-      if (account !== undefined && state.get()?.stored) {
-        keep({ account });
+    const own = () => {
+      const account = "account" in who ? who.account : homeOf(libraries);
+      const answer = state.get();
+      if (account !== undefined && answer !== undefined) {
+        where.enter(account, answer.stored);
       }
     };
-    libraries.subscribe(keepAccount);
+    libraries.subscribe(own);
     state.subscribe(() => heed(state));
     while (state.get() === undefined) {
       const why = client.ended();
@@ -211,7 +205,7 @@ export function frame(): Frame {
       }
       await pause(SOON);
     }
-    keepAccount();
+    own();
     go({ at: "open", client, state, libraries });
     heed(state);
   };
@@ -231,7 +225,10 @@ export function frame(): Frame {
       return;
     }
     const all = await found(api());
-    const { account, isChoosing } = kept();
+    const { account, isChoosing } = where.kept();
+    if (isChoosing) {
+      where.leave(true);
+    }
     const next = all.here.find((one) => all.here.length === 1 || one === account);
     if (next === undefined || login !== null || all.deleted || isChoosing) {
       await rest(login === null ? null : { is: login.why }, all);
@@ -267,7 +264,7 @@ export function frame(): Frame {
       return isReached;
     },
     open: (account) => {
-      keep({ account });
+      where.enter(account, true);
       return orShut(enter({ account }));
     },
     hasCopy: async () => {
@@ -281,7 +278,7 @@ export function frame(): Frame {
     },
     // The browser asks the user first when a save has no answer yet.
     leaveAccount: () => {
-      keep({ isChoosing: true });
+      where.choose();
       location.reload();
     },
   };

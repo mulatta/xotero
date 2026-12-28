@@ -489,6 +489,7 @@ const around: Around = {
   tooOld: false,
   diskFull: false,
   stayed: false,
+  listed: null,
 };
 
 const listed = (db: Db, match: string, scope: Scope = "all", orders: Orders = new Map()) =>

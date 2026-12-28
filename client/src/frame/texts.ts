@@ -64,6 +64,17 @@ export const texts = {
       `${work(lost)} had not reached the server and ${verb(lost, "is", "are")} lost.`,
   },
 
+  lost: {
+    title: "This place is gone",
+    library: "The library of this address is not among yours. This is My library.",
+    collection:
+      "The collection of this address is in the trash or deleted. This is the whole library.",
+    entry: "The entry of this address is in the trash or deleted.",
+    restored: "The entry of this address is no longer in the trash.",
+    outside: "The entry of this address is not in this list.",
+    file: "The file of this address does not open in the reader.",
+  },
+
   sidebar: {
     libraries: "Libraries",
     personal: "My library",

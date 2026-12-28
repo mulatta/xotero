@@ -58,12 +58,13 @@ export async function groupIn(
   owner: string,
   member: string,
   rules: { libraryEditing: string; fileEditing: string },
-): Promise<void> {
+): Promise<string> {
   const groups = await stage.groupsOf(owner);
   const groupID = crypto.randomUUID();
   await groups("POST", "", { groupID, name: "Group of the trial", ...rules });
   const id = await stage.server.sql(`select id from users where username = '${member}'`);
   await groups("PUT", `/${groupID}/members/${id}`, { role: "member" });
+  return groupID;
 }
 
 export class ScreenDevice extends Device {

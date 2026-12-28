@@ -54,6 +54,7 @@ const around: Around = {
   tooOld: false,
   diskFull: false,
   stayed: false,
+  listed: null,
 };
 
 let driver: TestDriver;
@@ -1343,6 +1344,7 @@ describe("the state", () => {
       tooOld: true,
       diskFull: false,
       stayed: false,
+      listed: null,
       session: "none",
       clockWrong: false,
       waiting: 0,
@@ -1475,6 +1477,7 @@ test("the libraries have their rights and the progress of a load", () => {
       skew: 0,
       shown: true,
       whole: true,
+      current: false,
       loading: null,
     },
     {
@@ -1487,6 +1490,7 @@ test("the libraries have their rights and the progress of a load", () => {
       skew: 7,
       shown: false,
       whole: false,
+      current: false,
       loading: { cursor: 40, goal: 90 },
     },
   ]);
@@ -1502,6 +1506,22 @@ test("the libraries have their rights and the progress of a load", () => {
     { shown: true, whole: true, loading: { cursor: 0, goal: null } },
     { state: "lost", shown: false, loading: null, rights: { read: false, records: false } },
   ]);
+});
+
+test("a library is current once its copy holds every change up to the head that the server named", () => {
+  const isCurrent = () => ask({ ask: "libraries" }, { listed: today as DeviceMs })[0]?.current;
+  expect(ask({ ask: "libraries" })[0]?.current).toBe(false);
+  expect(isCurrent()).toBe(true);
+  write((tx) => {
+    tx.run(
+      "update library set head = (select cursor + 2 from copy where copy.library = library.id)",
+    );
+  });
+  expect(isCurrent()).toBe(false);
+  write((tx) => {
+    tx.run("update copy set cursor = cursor + 2");
+  });
+  expect(isCurrent()).toBe(true);
 });
 
 test("a library is whole once the text of every note is on the device", () => {

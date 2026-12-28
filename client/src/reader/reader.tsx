@@ -2,6 +2,7 @@ import {
   type RefObject,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -65,6 +66,7 @@ export function Reading({
   early,
   onClose,
   onDecide,
+  onHold,
 }: ReaderProps & { record: RecordAnswer | null | undefined; title: string; early: Early }) {
   const { opening, again, wanted } = useOpening({ client, library, attachment, record });
   return opening.at === "open" ? (
@@ -82,6 +84,7 @@ export function Reading({
       onReopen={() => again()}
       onClose={onClose}
       onDecide={onDecide}
+      onHold={onHold}
     />
   ) : (
     <BeforePages title={title} onClose={onClose}>
@@ -172,6 +175,7 @@ function Open({
   onReopen,
   onClose,
   onDecide,
+  onHold,
 }: {
   client: Client;
   library: LibraryId;
@@ -185,6 +189,7 @@ function Open({
   onReopen: () => void;
   onClose: () => void;
   onDecide: (() => void) | undefined;
+  onHold: ReaderProps["onHold"];
 }) {
   const [zoom, setZoom] = useState<Zoom>("width");
   const [turn, setTurn] = useState<Turn>(0);
@@ -314,14 +319,26 @@ function Open({
     },
     [queue],
   );
-  const leave = async (go: () => void) => {
+  const mayLeave = async () => {
     await comments.save();
     await queue.settled();
-    if (!comments.isOpen || confirm(texts.notSaved.leave)) {
-      comments.cancel();
+    if (comments.isOpen && !confirm(texts.notSaved.leave)) {
+      return false;
+    }
+    comments.cancel();
+    return true;
+  };
+  const leave = async (go: () => void) => {
+    if (await mayLeave()) {
       go();
     }
   };
+  const held = useRef(mayLeave);
+  held.current = mayLeave;
+  useLayoutEffect(
+    () => onHold?.({ holds: () => comments.isOpen, mayDiscard: () => held.current() }),
+    [onHold, comments],
+  );
   const changes = useMemo<Changes>(() => {
     const change = (draft: Draft | null) => void save(draft === null ? null : [draft]);
     return {

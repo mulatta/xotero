@@ -30,13 +30,14 @@ interface Around {
   readonly sessions: Sessions;
   complain(failure: unknown): void;
   expel(): Promise<void>;
+  listed(): void;
 }
 
 export type Sync = ReturnType<typeof openSync>;
 
 export function openSync(
   { db, isDone, tell, kept }: Store,
-  { line, sessions, complain, expel }: Around,
+  { line, sessions, complain, expel, listed }: Around,
 ) {
   const tracks = new Map<string, Track>();
   let waking: ReturnType<typeof setTimeout> | undefined;
@@ -100,6 +101,9 @@ export function openSync(
       const learnt = learn(db, exchange, track.memory, moment());
       if (exchange.reply.kind === "answer") {
         waiting.forEach((goOn) => goOn());
+        if (track.lane.of === "libraries") {
+          listed();
+        }
       } else {
         waitForGroups.push(...waiting);
       }

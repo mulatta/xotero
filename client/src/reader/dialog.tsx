@@ -18,6 +18,7 @@ export interface ReaderProps {
   readonly attachment: RecordId;
   readonly onClose: () => void;
   readonly onDecide?: (() => void) | undefined;
+  readonly onHold?: (draft: { holds(): boolean; mayDiscard(): Promise<boolean> }) => () => void;
 }
 
 export function Reader({ onClose, ...given }: ReaderProps) {

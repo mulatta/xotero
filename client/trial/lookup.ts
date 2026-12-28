@@ -130,6 +130,11 @@ const foundIn = (tab: Tab) =>
 const leftOut = (tab: Tab) => dialogOf(tab).locator(".left-out li").allInnerTexts();
 const buttonOf = (tab: Tab, name: string) =>
   dialogOf(tab).getByRole("button", { name, exact: true });
+const discard = async (tab: Tab) => {
+  await press(tab, "Cancel");
+  await tab.getByRole("button", { name: "Discard it", exact: true }).click();
+  await dialogOf(tab).waitFor({ state: "hidden" });
+};
 const titlesOf = (tab: Tab) => tab.locator("tr[data-record] .line-title bdi").allInnerTexts();
 const lookupsOf = (device: Device) =>
   device.way.asked.filter((what) => /^POST .*\/(lookup|convert|export)$/.test(what)).length;
@@ -282,7 +287,7 @@ async function identifiers(at: Trial): Promise<void> {
     without,
     "the lines without an added item stay",
   );
-  await press(tab, "Cancel");
+  await discard(tab);
   await synced(tab);
 
   await one.connect(tab, false);
@@ -586,10 +591,9 @@ async function wrongIdentifier(at: Trial): Promise<void> {
   way.cut = null;
 
   await tab.keyboard.press("Escape");
-  await dialogOf(tab).waitFor({ state: "hidden" });
-  await open(tab, byIdentifier);
-  await keeps("after the dialog was closed");
-  await buttonOf(tab, "Look up").click();
+  await tab.getByRole("button", { name: "Go back", exact: true }).click();
+  await keeps("after Escape and Go back");
+  await buttonOf(tab, "Try again").click();
   await says(tab, "2 items found.");
   await at.becomesEqual(() => alertOf(tab).count(), 0, "no trouble is left");
   await at.becomesEqual(() => objects(tab), true, "the tab objects while the dialog holds work");
@@ -621,7 +625,7 @@ async function wrongIdentifier(at: Trial): Promise<void> {
     "doi:10.5555/four\n10.5555/five",
     "the lines that were not looked up stay",
   );
-  await press(tab, "Cancel");
+  await discard(tab);
   await synced(tab);
 }
 
@@ -658,6 +662,14 @@ async function whileItAdds(at: Trial): Promise<void> {
   await says(tab, "1 item found.");
   await buttonOf(tab, "Add 1 item").click();
   await says(tab, "Adding the items");
+  await press(tab, "Cancel");
+  await at.becomesEqual(
+    () => dialogOf(tab).getByText("A save is on its way and may still go through.").count(),
+    1,
+    "Cancel while the items are added says that they may still be added",
+    "look",
+  );
+  await tab.getByRole("button", { name: "Go back", exact: true }).click();
   await fieldOf(tab).fill("10.5555/one\n10.5555/two");
   await dialogOf(tab).waitFor({ state: "hidden", timeout: limits.file });
   await open(tab, byIdentifier);
@@ -666,7 +678,7 @@ async function whileItAdds(at: Trial): Promise<void> {
     "10.5555/two",
     "a line typed during an add stays",
   );
-  await press(tab, "Cancel");
+  await discard(tab);
 }
 
 async function fullDisk(at: Trial): Promise<void> {
@@ -775,7 +787,7 @@ async function withoutService(at: Trial): Promise<void> {
     "10.5555/one\n10.5555/two",
     "the identifiers stay: no service",
   );
-  await press(tab, "Cancel");
+  await discard(tab);
   await open(tab, byFile);
   await chooseFile(tab, text("refs.ris", ris(1)));
   await says(tab, missing);
@@ -851,7 +863,7 @@ async function endedSession(at: Trial): Promise<void> {
   await buttonOf(tab, "Look up").click();
   await says(tab, "You are signed out. Copy what you typed");
   at.equal(await fieldOf(tab).inputValue(), "10.5555/one", "the identifier stays: signed out");
-  await press(tab, "Cancel");
+  await discard(tab);
   await askToExport(tab);
   await says(tab, "You are signed out.");
 }
@@ -878,7 +890,7 @@ async function toRead(at: Trial): Promise<void> {
   await pressAnyway(tab, "Add 1 item");
   await sleep(500);
   at.equal(await fieldOf(tab).inputValue(), "10.5555/one", "the identifier stays: no right");
-  await press(tab, "Cancel");
+  await discard(tab);
   await shows(tab, "A shared book");
   const add = tab.getByRole("button", { name: "New item or file" });
   await at.becomesEqual(() => add.count(), 0, "a library to read has no way to add");
@@ -1091,7 +1103,7 @@ async function pictures(at: Trial): Promise<void> {
   await says(tab, "You are offline.");
   await at.picture(tab, "4-offline");
   await at.device(0).connect(tab, true);
-  await press(tab, "Cancel");
+  await discard(tab);
   await open(tab, byFile);
   await at.picture(tab, "5-file");
   await chooseFile(tab, text("refs.ris", ris(130)));

@@ -12,9 +12,10 @@ import { type Creator, type Dropped, type RecordId, routes } from "../api/genera
 import type { Trouble } from "../host/tab.ts";
 import { clean, plainOf } from "../note/tree.ts";
 import { Button } from "../ui/button.tsx";
-import { Dialog } from "../ui/dialog.tsx";
+import { Dialog, useGuard } from "../ui/dialog.tsx";
 import { sizeOf } from "../ui/format.ts";
 import { shared } from "../ui/texts.ts";
+import type { Texts } from "../ui/typing.ts";
 import {
   type Arrived,
   addFound,
@@ -33,6 +34,8 @@ import { AddFiles } from "./shown.tsx";
 import { texts } from "./texts.ts";
 import { stopsAll, translate, wordsOf } from "./trouble.ts";
 import { useIsOpen, useStay, useTrouble } from "./waiting.ts";
+
+const untyped = { isOpen: false, cancel: () => {} };
 
 const MOST = 100;
 const FEW = 5;
@@ -141,8 +144,10 @@ function IncomingDialog({
   onFiles,
   children,
   preview,
+  written = untyped,
 }: Adding & {
   title: string;
+  written?: Pick<Texts, "isOpen" | "cancel">;
   onStored?: (stored: ReadonlySet<Incoming>) => void;
   items: readonly Incoming[];
   dropped: readonly Dropped[];
@@ -159,6 +164,7 @@ function IncomingDialog({
   const isOpen = useIsOpen();
   const [stored, setStored] = useState<ReadonlySet<Incoming>>(new Set());
   const [isAdding, setIsAdding] = useState(false);
+  const guard = useGuard(written, isAdding, close);
   const [why, setWhy] = useState<string | null>(null);
   const [isDropping, setIsDropping] = useState(false);
   const canAdd = row.rights.records;
@@ -195,9 +201,10 @@ function IncomingDialog({
     <Dialog
       title={title}
       onClose={close}
+      guard={guard}
       actions={
         <>
-          <Button variant="outline" onClick={close}>
+          <Button variant="outline" onClick={() => void guard.close()}>
             {ask.cancel}
           </Button>
           <Button aria-disabled={!canStore} onClick={() => void add()}>
@@ -269,7 +276,14 @@ export function AddByIdentifier({ typed, ...adding }: Adding & { typed: RefObjec
   const [text, setText] = useState(typed.current);
   const [answers, setAnswers] = useState<ReadonlyMap<string, Answered>>(new Map());
   const [asking, setAsking] = useState<{ n: number; all: number } | null>(null);
-  useStay(text.trim() !== "");
+  const isTyped = text.trim() !== "";
+  useStay(isTyped);
+  const written = {
+    isOpen: isTyped,
+    cancel: () => {
+      typed.current = "";
+    },
+  };
   const identifiers = useMemo(() => identifiersOf(text), [text]);
   const arrived = useMemo(
     () => identifiers.map((one) => answers.get(one)).filter(isFound),
@@ -303,6 +317,7 @@ export function AddByIdentifier({ typed, ...adding }: Adding & { typed: RefObjec
   return (
     <IncomingDialog
       {...adding}
+      written={written}
       title={incoming.byIdentifier}
       onStored={(stored) => {
         typed.current = linesWithout(typed.current, (one) => {

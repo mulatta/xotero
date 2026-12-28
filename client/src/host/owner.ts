@@ -405,6 +405,7 @@ function own(place: Place, setting: Setting): Owner {
 
   let persistent = false;
   let online = around().online;
+  let listed: DeviceMs | null = null;
   let daysLeft: number | undefined;
   const answerTo = <Q extends Question>(question: Q): Answer<Q> => {
     const now = Date.now() as DeviceMs;
@@ -416,6 +417,7 @@ function own(place: Place, setting: Setting): Owner {
       tooOld: sessions.isTooOld,
       diskFull: room.isFull,
       stayed: exit.stayed,
+      listed,
     };
     return db.look((look) => answer<Question>(look, question, orders, found)) as Answer<Q>;
   };
@@ -473,6 +475,10 @@ function own(place: Place, setting: Setting): Owner {
     sessions,
     complain,
     expel: () => exit.expel(),
+    listed: () => {
+      listed = Date.now() as DeviceMs;
+      tellState();
+    },
   });
   const exit = openExit(store, {
     place,

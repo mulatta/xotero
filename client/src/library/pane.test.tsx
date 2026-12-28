@@ -1,4 +1,3 @@
-import type { ReactElement, ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, test } from "vitest";
 import type { LibraryId, RecordId } from "../api/generated.ts";
@@ -241,11 +240,10 @@ describe("a wish to open an entry", () => {
       querySelector: () => (hasField ? field : null),
       focus: () => seen.push("the entry"),
     } as unknown as HTMLElement;
-    const opened = (node: ReactNode) => (node as ReactElement<{ attachment: string }>).props;
     const desk = {
       client: { watch: () => file },
       row: { library, rights: { readFiles: true } },
-      dialog: (node: ReactNode) => seen.push(`the file ${opened(node).attachment}`),
+      read: (attachment: string) => seen.push(`the file ${attachment}`),
     } as unknown as Desk;
     const end = () => seen.push("the end");
     const { wish, hear } = opening(beta, isStill, place.get);

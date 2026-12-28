@@ -5,6 +5,7 @@ import type { StateAnswer } from "../core/read/state.ts";
 import type { Accounts, Login } from "../host/accounts.ts";
 import type { AccountDir } from "../host/disk.ts";
 import type { Client } from "../host/tab.ts";
+import { type Here, home, here } from "../ui/address.ts";
 import { calm, watchPresses } from "../ui/press.ts";
 import { type Frame, frame, type Place } from "./place.ts";
 
@@ -25,6 +26,8 @@ const [one, two] = ["one", "two"] as string[] as [AccountDir, AccountDir];
 const tokens = { accessToken: "xoa", remember: true } as unknown as Tokens;
 
 let kept: unknown;
+let url: string;
+let page: Here;
 let storage: () => Promise<unknown>;
 let state: ReturnType<typeof live<StateAnswer>>;
 let ended: ReturnType<Client["ended"]>;
@@ -39,6 +42,7 @@ const device = (found: Partial<Accounts>, login: Login | null = null) => {
 
 beforeEach(() => {
   kept = null;
+  url = "/";
   ended = null;
   staying = live(0);
   storage = async () => ({});
@@ -58,10 +62,24 @@ beforeEach(() => {
     get state() {
       return kept;
     },
-    replaceState: (given: unknown) => {
+    replaceState: (given: unknown, _: string, next?: string) => {
       kept = given;
+      url = next ?? url;
+    },
+    pushState: (given: unknown, _: string, next: string) => {
+      kept = given;
+      url = next;
     },
   });
+  vi.stubGlobal("location", place());
+  vi.stubGlobal("addEventListener", () => {});
+});
+const place = (more: object = {}) => ({
+  ...more,
+  pathname: "/",
+  get search() {
+    return new URL(url, "https://xotero.example").search;
+  },
 });
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -69,7 +87,8 @@ afterEach(() => {
 });
 
 async function begun(): Promise<Frame> {
-  const shown = frame();
+  page = here();
+  const shown = frame(page);
   await shown.begin();
   return shown;
 }
@@ -107,16 +126,53 @@ describe("the start", () => {
     expect(opened()).toEqual([{ account: two }, { account: two }]);
   });
 
-  test("asks for the account after the user left the only one", async () => {
+  test("asks for the account after the user left the only one, and keeps the place until then", async () => {
     const reload = vi.fn();
-    vi.stubGlobal("location", { reload });
+    vi.stubGlobal("location", place({ reload }));
     device({ here: [one] });
-    (await begun()).leaveAccount();
+    url = "/?in=trash";
+    const left = await begun();
+    left.leaveAccount();
     expect(reload).toHaveBeenCalled();
+    expect(url).toBe("/?in=trash");
+    expect(page.get().address).toEqual({ ...home(null), spot: "trash" });
     const shown = await begun();
     expect(shown.place.get()).toEqual({ at: "choose", news: null, here: [one] });
+    expect(url).toBe("/");
     await shown.open(one);
     expect((await begun()).place.get()).toMatchObject({ at: "open" });
+  });
+
+  test("keeps the place of the page and of its steps when it remembers the account", async () => {
+    device({ here: [one] });
+    url = "/?in=trash";
+    kept = { n: 2 };
+    await begun();
+    expect(kept).toEqual({ n: 2, account: one });
+    expect(url).toBe("/?in=trash");
+  });
+
+  test("opens the only stored account at its first place after a reload of a tab without the box", async () => {
+    device({ here: [one] });
+    url = "/?in=trash";
+    kept = { n: 2, account: "tab" };
+    await begun();
+    expect(page.get().address).toEqual(home(null));
+    expect(url).toBe("/");
+  });
+
+  test("opens the next account at its first place after a sign-out in the same tab", async () => {
+    state = live(stateWith({ stored: false }));
+    device({}, { tokens });
+    const shown = await begun();
+    page.go({ ...home(null), spot: "trash" });
+    device({ here: [one] });
+    state.set(stateWith({ session: "none", stored: false }));
+    await vi.waitFor(() => expect(shown.place.get()).toMatchObject({ at: "choose" }));
+    expect(page.get().address).toEqual(home(null));
+    expect(url).toBe("/");
+    await shown.open(one);
+    expect(page.get().address).toEqual(home(null));
   });
 
   test("opens the account of a login, and opens it again after a reload", async () => {
@@ -225,7 +281,7 @@ describe("an account that does not open", () => {
       throw Object.assign(new Error("over"), { why: "signing out" });
     });
     expect((await begun()).place.get()).toEqual({ at: "sign in", news: null, canStore: true });
-    expect(kept).toEqual({});
+    expect(kept).toEqual({ n: 0 });
   });
 
   test("because a newer build runs says so", async () => {
@@ -286,11 +342,13 @@ describe("the end of an open account", () => {
   };
 
   test("by a sign-out", async () => {
+    url = "/?in=trash";
     expect(await ending({ session: "none" })).toMatchObject({ news: { is: "signed out" } });
+    expect(url).toBe("/");
     expect(await ending({ session: "none", stored: false })).toMatchObject({
       news: { is: "signed out of the tab" },
     });
-    expect(kept).toEqual({});
+    expect(kept).toEqual({ n: 0 });
   });
 
   test("by a sign-out shows the sign-in at once and counts the tabs that say later that they stay", async () => {

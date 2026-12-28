@@ -11,6 +11,7 @@ export interface Around {
   readonly tooOld: boolean;
   readonly diskFull: boolean;
   readonly stayed: boolean;
+  readonly listed: DeviceMs | null;
 }
 
 export interface Kept {

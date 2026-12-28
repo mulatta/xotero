@@ -62,6 +62,7 @@ interface Dialog {
 export interface Tab extends Pick<Locator, "getByRole" | "getByLabel" | "getByText" | "locator"> {
   goto(url: string): Promise<unknown>;
   goBack(): Promise<unknown>;
+  goForward(): Promise<unknown>;
   reload(): Promise<unknown>;
   evaluate<R, A = undefined>(work: (given: A) => R, given?: A): Promise<Awaited<R>>;
   waitForFunction(work: () => boolean): Promise<unknown>;

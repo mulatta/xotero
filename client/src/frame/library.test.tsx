@@ -7,6 +7,7 @@ import type { StateAnswer } from "../core/read/state.ts";
 import { rightsOf, type Team } from "../core/rights.ts";
 import type { Client } from "../host/tab.ts";
 import { lateLibrary } from "./content.tsx";
+import { type Here, home } from "../ui/address.ts";
 import { Library } from "./library.tsx";
 import { expectsList, isUnprotected, noticesOf, type Situation, summaryOf } from "./notices.ts";
 import type { Frame } from "./place.ts";
@@ -238,8 +239,10 @@ function shown(
     libraries: live(rows),
   } as const;
   const updates = { stage: live(update), hasFiles: live(hasFiles) } as unknown as Updates;
+  const shown = live({ address: home(null), arrival: 1, since: 0 });
+  const here = { ...shown, lost: live(null) } as unknown as Here;
   return renderToStaticMarkup(
-    <Library place={place} frame={{} as unknown as Frame} updates={updates} />,
+    <Library place={place} frame={{} as unknown as Frame} here={here} updates={updates} />,
   );
 }
 const buttons = (html: string) =>

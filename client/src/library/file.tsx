@@ -39,7 +39,7 @@ function whyClosed(opened: Opened): string | null {
     : (known[opened.why] ?? shared.notOpened.over);
 }
 
-const PDF = "application/pdf";
+export const PDF = "application/pdf";
 
 export async function paperOf(
   { client, row }: Pick<Desk, "client" | "row">,
@@ -62,12 +62,20 @@ export async function paperOf(
   return null;
 }
 
-export const reading = (attachment: RecordId, opener: HTMLElement | null) => (
-  <Reading key={attachment} attachment={attachment} opener={opener} />
+export const reading = (attachment: RecordId, opener: HTMLElement | null, onClose: () => void) => (
+  <Reading key={attachment} attachment={attachment} opener={opener} onClose={onClose} />
 );
 
-function Reading({ attachment, opener }: { attachment: RecordId; opener: HTMLElement | null }) {
-  const { client, row, close, toList, decide } = useDesk();
+function Reading({
+  attachment,
+  opener,
+  onClose,
+}: {
+  attachment: RecordId;
+  opener: HTMLElement | null;
+  onClose: () => void;
+}) {
+  const { client, row, toList, decide, hold } = useDesk();
   useEffect(
     () => () => {
       if (opener?.isConnected) {
@@ -83,14 +91,15 @@ function Reading({ attachment, opener }: { attachment: RecordId; opener: HTMLEle
       client={client}
       library={row.library}
       attachment={attachment}
-      onClose={close}
+      onClose={onClose}
       onDecide={() => decide(attachment)}
+      onHold={hold}
     />
   );
 }
 
 function Bytes({ answer, title }: { answer: Attachment; title: string }) {
-  const { client, row, dialog } = useDesk();
+  const { client, row, read } = useDesk();
   const { file: said } = texts;
   const [why, setWhy] = useState<string | null>(null);
   const [isBusy, setIsBusy] = useState(false);
@@ -125,7 +134,7 @@ function Bytes({ answer, title }: { answer: Attachment; title: string }) {
               type="button"
               className="text-button"
               aria-label={said.openOf(title)}
-              onClick={({ currentTarget }) => dialog(reading(attachment, currentTarget))}
+              onClick={({ currentTarget }) => read(attachment, currentTarget)}
             >
               {said.open}
             </button>

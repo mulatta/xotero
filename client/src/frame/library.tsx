@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import type { LibraryId, RecordId } from "../api/generated.ts";
 import type { LibraryRow } from "../core/read/libraries.ts";
 import { useKeptFocus } from "../library/focus.ts";
+import { type Here, home, placeOf, remember } from "../ui/address.ts";
 import { Alert } from "../ui/alert.tsx";
 import { Button } from "../ui/button.tsx";
 import { useAnswer, useLive } from "../ui/live.ts";
@@ -53,10 +54,12 @@ function useTime(ms: number): boolean {
 export function Library({
   place: { client, state: liveState, libraries: liveLibraries },
   frame,
+  here,
   updates,
 }: {
   place: Extract<Place, { at: "open" }>;
   frame: Frame;
+  here: Here;
   updates: Updates;
 }) {
   const state = useLive(liveState);
@@ -71,8 +74,30 @@ export function Library({
   const isReady = hasFiles && listed && isWhole(listed);
   const [wasReady, setWasReady] = useState(false);
   useEffect(() => setWasReady((before) => before || isReady === true), [isReady]);
-  const [picked, setPicked] = useState<LibraryId | "decide" | null>(null);
-  const row = rows.find(({ library }) => library === picked) ?? rows[0];
+  const { address, arrival, since } = useSyncExternalStore(here.subscribe, here.get, here.get);
+  const isDeciding = address.at === "decide";
+  const wanted = address.at === "library" ? address.library : null;
+  const first = rows.find(({ kind }) => kind === "personal") ?? rows[0];
+  const row = wanted === null ? first : rows.find(({ library }) => library === wanted);
+  const known = all.find(({ library }) => library === wanted);
+  const isListedSince = (state?.listed ?? 0) >= since;
+  const isGone = known !== undefined && row === undefined && isListedSince;
+  const isUnknown = known === undefined && all.length > 0 && isListedSince;
+  const checked = useRef(0);
+  const onScreen = useRef<LibraryId | null>(null);
+  useEffect(() => {
+    if (row !== undefined) {
+      checked.current = arrival;
+      onScreen.current = row.library;
+      if (address.at === "library") {
+        remember(row.library, address);
+      }
+    } else if (wanted !== null && (isGone || (isUnknown && checked.current !== arrival))) {
+      checked.current = arrival;
+      here.fix(home(null), onScreen.current === wanted ? undefined : "library");
+    }
+  }, [address, arrival, row, wanted, isGone, isUnknown, here]);
+  const lost = useSyncExternalStore(here.lost.subscribe, here.lost.get, here.lost.get) ?? null;
   const [isListed, setIsListed] = useState(false);
   const onListed = useCallback(() => setIsListed(true), []);
   const isStored = state?.stored === true;
@@ -84,7 +109,7 @@ export function Library({
   const [from, setFrom] = useState<RecordId | null | undefined>(undefined);
   const decide = (file?: RecordId | null) => {
     setFrom(file);
-    setPicked("decide");
+    here.go({ at: "decide" });
   };
   const [hidden, setHidden] = useState<readonly string[]>([]);
   const [side, setSide] = useState<Element | null>(null);
@@ -132,7 +157,7 @@ export function Library({
   const mayLoseCopy = isUnprotected(situation);
   const isLoading = rows.some(({ loading }) => loading !== null);
   const summary = summaryOf(situation, isLoading);
-  const isDeciding = picked === "decide";
+  const lostId = `lost ${arrival}`;
   const { sidebar, content, sync, notices, name, groups } = texts;
   const managed = rows.find(({ library, kind }) => library === group && kind === "group");
   const heading = isDeciding ? sidebar.decide : row === undefined ? name : nameOf(row);
@@ -153,7 +178,12 @@ export function Library({
                       type="button"
                       className="entry-button"
                       aria-current={!isDeciding && each === row ? "page" : undefined}
-                      onClick={() => setPicked(each.library)}
+                      onClick={() =>
+                        here.go({
+                          ...placeOf(each.library),
+                          library: each.kind === "personal" ? null : each.library,
+                        })
+                      }
                     >
                       <span>{nameOf(each)}</span>
                       {about !== null && <span className="about">{about}</span>}
@@ -259,6 +289,23 @@ export function Library({
             <p>{groups.goneText}</p>
           </Alert>
         ))}
+        {lost !== null && !hidden.includes(lostId) && (
+          <Alert
+            tone="plain"
+            title={texts.lost.title}
+            actions={
+              <Button
+                variant="ghost"
+                aria-label={`${notices.hide}: ${texts.lost.title}`}
+                onClick={() => setHidden([...hidden, lostId])}
+              >
+                {notices.hide}
+              </Button>
+            }
+          >
+            <p>{texts.lost[lost]}</p>
+          </Alert>
+        )}
         {noticesOf(situation)
           .filter(({ id }) => !hidden.includes(id))
           .map(({ id, tone, title, text, action, canHide }) => (
@@ -301,12 +348,15 @@ export function Library({
           ))}
         {isDeciding ? (
           <Decide client={client} rows={all} nameOf={nameOf} from={from} />
-        ) : row === undefined ? (
+        ) : row === undefined || address.at !== "library" ? (
           <p className="empty">{content.loading}</p>
         ) : (
           <Content
             client={client}
             row={row}
+            here={here}
+            address={address}
+            arrival={arrival}
             side={side}
             onDecide={(file) => decide(file ?? null)}
             onListed={onListed}
@@ -339,7 +389,7 @@ export function Library({
           rows={all}
           kept={creation}
           onMade={(made) => {
-            setPicked(made);
+            here.go(home(made));
             setGroup(null);
           }}
           onClose={() => setGroup(null)}

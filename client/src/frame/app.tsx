@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import type { Here } from "../ui/address.ts";
 import { Alert } from "../ui/alert.tsx";
 import { Button } from "../ui/button.tsx";
 import { useLive } from "../ui/live.ts";
@@ -23,13 +24,13 @@ function Entry({ place, frame }: { place: Exclude<Place, { at: "open" }>; frame:
   }
 }
 
-export function App({ frame, updates }: { frame: Frame; updates: Updates }) {
+export function App({ frame, here, updates }: { frame: Frame; here: Here; updates: Updates }) {
   const place: Place = useLive(frame.place) ?? { at: "starting" };
   const stage = useLive(updates.stage);
   useEffect(() => updates.start(), [updates]);
 
   if (place.at === "open") {
-    return <Library place={place} frame={frame} updates={updates} />;
+    return <Library place={place} frame={frame} here={here} updates={updates} />;
   }
   const { update, late } = texts.notices;
   return (

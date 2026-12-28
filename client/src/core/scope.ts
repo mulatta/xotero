@@ -11,6 +11,8 @@ export type Scope =
   | { readonly collection: RecordId }
   | { readonly records: readonly RecordId[] };
 
+export type Spot = Exclude<Scope, { readonly records: readonly RecordId[] }>;
+
 export interface Order {
   readonly library: LibraryId;
   readonly scope: Scope;

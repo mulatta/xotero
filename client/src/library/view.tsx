@@ -3,8 +3,9 @@ import { createPortal } from "react-dom";
 import { itemTypes, limits, type RecordId } from "../api/generated.ts";
 import type { Chosen } from "../core/read/chosen.ts";
 import type { LibraryRow } from "../core/read/libraries.ts";
-import type { Scope } from "../core/scope.ts";
+import type { Spot } from "../core/scope.ts";
 import type { Client, Found } from "../host/tab.ts";
+import { format, type Here, type InLibrary } from "../ui/address.ts";
 import { Button } from "../ui/button.tsx";
 import { untilInput } from "../ui/inputs.ts";
 import { useAnswer } from "../ui/live.ts";
@@ -12,8 +13,9 @@ import { type Choice, Menu, MenuButton, type Point } from "../ui/menu.tsx";
 import { afterPress } from "../ui/press.ts";
 import { shared } from "../ui/texts.ts";
 import { textsOf } from "../ui/typing.ts";
+import { lostIn, nearest } from "./arrival.ts";
 import { ask } from "./ask.ts";
-import { type Desk, DeskProvider } from "./desk.ts";
+import { type Desk, DeskProvider, type Draft } from "./desk.ts";
 import { LinkDialog, PickCollection, PurgeDialog, SureDialog } from "./dialogs.tsx";
 import {
   addFiles,
@@ -25,6 +27,7 @@ import {
   told,
   trash,
 } from "./edits.ts";
+import { reading } from "./file.tsx";
 import { AddByIdentifier, AddFromFile, type Adding } from "./incoming.tsx";
 import { lateReader } from "../reader/dialog.tsx";
 import { chosenOf, List, type Order, orderOf, type Sort, useChosen, useOrder } from "./list.tsx";
@@ -38,6 +41,7 @@ import {
   nothing,
   only,
   type Selection,
+  soleOf,
   type Wish,
   writing,
 } from "../ui/selection.ts";
@@ -48,7 +52,6 @@ const MESSAGE = 8_000;
 const PURGED = 5_000;
 
 interface Look {
-  readonly scope: Scope;
   readonly tags: readonly string[];
   readonly match: string;
   readonly sort: Sort;
@@ -60,10 +63,16 @@ interface InFiles {
   readonly found: Found | null;
 }
 
+interface Left {
+  readonly from: InLibrary;
+  readonly to: string;
+  readonly isStill: () => boolean;
+}
+
 type Act = Choice & { readonly icon?: "trash" | "restore" };
 type Work = (picked: Selection, chosen: readonly Chosen[]) => unknown;
 
-const first: Look = { scope: "all", tags: [], match: "", sort: "title", down: false };
+const first: Look = { tags: [], match: "", sort: "title", down: false };
 const encoder = new TextEncoder();
 
 function useMessage(): readonly [ReactNode, (said: ReactNode) => void] {
@@ -82,15 +91,24 @@ function useMessage(): readonly [ReactNode, (said: ReactNode) => void] {
   return [message, setMessage];
 }
 
+const selectionOf = (entry: RecordId | null): Selection =>
+  entry === null ? nothing : only({ record: entry, index: -1 });
+
 export function LibraryView({
   client,
   row,
+  here,
+  address,
+  arrival,
   side,
   onDecide,
   onListed,
 }: {
   client: Client;
   row: LibraryRow;
+  here: Here;
+  address: InLibrary;
+  arrival: number;
   side: Element | null;
   onDecide: (file?: RecordId) => void;
   onListed: () => void;
@@ -102,7 +120,19 @@ export function LibraryView({
   const [look, setLook] = useState(first);
   const [typedWords, setTypedWords] = useState("");
   const [inFiles, setInFiles] = useState<InFiles | null>(null);
+  const { spot, files } = address;
+  const unfilter = () => {
+    setTypedWords("");
+    setLook((now) => ({ ...now, match: "", tags: [] }));
+  };
+  const spotKey = JSON.stringify(spot);
+  const [lookAt, setLookAt] = useState(spotKey);
+  if (lookAt !== spotKey) {
+    setLookAt(spotKey);
+    unfilter();
+  }
   const [selection, setSelection] = useState<Selection>(nothing);
+  const awaited = useRef(address.entry);
   const latest = useRef(selection);
   latest.current = selection;
   const [dialog, showDialog] = useState<ReactNode>(null);
@@ -128,9 +158,11 @@ export function LibraryView({
   const heading = useId();
   const collections = useAnswer(client, { ask: "collections", library }) ?? [];
   const typed = textsOf(client, library);
+  const state = useAnswer(client, { ask: "state" });
 
-  const found = inFiles?.found?.attachments ?? null;
-  const wanted: Order = orderOf(library, found === null ? look.scope : { records: found }, {
+  const searched = inFiles?.words === files ? inFiles : null;
+  const found = searched?.found?.attachments ?? null;
+  const wanted: Order = orderOf(library, found === null ? spot : { records: found }, {
     tags: found === null ? look.tags : [],
     match: found === null ? look.match : "",
     sort: look.sort,
@@ -152,19 +184,183 @@ export function LibraryView({
   const toList = () => {
     setTimeout(() => grid.current?.focus({ preventScroll: true }));
   };
+  const ours = (): InLibrary | null => {
+    const now = here.get().address;
+    return now.at === "library" && now.library === address.library ? now : null;
+  };
   const change = (next: Partial<Look>) => {
     setLook({ ...look, ...next });
-    setInFiles(null);
-  };
-  const go = (scope: Scope) => {
-    setSelection(nothing);
-    const isElsewhere = found !== null || JSON.stringify(scope) !== JSON.stringify(look.scope);
-    if (isElsewhere) {
-      setTypedWords("");
+    const now = ours();
+    if (now?.files != null) {
+      here.fix({ ...now, files: null });
     }
-    change(isElsewhere ? { scope, match: "", tags: [] } : {});
   };
-  const show = (record: RecordId) => setSelection(only({ record, index: -1 }));
+  const goTo = (more: Partial<InLibrary>) => {
+    const now = ours();
+    if (now !== null) {
+      here.go({ ...now, ...more });
+    }
+  };
+  const go = (scope: Spot) => {
+    setSelection(nothing);
+    if (found !== null) {
+      unfilter();
+    }
+    goTo({ spot: scope, files: null, entry: null, reading: null });
+  };
+  const lookInFiles = async (words: string) => {
+    setInFiles({ words, found: null });
+    const answer = await client.search(library, words);
+    setInFiles((now) =>
+      now?.words === words && now.found === null ? { words, found: answer } : now,
+    );
+  };
+  useEffect(() => {
+    if (files !== null && inFiles?.words !== files) {
+      void lookInFiles(files);
+    }
+  }, [files]);
+  const opener = useRef<HTMLElement | null>(null);
+  const [readable, setReadable] = useState<RecordId | null>(null);
+  const read = (attachment: RecordId, from: HTMLElement | null) => {
+    opener.current = from;
+    setReadable(attachment);
+    goTo({ reading: attachment });
+  };
+  const closeReader = () => {
+    setReadable(null);
+    const now = ours();
+    if (now !== null) {
+      here.back({ ...now, reading: null });
+    }
+  };
+  const sole = soleOf(shown);
+  useEffect(() => {
+    const now = ours();
+    if (now === null || (awaited.current !== null && sole === null)) {
+      return;
+    }
+    awaited.current = null;
+    if (now.entry !== sole) {
+      here.fix({ ...now, entry: sole, files: sole && !found ? null : now.files });
+    }
+  }, [sole]);
+  const checked = useRef(0);
+  const spotNow = JSON.stringify([spot, files]);
+  const spotBefore = useRef(spotNow);
+  useEffect(() => {
+    setMenu(null);
+    const isKept =
+      address.entry !== null && sole === address.entry && spotBefore.current === spotNow;
+    awaited.current = isKept ? null : address.entry;
+    if (!isKept) {
+      setSelection(nothing);
+    }
+    if (files !== null) {
+      setTypedWords(files);
+      setLook((now) => ({ ...now, match: files }));
+    }
+    if (address.reading !== readable) {
+      setReadable(null);
+    }
+  }, [arrival]);
+  useEffect(() => {
+    spotBefore.current = spotNow;
+  });
+  const place = typeof spot === "object" ? spot.collection : null;
+  const isSure = files === null || found !== null;
+  const held = useRef<Draft | null>(null);
+  const mayLeave = () => !held.current?.holds() || held.current.mayDiscard();
+  useEffect(() => here.hold(mayLeave), [here]);
+  const left = useRef<Left | null>(null);
+  const aim = left.current?.to === format(address) ? left.current.from : address;
+  const aimed = typeof aim.spot === "object" ? aim.spot.collection : null;
+  const isInTree = collections.some(({ record }) => record === aimed);
+  const watched = [aim.entry, aim.reading].filter((record) => record !== null);
+  const cells = useAnswer(client, { ask: "cell", library, records: watched, cell: "trashed" });
+  const fates = `${watched}|${JSON.stringify(cells)}|${isInTree}`;
+  const seen = useRef(fates);
+  const isFree = dialog === null;
+  useEffect(() => {
+    const isFirst = checked.current !== arrival;
+    if (!isFirst && !isFree) {
+      return;
+    }
+    const isChanged = seen.current !== fates && cells !== undefined;
+    seen.current = fates;
+    if (isFirst ? !isSure : !isChanged) {
+      return;
+    }
+    const isCurrent = row.current;
+    const lostOf = (target: InLibrary, isListed: (entry: RecordId) => Promise<boolean>) =>
+      lostIn(
+        target,
+        ask(client, { ask: "collections", library }),
+        (record) => ask(client, { ask: "record", library, record }),
+        row.rights.readFiles,
+        isListed,
+      );
+    void lostOf(
+      address,
+      async (record) =>
+        (!isFirst && address.reading === null) ||
+        (await ask(client, { ask: "place", ...wanted, record })) !== null,
+    ).then(async (lost) => {
+      const isOpening = checked.current !== arrival;
+      if (here.get().arrival !== arrival || (isOpening && lost !== null && !isCurrent)) {
+        return;
+      }
+      checked.current = arrival;
+      const now = ours();
+      const next = now === null || lost === null ? null : nearest(now, lost, address);
+      const isBack = now !== null && left.current?.to === format(now) && left.current.isStill();
+      const back = isBack ? left.current : null;
+      if (next !== null) {
+        if (next.reading === now?.reading || (await mayLeave())) {
+          if (!isOpening && now !== null) {
+            left.current = { from: back?.from ?? now, to: format(next), isStill: untilInput() };
+          }
+          here.fix(next, lost ?? undefined);
+        }
+        return;
+      }
+      if (!isOpening) {
+        if (back === null) {
+          left.current = null;
+        } else if ((await lostOf(back.from, async () => true)) === null) {
+          if (left.current === back && back.isStill() && here.get().arrival === arrival) {
+            left.current = null;
+            here.fix(back.from, null);
+          }
+        }
+        return;
+      }
+      const isAwaited = awaited.current !== null;
+      awaited.current = null;
+      const { entry, reading } = address;
+      if (lost !== null || now?.entry !== entry || now.spot !== spot) {
+        return;
+      }
+      if (isAwaited) {
+        setSelection(selectionOf(entry));
+      }
+      if (reading !== null && now.reading === reading) {
+        opener.current = null;
+        setReadable(reading);
+      }
+    });
+  }, [arrival, fates, isSure, row.current, isFree]);
+  const toEntry = (record: RecordId, isAway: (spot: Spot) => boolean) => {
+    unfilter();
+    const now = ours();
+    if (now !== null) {
+      const spot = isAway(now.spot) ? "all" : now.spot;
+      if (spot !== now.spot || now.files !== null) {
+        here.go({ ...now, spot, files: null, entry: record, reading: null });
+      }
+    }
+    setSelection(selectionOf(record));
+  };
   const desk: Desk = useMemo(
     () => ({
       client,
@@ -175,25 +371,30 @@ export function LibraryView({
       hasDialog: () => opened.current !== null,
       menu: (at, label, choices) => setMenu({ at, label, choices }),
       say,
-      show,
+      read,
+      show: (record) => toEntry(record, () => true),
       toList,
       decide: onDecide,
+      hold: (draft) => {
+        held.current = draft;
+        return () => {
+          held.current = null;
+        };
+      },
     }),
     [client, row, typed, say, onDecide],
   );
 
-  const inTrash = found === null && look.scope === "trash";
-  const place =
-    typeof look.scope === "object" && "collection" in look.scope ? look.scope.collection : null;
+  const inTrash = found === null && spot === "trash";
   const shelf = found === null ? place : null;
   const shelfName = collections.find(({ record }) => record === shelf)?.name;
   const { side: sides, act, search, list } = texts;
   const label =
-    found !== null && inFiles !== null
-      ? search.found(total ?? 0, inFiles.words)
-      : look.scope === "unfiled"
+    found !== null && searched !== null
+      ? search.found(total ?? 0, searched.words)
+      : spot === "unfiled"
         ? sides.unfiled
-        : look.scope === "trash"
+        : spot === "trash"
           ? sides.trash
           : shelf === null
             ? sides.all
@@ -349,13 +550,7 @@ export function LibraryView({
     if (!isStill()) {
       return;
     }
-    setTypedWords("");
-    setLook((now) => {
-      const isHere = now.scope !== "trash" && (isItem || typeof now.scope === "string");
-      return { ...now, scope: isHere ? now.scope : "all", match: "", tags: [] };
-    });
-    setInFiles(null);
-    show(record);
+    toEntry(record, (spot) => spot === "trash" || (!isItem && typeof spot === "object"));
     if (isWrite) {
       want(writing(record, isStill));
     }
@@ -432,8 +627,8 @@ export function LibraryView({
         ),
     },
   ];
-  const isSearching = inFiles !== null && inFiles.found === null;
-  const searchFiles = async () => {
+  const isSearching = files !== null && !searched?.found;
+  const searchFiles = () => {
     const words = typedWords.trim();
     if (isSearching) {
       return;
@@ -444,16 +639,12 @@ export function LibraryView({
       return;
     }
     say(null);
-    setInFiles({ words, found: null });
-    const answer = await client.search(library, words);
-    setInFiles((now) =>
-      now?.words === words && now.found === null ? { words, found: answer } : now,
-    );
-    if (answer.attachments !== null) {
+    if (words !== files) {
       setSelection(nothing);
+      goTo({ files: words, entry: null, reading: null });
     }
+    void lookInFiles(words);
   };
-  const state = useAnswer(client, { ask: "state" });
   const isOnlyHere = state?.stored === false && !isBusy;
   useEffect(() => {
     if (isOnlyHere) {
@@ -462,16 +653,16 @@ export function LibraryView({
     }
   }, [isOnlyHere]);
   const whyNoFiles = (): string | null => {
-    if (inFiles?.found?.attachments !== null) {
+    if (searched?.found?.attachments !== null) {
       return null;
     }
-    const { why } = inFiles.found;
+    const { why } = searched.found;
     if (why === "not reached" && state?.online === false) {
       return search.offline;
     }
     return why in search ? search[why as "slow"] : search.stopped;
   };
-  const refusal = inFiles === null ? null : whyNoFiles();
+  const refusal = whyNoFiles();
   const isNarrowed = look.match.trim() !== "" || look.tags.length > 0;
   const { empty } = list;
   const nothingHere =
@@ -479,7 +670,7 @@ export function LibraryView({
       ? empty.narrowed
       : shelf !== null
         ? empty.collection
-        : empty[look.scope as "all" | "unfiled" | "trash"];
+        : empty[spot as "all" | "unfiled" | "trash"];
 
   const isFiles = (event: DragEvent) => event.dataTransfer.types.includes("Files");
   const canDrop = (event: DragEvent) => canFile && !inTrash && isFiles(event);
@@ -489,7 +680,7 @@ export function LibraryView({
         createPortal(
           <Side
             collections={collections}
-            scope={found === null ? look.scope : null}
+            scope={found === null ? spot : null}
             tags={look.tags}
             onScope={go}
             onTags={(tags) => change({ tags })}
@@ -512,7 +703,7 @@ export function LibraryView({
               <Button
                 variant="outline"
                 onClick={() => {
-                  setInFiles(null);
+                  goTo({ files: null });
                   toList();
                 }}
               >
@@ -530,7 +721,7 @@ export function LibraryView({
                 className="search"
                 onSubmit={(event) => {
                   event.preventDefault();
-                  void searchFiles();
+                  searchFiles();
                 }}
               >
                 <input
@@ -586,7 +777,7 @@ export function LibraryView({
               {refusal}
             </p>
           )}
-          {found !== null && inFiles?.found?.attachments !== null && inFiles?.found?.more && (
+          {found !== null && searched?.found?.attachments !== null && searched?.found?.more && (
             <p className="refusal" role="status">
               {search.more}
             </p>
@@ -675,6 +866,9 @@ export function LibraryView({
           />
         )}
       </div>
+      {readable !== null &&
+        address.reading === readable &&
+        reading(readable, opener.current, closeReader)}
       {dialog}
       {menu !== null && <Menu {...menu} onClose={() => setMenu(null)} />}
     </DeskProvider>

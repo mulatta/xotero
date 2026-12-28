@@ -78,8 +78,9 @@ test("an item passes over a PDF that is no longer below it", async () => {
 
 test("the reader of another file is another reader", () => {
   const [one, other] = ["paper" as RecordId, "second" as RecordId];
-  expect(reading(one, null).key).not.toBe(reading(other, null).key);
-  expect(reading(one, null).key).toBe(reading(one, {} as HTMLElement).key);
+  const close = () => {};
+  expect(reading(one, null, close).key).not.toBe(reading(other, null, close).key);
+  expect(reading(one, null, close).key).toBe(reading(one, {} as HTMLElement, close).key);
 });
 
 test("a note opens no file", async () => {

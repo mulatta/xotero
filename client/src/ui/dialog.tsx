@@ -1,4 +1,5 @@
 import { type ReactNode, useId, useLayoutEffect, useRef, useState } from "react";
+import { cover } from "./address.ts";
 import { Button } from "./button.tsx";
 import { shared } from "./texts.ts";
 import type { Texts } from "./typing.ts";
@@ -85,8 +86,19 @@ export function Dialog({
   const inside = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
     const before = document.activeElement;
-    dialog.current?.showModal();
+    const shown = dialog.current;
+    shown?.showModal();
+    const uncover = cover(() => {
+      if (!shown?.open) {
+        return false;
+      }
+      if (shown.dispatchEvent(new Event("cancel", { cancelable: true }))) {
+        shown.close();
+      }
+      return true;
+    });
     return () => {
+      uncover();
       dialog.current?.close();
       if (before instanceof HTMLElement) {
         before.focus();

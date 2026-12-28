@@ -5,7 +5,7 @@ import { uuid } from "../ids.ts";
 import { continued } from "../log.ts";
 import { type Around, type Id, type Query, whenStateChanges } from "../question.ts";
 import type { Session } from "../session.ts";
-import { daysLeft, type Skew, serverTime } from "../time.ts";
+import { daysLeft, type DeviceMs, type Skew, serverTime } from "../time.ts";
 import { ofFile, open, undecided } from "../undecided.ts";
 import { everyUpload, keptUpload } from "../upload.ts";
 
@@ -16,6 +16,7 @@ export interface StateAnswer {
   readonly tooOld: boolean;
   readonly diskFull: boolean;
   readonly stayed: boolean;
+  readonly listed: DeviceMs | null;
   readonly session: Session["state"] | "deleted";
   readonly clockWrong: boolean;
   readonly waiting: number;

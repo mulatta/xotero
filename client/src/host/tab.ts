@@ -138,6 +138,7 @@ const nothingLeft: StateAnswer = {
   tooOld: false,
   diskFull: false,
   stayed: false,
+  listed: null,
   session: "none",
   clockWrong: false,
   waiting: 0,
