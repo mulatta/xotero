@@ -11,6 +11,12 @@ export interface Letters {
   of(page: number): Promise<Words>;
   spotAt(point: PagePoint): Promise<Spot>;
   textOf(span: Span): Promise<string>;
+  quoteOf(span: Span): Promise<Quoted | null>;
+}
+
+export interface Quoted {
+  readonly text: string;
+  readonly page: number;
 }
 
 export function useLetters(book: Book): Letters {
@@ -56,17 +62,24 @@ export function useLetters(book: Book): Letters {
     }),
     [of],
   );
-  const read = useCallback(
-    async (span: Span) => {
+  const quoteOf = useCallback(
+    async (span: Span): Promise<Quoted | null> => {
       const { from, to } = inOrder(span);
-      const rows: string[] = [];
+      const rows: Quoted[] = [];
       for (let page = from.page; page <= to.page; page += 1) {
         const words = await of(page);
-        rows.push(textOf(words, ...partOn(span, page, words.text.length)));
+        const text = textOf(words, ...partOn(span, page, words.text.length));
+        if (text !== "") {
+          rows.push({ text, page });
+        }
       }
-      return rows.filter((row) => row !== "").join(" ");
+      const [first] = rows;
+      return first === undefined
+        ? null
+        : { text: rows.map(({ text }) => text).join(" "), page: first.page };
     },
     [of],
   );
-  return { known, want, of, spotAt, textOf: read };
+  const read = useCallback(async (span: Span) => (await quoteOf(span))?.text ?? "", [quoteOf]);
+  return { known, want, of, spotAt, textOf: read, quoteOf };
 }

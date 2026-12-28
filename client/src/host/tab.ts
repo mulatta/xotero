@@ -11,6 +11,7 @@ import type {
 import type { Base, Draft, Drafted, Many } from "../core/command.ts";
 import type { Life } from "../core/db.ts";
 import type { Keeping } from "../core/file.ts";
+import type { Quote } from "../core/quote.ts";
 import type { LibraryRow } from "../core/read/libraries.ts";
 import type { StateAnswer } from "../core/read/state.ts";
 import type { Answer, Question } from "../core/read.ts";
@@ -33,6 +34,7 @@ import type {
   Message,
   Opened,
   Order,
+  Quoted,
   Refused,
   Replies,
   Saved,
@@ -58,6 +60,7 @@ export type {
   GroupDone,
   Linked,
   Opened,
+  Quoted,
   Saved,
   Which,
 } from "./owner.ts";
@@ -76,6 +79,7 @@ export interface Client {
   watch<Q extends Question>(question: Q, isCurrent?: boolean): Live<Answer<Q>>;
   newRecord(library: LibraryId): RecordId;
   edit(library: LibraryId, drafts: Many<Draft>, settles?: readonly CommandId[]): Promise<Saved>;
+  quote(library: LibraryId, quote: Quote): Promise<Quoted>;
   attach(library: LibraryId, attachment: RecordId, base: Base, file: File): Promise<Attached>;
   file(which: Which, pin?: boolean): Promise<Opened>;
   link(library: LibraryId, attachment: RecordId, sha256: Sha256): Promise<Linked>;
@@ -224,7 +228,7 @@ export async function open(
     if (why === "signing out" || why === "deleted by order") {
       failAll(over, "leave");
     } else if (why === "another build") {
-      failAll(over, "edit", "attach");
+      failAll(over, "edit", "quote", "attach");
     } else {
       close(over);
     }
@@ -596,6 +600,18 @@ export async function open(
         saving.catch(() => {}),
       );
       return counted(saving.catch(whyOver));
+    },
+    quote: (library, quote) => {
+      const quoting = (lastEdits.get(library) ?? Promise.resolve()).then(async () => {
+        await untilTimed(library);
+        const [id, made] = [mintFor<CommandId>(library), mintFor<RecordId>(library)];
+        return request("quote", { library, id, made, quote });
+      });
+      lastEdits.set(
+        library,
+        quoting.catch(() => {}),
+      );
+      return counted(quoting.catch(whyOver));
     },
     attach: (library, attachment, base, file) => {
       const attaching = (lastEdits.get(library) ?? Promise.resolve()).then(() =>

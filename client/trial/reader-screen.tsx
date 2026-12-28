@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { LibraryId, RecordId } from "../src/api/generated.ts";
-import type { Draft, Many } from "../src/core/command.ts";
+import type { Base, Draft, Many } from "../src/core/command.ts";
 import type { AnnotationRow } from "../src/core/read/annotations.ts";
 import type { LibraryRow } from "../src/core/read/libraries.ts";
 import type { Answer, Question } from "../src/core/read.ts";
@@ -32,7 +32,7 @@ function first<T>({ get, subscribe }: Live<T>, enough: (answer: T) => boolean): 
     look();
   });
 }
-const reals = new WeakMap<Client, Pick<Client, "watch" | "file" | "edit">>();
+const reals = new WeakMap<Client, Pick<Client, "watch" | "file" | "edit" | "quote">>();
 const ask = <Q extends Question>(question: Q): Promise<Answer<Q>> => {
   const { client } = held();
   return first((reals.get(client) ?? client).watch(question), () => true);
@@ -51,6 +51,7 @@ const late = new Map<Late, PromiseWithResolvers<void>>();
 const told = new Set<() => void>();
 
 const saves: number[] = [];
+const quotes: (RecordId | null)[] = [];
 let room = Number.POSITIVE_INFINITY;
 
 function slow(client: Client): void {
@@ -61,6 +62,7 @@ function slow(client: Client): void {
     watch: client.watch.bind(client),
     file: client.file.bind(client),
     edit: client.edit.bind(client),
+    quote: client.quote.bind(client),
   };
   reals.set(client, real);
   client.edit = async (library, drafts, settles) => {
@@ -71,6 +73,12 @@ function slow(client: Client): void {
     }
     room -= 1;
     return real.edit(library, drafts, settles);
+  };
+  client.quote = async (library, intent) => {
+    saves.push(1);
+    quotes.push(intent.note);
+    await late.get("a save")?.promise;
+    return real.quote(library, intent);
   };
   client.watch = (question) => {
     const live = real.watch(question);
@@ -118,13 +126,15 @@ const trial = {
   },
   library: () => (shown === null ? null : held().row.library),
   isLoaded: () => shown?.row.shown === true,
-  async add(name: keyof typeof papers, large?: Large): Promise<RecordId> {
+  async add(
+    name: keyof typeof papers,
+    large?: Large,
+    parent: RecordId | null = null,
+  ): Promise<RecordId> {
     const { client, row } = held();
     const attachment: RecordId = client.newRecord(row.library);
     const values = { title: `A paper: ${name}` };
-    await client.edit(row.library, [
-      { type: "attachment.create", attachment, parent: null, values },
-    ]);
+    await client.edit(row.library, [{ type: "attachment.create", attachment, parent, values }]);
     await trial.give(attachment, name, large);
     return attachment;
   },
@@ -150,6 +160,38 @@ const trial = {
     const answer = await recordOf(attachment);
     return (answer?.file.text === "here" && answer.file.value?.sha256) || "none";
   },
+  async item(): Promise<RecordId> {
+    const { client, row } = held();
+    const item: RecordId = client.newRecord(row.library);
+    await client.edit(row.library, [
+      { type: "item.create", item, values: { type: "book", title: "A book" } },
+    ]);
+    return item;
+  },
+  async note(parent: RecordId, text: string): Promise<RecordId> {
+    const { client, row } = held();
+    const note: RecordId = client.newRecord(row.library);
+    await client.edit(row.library, [{ type: "note.create", note, parent, values: { text } }]);
+    return note;
+  },
+  async notesOf(item: RecordId): Promise<readonly RecordId[]> {
+    const answer = await recordOf(item);
+    return (answer?.children ?? [])
+      .filter(({ kind, trashed }) => kind === "note" && !trashed)
+      .map(({ record }) => record);
+  },
+  async everyNoteOf(item: RecordId): Promise<readonly (readonly [RecordId, boolean])[]> {
+    const answer = await recordOf(item);
+    return (answer?.children ?? [])
+      .filter(({ kind }) => kind === "note")
+      .map(({ record, trashed }) => [record, trashed] as const);
+  },
+  async textOf(note: RecordId): Promise<string | null> {
+    const answer = await recordOf(note);
+    return answer?.kind === "note" && answer.cells.text.text === "here"
+      ? answer.cells.text.value
+      : null;
+  },
   isHere: async (attachment: RecordId) => (await recordOf(attachment))?.device.here,
   isPinned: async (attachment: RecordId) => (await recordOf(attachment))?.device.pinned,
   open: (attachment: RecordId | null) => held().open(attachment),
@@ -159,8 +201,19 @@ const trial = {
   state: () => ask({ ask: "state" }),
   edit: (drafts: Many<Draft>, library: LibraryId = held().row.library) =>
     held().client.edit(library, drafts),
+  elsewhere: (drafts: Many<Draft>) => {
+    const { client, row } = held();
+    return (reals.get(client) ?? client).edit(row.library, drafts);
+  },
+  async baseOf(record: RecordId, cell: "text" | "trashed" | "parent"): Promise<Base | null> {
+    const answer = await recordOf(record);
+    const found =
+      cell !== "text" ? answer?.[cell] : answer?.kind === "note" ? answer.cells.text : undefined;
+    return found?.text === "here" ? found.base : null;
+  },
   newRecord: () => held().client.newRecord(held().row.library),
   saves: () => saves,
+  quotes: () => quotes,
   fill(savesLeft: number | null): void {
     room = savesLeft ?? Number.POSITIVE_INFINITY;
   },

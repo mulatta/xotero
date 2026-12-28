@@ -102,6 +102,12 @@ export const log = {
   serverBuild: () => null,
 };
 
+export const quoting = {
+  quote: (): never => {
+    throw new Error("the canned core stores no quotation");
+  },
+};
+
 export const sync = {
   fresh: { sending: { mode: "together", fails: 0 }, pages: [], misses: 0, until: 0 },
   lanes: (db: Db): Lane[] =>

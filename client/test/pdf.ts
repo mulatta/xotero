@@ -27,11 +27,12 @@ interface More {
   readonly catalog?: string;
   readonly trailer?: string;
   readonly padding?: number;
+  readonly box?: string;
 }
 
 export function pdf(
   contents: readonly string[],
-  { font = helvetica, catalog = "", trailer = "", padding = 0 }: More = {},
+  { font = helvetica, catalog = "", trailer = "", padding = 0, box = "0 0 612 792" }: More = {},
 ): Uint8Array<ArrayBuffer> {
   const first = 5;
   const kids = contents.map((_, at) => `${first + 2 * at} 0 R`).join(" ");
@@ -42,7 +43,7 @@ export function pdf(
       font,
       stream("x".repeat(padding)),
       ...contents.flatMap((content, at) => [
-        `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents ${first + 2 * at + 1} 0 R
+        `<< /Type /Page /Parent 2 0 R /MediaBox [${box}] /Contents ${first + 2 * at + 1} 0 R
           /Resources << /Font << /F1 3 0 R >> >> >>`,
         stream(content),
       ]),

@@ -28,6 +28,7 @@ export const texts = {
   bar: {
     tools: "Tools",
     view: "View",
+    back: "Back",
     previous: "Previous page",
     next: "Next page",
     number: "Page number",
@@ -53,6 +54,20 @@ export const texts = {
     ink: "Draw",
   },
   unknownType: "Annotation of another kind",
+
+  toNote: {
+    label: "To a note",
+    fresh: "New note",
+    untitled: "Untitled",
+    nth: (name: string, n: number) => `${name} (${n.toLocaleString("en")})`,
+    added: (title: string) => `Added to “${title}”.`,
+    made: "Added to a new note.",
+    away: "This note is not on this device yet. Try again in a moment.",
+    gone: (title: string) => `“${title}” is no longer a note of this item. Nothing was added.`,
+    moved: "This file is no longer under the same item. Nothing was added.",
+    kept: (title: string) =>
+      `“${title}” changed in the meantime, so the quotation waits for your decision.`,
+  },
 
   selection: {
     label: "The selected text",

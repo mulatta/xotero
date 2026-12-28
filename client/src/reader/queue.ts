@@ -28,6 +28,7 @@ export class Queue {
   readonly #edit: (drafts: Many<Draft>) => Promise<Saved>;
   readonly #own = new Map<string, Own>();
   readonly #leaving = new Set<string>();
+  readonly #waiting = new Map<string, Promise<unknown>>();
   #before: Promise<unknown> = Promise.resolve();
 
   constructor(edit: (drafts: Many<Draft>) => Promise<Saved>) {
@@ -52,6 +53,28 @@ export class Queue {
     const saving = this.#before.then(() => this.#send(drafts, own));
     this.#before = saving.catch(() => {}).then(() => wait(-1));
     return saving;
+  }
+
+  turn<T>(work: () => Promise<T>): Promise<T> {
+    const turning = this.#before.then(work);
+    this.#before = turning.catch(() => {});
+    return turning;
+  }
+
+  once<T>(key: string, work: () => Promise<T>): Promise<T> {
+    const before = this.#waiting.get(key);
+    if (before !== undefined) {
+      return before as Promise<T>;
+    }
+    const turning = this.turn(work);
+    this.#waiting.set(key, turning);
+    const forget = () => this.#waiting.delete(key);
+    turning.then(forget, forget);
+    return turning;
+  }
+
+  async settled(): Promise<void> {
+    await this.#before;
   }
 
   async sendAll(drafts: readonly Removed[]): Promise<Sent | null> {

@@ -18,6 +18,7 @@ import { begin } from "./copy.ts";
 import { type Look, openDb } from "./db.ts";
 import { type LocalLibrary, localLibrary, rankOf } from "./ids.ts";
 import { add, dismiss, type Fate, serverBuild } from "./log.ts";
+import { type Quote, quote } from "./quote.ts";
 import type { RecordAnswer } from "./read/record.ts";
 import { answer, concerns, type Question } from "./read.ts";
 import { keepSession } from "./session.ts";
@@ -143,6 +144,8 @@ function world() {
       save,
       load,
       one: (draft: Draft) => save([draft])[0],
+      quote: (asked: Quote, id = idAt<CommandId>(server.clock)) =>
+        db.change((tx) => quote(tx, groupId, id, made(), asked)).value,
       giveUp: (id: CommandId) => db.change((tx) => dismiss(tx, [id])),
       record: (record: RecordId) => ask({ ask: "record", library: groupId, record }),
       whys: () => ask({ ask: "kept" }).edits.map(({ command, why }) => `${command.type} ${why}`),
@@ -1149,5 +1152,142 @@ describe("the account of the user", () => {
         [his, { by: bob, mine: true }],
       ]),
     );
+  });
+});
+
+describe("a quotation into a note", () => {
+  const begun = () => {
+    const { device } = world();
+    const [it, other] = [device(alice), device(bob)];
+    const [paper, file, mine] = [made(), made(), made()];
+    it.save([
+      item(paper, "A paper"),
+      { type: "attachment.create", attachment: file, parent: paper, values: { title: "A file" } },
+      { type: "note.create", note: mine, parent: paper, values: { text: "<p>Mine</p>" } },
+    ]);
+    it.sync();
+    other.sync();
+    const into = (note: RecordId | null, html: string): Quote => ({
+      attachment: file,
+      item: paper,
+      note,
+      html,
+    });
+    const notesOf = (record: RecordId) =>
+      (it.record(record)?.children ?? []).filter(({ kind }) => kind === "note");
+    return { it, other, paper, file, mine, into, notesOf };
+  };
+  const baseOf = (record: RecordAnswer | null, cell: "parent" | "trashed") =>
+    here<unknown>(record?.[cell]).base;
+
+  test("goes after the stored text of the note, and the next one after it", () => {
+    const { it, mine, into } = begun();
+    expect(it.quote(into(mine, "<p>One</p>"))).toMatchObject({ fate: "saved" });
+    expect(it.quote(into(mine, "<p>Two</p>"))).toMatchObject({ fate: "saved" });
+    expect(here(textOf(it.record(mine))).value).toBe("<p>Mine</p><p>One</p><p>Two</p>");
+    it.sync();
+    expect(it.ask({ ask: "state" }).waiting).toBe(0);
+    expect(here(textOf(it.record(mine))).value).toBe("<p>Mine</p><p>One</p><p>Two</p>");
+  });
+
+  test("into a new note makes one under the item with the quotation alone", () => {
+    const { it, paper, mine, into, notesOf } = begun();
+    expect(it.quote(into(null, "<p>One</p>"))).toMatchObject({ fate: "saved" });
+    const made = notesOf(paper).filter(({ record }) => record !== mine);
+    expect(made).toHaveLength(1);
+    expect(here(textOf(it.record((made[0] as { record: RecordId }).record))).value).toBe(
+      "<p>One</p>",
+    );
+  });
+
+  test("whose edit is stored already answers as it did, also after the file moved", () => {
+    const { it, file, mine, into } = begun();
+    const id = idAt<CommandId>(T);
+    const first = it.quote(into(mine, "<p>One</p>"), id);
+    it.one({
+      type: "record.move",
+      record: file,
+      parent: null,
+      base: baseOf(it.record(file), "parent"),
+    });
+    expect(it.quote(into(mine, "<p>One</p>"), id)).toEqual(first);
+    expect(here(textOf(it.record(mine))).value).toBe("<p>Mine</p><p>One</p>");
+  });
+
+  test("writes nothing when the file left the item, also into a new note", () => {
+    const { it, other, paper, file, mine, into, notesOf } = begun();
+    const elsewhere = made();
+    other.save([
+      item(elsewhere, "Another paper"),
+      {
+        type: "record.move",
+        record: file,
+        parent: elsewhere,
+        base: baseOf(other.record(file), "parent"),
+      },
+    ]);
+    other.sync();
+    it.sync();
+    expect(it.quote(into(mine, "<p>One</p>"))).toBe("moved");
+    expect(it.quote(into(null, "<p>One</p>"))).toBe("moved");
+    expect(here(textOf(it.record(mine))).value).toBe("<p>Mine</p>");
+    expect(notesOf(paper)).toHaveLength(1);
+    expect(notesOf(elsewhere)).toHaveLength(0);
+    expect(it.ask({ ask: "state" }).waiting).toBe(0);
+  });
+
+  test("writes nothing when the file has no item any more", () => {
+    const { it, file, mine, into } = begun();
+    it.one({
+      type: "record.move",
+      record: file,
+      parent: null,
+      base: baseOf(it.record(file), "parent"),
+    });
+    expect(it.quote(into(mine, "<p>One</p>"))).toBe("moved");
+    expect(here(textOf(it.record(mine))).value).toBe("<p>Mine</p>");
+  });
+
+  test("writes nothing into a note in the trash or under another item", () => {
+    const { it, other, paper, mine, into } = begun();
+    const [moved, elsewhere] = [made(), made()];
+    it.save([
+      { type: "note.create", note: moved, parent: paper, values: { text: "<p>Moved</p>" } },
+      item(elsewhere, "Another paper"),
+    ]);
+    it.sync();
+    other.sync();
+    other.save([
+      {
+        type: "record.trash",
+        record: mine,
+        trashed: true,
+        base: baseOf(other.record(mine), "trashed"),
+      },
+      {
+        type: "record.move",
+        record: moved,
+        parent: elsewhere,
+        base: baseOf(other.record(moved), "parent"),
+      },
+    ]);
+    other.sync();
+    it.sync();
+    expect(it.quote(into(mine, "<p>One</p>"))).toBe("gone");
+    expect(it.quote(into(moved, "<p>One</p>"))).toBe("gone");
+    expect(it.quote(into(paper, "<p>One</p>"))).toBe("gone");
+    expect(here(textOf(it.record(mine))).value).toBe("<p>Mine</p>");
+    expect(here(textOf(it.record(moved))).value).toBe("<p>Moved</p>");
+  });
+
+  test("writes nothing into a note whose text is not on the device yet", () => {
+    const { it, other, paper, into } = begun();
+    const long = made();
+    other.one({ type: "note.create", note: long, parent: paper, values: { text: large } });
+    other.sync();
+    it.turn("libraries");
+    it.turn("changes");
+    expect(textOf(it.record(long))).toEqual({ text: "on its way" });
+    expect(it.quote(into(long, "<p>One</p>"))).toBe("away");
   });
 });

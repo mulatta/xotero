@@ -10,6 +10,7 @@ import {
 import { Button } from "./button.tsx";
 
 export interface Choice {
+  readonly key?: string;
   readonly label: string;
   readonly run: () => unknown;
   readonly mark?: ReactNode;
@@ -25,6 +26,8 @@ const MARGIN = 8;
 
 export const isMenuKey = ({ key, shiftKey }: KeyboardEvent): boolean =>
   key === "ContextMenu" || (key === "F10" && shiftKey);
+
+const isHeldEnter = ({ key, repeat }: KeyboardEvent): boolean => key === "Enter" && repeat;
 
 export const belowOf = (element: Element): Point => {
   const { left, bottom } = element.getBoundingClientRect();
@@ -86,6 +89,14 @@ export function Menu({
     shown.style.top = `${Math.max(MARGIN, Math.min(at.y, innerHeight - height - MARGIN))}px`;
     shown.querySelector("button")?.focus();
   }, [at]);
+  useLayoutEffect(() => {
+    const shown = menu.current;
+    return () => {
+      if (shown?.contains(document.activeElement) && opener.current instanceof HTMLElement) {
+        opener.current.focus({ preventScroll: true });
+      }
+    };
+  }, []);
   useEffect(() => {
     const leave = ({ target }: Event) => {
       const isInside = [menu.current, toggle?.current].some((one) => one?.contains(target as Node));
@@ -117,7 +128,9 @@ export function Menu({
       End: all.length - 1,
     };
     const wanted = next[event.key];
-    if (wanted !== undefined) {
+    if (isHeldEnter(event)) {
+      event.preventDefault();
+    } else if (wanted !== undefined) {
       event.preventDefault();
       all[wanted]?.focus();
     } else if (event.key === "Escape" || event.key === "Tab") {
@@ -137,9 +150,9 @@ export function Menu({
       onKeyDown={press}
       onContextMenu={(event) => event.preventDefault()}
     >
-      {choices.map(({ label, run, mark, isDanger }) => (
+      {choices.map(({ key, label, run, mark, isDanger }) => (
         <button
-          key={label}
+          key={key ?? label}
           type="button"
           role="menuitem"
           tabIndex={-1}
@@ -159,13 +172,21 @@ export function MenuButton({
   name,
   choices,
   variant = "default",
+  scope,
 }: {
   label: string;
   name: string;
   choices: readonly Choice[];
   variant?: "default" | "outline" | "ghost";
+  scope?: unknown;
 }) {
-  const [at, setAt] = useState<Point | null>(null);
+  const [opened, setOpened] = useState<{ readonly at: Point; readonly scope: unknown } | null>(
+    null,
+  );
+  if (opened !== null && opened.scope !== scope) {
+    setOpened(null);
+  }
+  const at = opened?.at ?? null;
   const button = useRef<HTMLButtonElement>(null);
   return (
     <>
@@ -176,15 +197,26 @@ export function MenuButton({
         aria-haspopup="menu"
         aria-expanded={at !== null}
         className="button-menu"
+        onKeyDown={(event) => {
+          if (isHeldEnter(event)) {
+            event.preventDefault();
+          }
+        }}
         onClick={({ currentTarget }) => {
           const { left, bottom } = currentTarget.getBoundingClientRect();
-          setAt(at === null ? { x: left, y: bottom + 4 } : null);
+          setOpened(at === null ? { at: { x: left, y: bottom + 4 }, scope } : null);
         }}
       >
         {label}
       </Button>
       {at !== null && (
-        <Menu label={name} choices={choices} at={at} toggle={button} onClose={() => setAt(null)} />
+        <Menu
+          label={name}
+          choices={choices}
+          at={at}
+          toggle={button}
+          onClose={() => setOpened(null)}
+        />
       )}
     </>
   );

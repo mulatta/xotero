@@ -21,6 +21,7 @@ import type { Message } from "./owner.ts";
 import type { Parting } from "./parting.ts";
 
 vi.mock("../core/log.ts", async () => (await import("../../test/canned.ts")).log);
+vi.mock("../core/quote.ts", async () => (await import("../../test/canned.ts")).quoting);
 vi.mock("../core/sync.ts", async () => (await import("../../test/canned.ts")).sync);
 vi.mock("../core/read.ts", async () => (await import("../../test/canned.ts")).read);
 vi.mock("../core/copy.ts", async () => (await import("../../test/canned.ts")).copy);

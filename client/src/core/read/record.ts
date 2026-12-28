@@ -91,7 +91,7 @@ function onDevice(
   };
 }
 
-function record(look: Look, at: ShownCopy, id: RecordId): RecordAnswer | null {
+export function record(look: Look, at: ShownCopy, id: RecordId): RecordAnswer | null {
   const row = look.one<{
     local: LocalRecord;
     kind: string;

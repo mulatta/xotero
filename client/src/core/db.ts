@@ -63,7 +63,7 @@ export type Committed<T> = CommittedValue<T>;
 
 export type Life = Brand<string, "Life">;
 
-type Now<T> = T extends PromiseLike<unknown> ? never : unknown;
+export type Now<T> = T extends PromiseLike<unknown> ? never : unknown;
 
 export interface Db {
   readonly life: Life;

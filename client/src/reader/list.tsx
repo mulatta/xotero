@@ -42,7 +42,10 @@ import {
 } from "./chosen.ts";
 import { Icon } from "./icons.tsx";
 import { colours, isOnPages, type Mark, refusedOf } from "./marks.ts";
+import { pagesOf } from "./position.ts";
+import type { Quotation } from "./quote.ts";
 import { texts } from "./texts.ts";
+import { type Noting, ToNote } from "./to-note.tsx";
 
 export interface Changes {
   readonly comments: Texts;
@@ -75,6 +78,7 @@ interface ListProps {
   readonly onRemove: (targets: Targets) => Promise<boolean>;
   readonly onRest: () => void;
   readonly onDecide?: (() => void) | undefined;
+  readonly toNote: Noting | null;
 }
 
 const heldAt = (event: KeyboardEvent | MouseEvent): Held => ({
@@ -117,6 +121,7 @@ export function List({
   onRemove,
   onRest,
   onDecide,
+  toNote,
 }: ListProps) {
   const { list } = texts;
   const box = useRef<HTMLElement>(null);
@@ -248,6 +253,8 @@ export function List({
         isActive={active?.record === mark.record}
         isStop={stops[partOf(mark)] === mark.record}
         isEdited={isSelected && records.size === 1 && canChange(mark) && !mark.isDeleted}
+        isAlone={isSelected && records.size === 1 && !mark.isDeleted}
+        toNote={isSelected && records.size === 1 && !mark.isDeleted ? toNote : null}
         isOther={isOther(mark)}
         hasPage={mark.place === null || isOnPages(mark.place, pages)}
         refused={refused.get(mark.record)}
@@ -381,6 +388,8 @@ interface RowProps {
   readonly isActive: boolean;
   readonly isStop: boolean;
   readonly isEdited: boolean;
+  readonly isAlone: boolean;
+  readonly toNote: Noting | null;
   readonly isOther: boolean;
   readonly hasPage: boolean;
   readonly refused: readonly KeptEdit[] | undefined;
@@ -399,6 +408,8 @@ const Row = memo(
     isActive,
     isStop,
     isEdited,
+    isAlone,
+    toNote,
     isOther,
     hasPage,
     refused,
@@ -416,6 +427,8 @@ const Row = memo(
       }
     }, [isActive]);
     const name = type === null ? texts.unknownType : texts.tool[type];
+    const [first] = mark.place === null || isOther || !hasPage ? [] : pagesOf(mark.place);
+    const quotePage = mark.page || (first === undefined ? "" : String(first + 1));
     return (
       <li
         ref={item}
@@ -456,7 +469,24 @@ const Row = memo(
             {unsaved} {!isEdited && list.unsaved}
           </p>
         )}
-        {isEdited && <Editor key={mark.record} mark={mark} changes={changes} />}
+        {isEdited && (
+          <Editor
+            key={mark.record}
+            mark={mark}
+            changes={changes}
+            toNote={toNote}
+            quotePage={quotePage}
+          />
+        )}
+        {isAlone && !(isEdited && mark.row.cells.comment.text === "here") && (
+          <Quote
+            key={`${mark.record} quote`}
+            mark={mark}
+            page={quotePage}
+            noting={toNote}
+            comment={mark.comment}
+          />
+        )}
       </li>
     );
   },
@@ -466,6 +496,8 @@ const Row = memo(
     one.isActive === other.isActive &&
     one.isStop === other.isStop &&
     one.isEdited === other.isEdited &&
+    one.isAlone === other.isAlone &&
+    one.toNote === other.toNote &&
     one.isOther === other.isOther &&
     one.hasPage === other.hasPage &&
     one.changes === other.changes &&
@@ -475,7 +507,19 @@ const Row = memo(
     idsOf(one.refused) === idsOf(other.refused),
 );
 
-function Comment({ mark, cell, changes }: { mark: Mark; cell: Here<string>; changes: Changes }) {
+function Comment({
+  mark,
+  cell,
+  changes,
+  toNote,
+  quotePage,
+}: {
+  mark: Mark;
+  cell: Here<string>;
+  changes: Changes;
+  toNote: Noting | null;
+  quotePage: string;
+}) {
   const { list } = texts;
   const id = useId();
   const area = useRef<HTMLTextAreaElement>(null);
@@ -503,15 +547,67 @@ function Comment({ mark, cell, changes }: { mark: Mark; cell: Here<string>; chan
           }
         }}
       />
+      <Quote mark={mark} page={quotePage} noting={toNote} comment={value} />
     </>
   );
 }
 
-function Editor({ mark, changes }: { mark: Mark; changes: Changes }) {
+function Quote({
+  mark,
+  page,
+  noting,
+  comment,
+}: {
+  mark: Mark;
+  page: string;
+  noting: Noting | null;
+  comment: string;
+}) {
+  const [said, setSaid] = useState<{ readonly of: Quotation; readonly text: string } | null>(null);
+  const isOfThis = said?.of.text === mark.text && said.of.comment === comment;
+  if ((mark.text === "" && comment === "") || (noting === null && !isOfThis)) {
+    return null;
+  }
+  const choose = async (to: Noting, note: RecordId | null, title: string) => {
+    const quotation = { text: mark.text, comment, page };
+    const asked = {
+      of: JSON.stringify([mark.record, quotation]),
+      quotation: async () => quotation,
+    };
+    const text = await to.put(asked, note, title);
+    setSaid(text === null ? null : { of: quotation, text });
+  };
+  return (
+    <div className="mark-actions">
+      {noting !== null && (
+        <ToNote noting={noting} onChoose={(note, title) => choose(noting, note, title)} />
+      )}
+      {isOfThis && (
+        <p role="status" className="about">
+          {said.text}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function Editor({
+  mark,
+  changes,
+  toNote,
+  quotePage,
+}: {
+  mark: Mark;
+  changes: Changes;
+  toNote: Noting | null;
+  quotePage: string;
+}) {
   const cell = mark.row.cells.comment;
   return (
     <div className="mark-editor">
-      {cell.text === "here" && <Comment mark={mark} cell={cell} changes={changes} />}
+      {cell.text === "here" && (
+        <Comment mark={mark} cell={cell} changes={changes} toNote={toNote} quotePage={quotePage} />
+      )}
       <div className="mark-actions">
         <fieldset className="swatches">
           <legend className="only-read">{texts.bar.colour}</legend>

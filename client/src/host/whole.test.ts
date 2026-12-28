@@ -21,6 +21,7 @@ import {
 } from "../../test/tabs.ts";
 import type { CommandId, LibraryId, RecordId } from "../api/generated.ts";
 import type { Base, Draft, Many } from "../core/command.ts";
+import type { Quote } from "../core/quote.ts";
 import type { Answer, Question } from "../core/read.ts";
 import { DAY } from "../core/time.ts";
 import { again, lineOf } from "../frame/kept.ts";
@@ -1482,4 +1483,52 @@ describe("an update to another schema", () => {
     expect(answer).toMatchObject({ saved: true });
     expect(schema()).toBe(2);
   }, 60_000);
+});
+
+describe("a quotation into a note", () => {
+  const begun = async () => {
+    const one = await tab();
+    const { item } = await titled(one, "A paper");
+    const [file, note] = [one.client.newRecord(groupId), one.client.newRecord(groupId)];
+    await one.client.edit(groupId, [
+      { type: "attachment.create", attachment: file, parent: item, values: { title: "A file" } },
+      { type: "note.create", note, parent: item, values: { text: "<p>Mine</p>" } },
+    ]);
+    const shown = watching(one, { ask: "record", library: groupId, record: note });
+    const textNow = () => {
+      const now = shown();
+      return now?.kind === "note" && now.cells.text.text === "here" ? now.cells.text.value : null;
+    };
+    const asked = () =>
+      new Set(
+        air.heard.flatMap((message) =>
+          message.is === "asked" && message.ask.do === "quote" ? [message.id] : [],
+        ),
+      ).size;
+    const intent = (html: string): Quote => ({ attachment: file, item, note, html });
+    return { one, item, file, textNow, asked, intent };
+  };
+
+  test("is asked again after one that wrote nothing", async () => {
+    const { one, item, file, textNow, asked, intent } = await begun();
+    const move = async (parent: RecordId | null, base: Base) => {
+      const moved = await one.client.edit(groupId, [
+        { type: "record.move", record: file, parent, base },
+      ]);
+      const [fate] = moved.saved ? moved.fates : [];
+      return (fate?.fate === "saved" ? fate.base : null) as Base;
+    };
+    const filed = watching(one, { ask: "record", library: groupId, record: file });
+    await until(() => filed()?.parent.text === "here");
+    const parent = filed()?.parent;
+    const away = await move(null, (parent?.text === "here" ? parent.base : null) as Base);
+    expect(await one.client.quote(groupId, intent("<p>One</p>"))).toEqual({
+      saved: false,
+      why: "moved",
+    });
+    await move(item, away);
+    expect(await one.client.quote(groupId, intent("<p>One</p>"))).toMatchObject({ saved: true });
+    await until(() => textNow() === "<p>Mine</p><p>One</p>");
+    expect(asked()).toBe(2);
+  });
 });

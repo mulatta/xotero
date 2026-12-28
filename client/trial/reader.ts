@@ -62,6 +62,9 @@ const names = [
   "hostile annotations",
   "a picture with much behind it",
   "a file without an end",
+  "the page where the user left",
+  "back after a jump",
+  "a quotation into a note",
   "numbers",
 ] as const;
 type Name = (typeof names)[number];
@@ -3546,6 +3549,1340 @@ const middleOf = (all: readonly number[]) => {
   return `${Math.round(middle)} (${Math.round(least)} to ${Math.round(most)}, ${sorted.length} runs)`;
 };
 
+const holdWordsOf = (tab: Tab, page: number | null) =>
+  tab.evaluate((page) => {
+    type Held = { page: number | null; sends: (() => void)[] };
+    const at = window as unknown as { words?: Held };
+    if (at.words === undefined) {
+      const words: Held = { page: null, sends: [] };
+      at.words = words;
+      const real = Worker.prototype.postMessage;
+      Worker.prototype.postMessage = function (this: Worker, ...given: unknown[]) {
+        const [asked] = given as [{ do?: unknown; page?: unknown } | null];
+        if (asked?.do === "words" && asked.page === words.page) {
+          words.sends.push(() => Reflect.apply(real, this, given));
+          return;
+        }
+        Reflect.apply(real, this, given);
+      };
+    }
+    at.words.page = page;
+    if (page === null) {
+      for (const send of at.words.sends.splice(0)) {
+        send();
+      }
+    }
+  }, page);
+
+const isOpen = (device: Reader) =>
+  device.tab.evaluate(() => document.querySelector("dialog.reader")?.hasAttribute("open") === true);
+
+const placeOf = (pages: Locator) =>
+  pages.evaluate((box) => {
+    const edge = box.getBoundingClientRect().top - box.scrollTop;
+    const tops = [...box.querySelectorAll<HTMLElement>(".page[data-page]")]
+      .map((page) => ({
+        page: Number(page.dataset["page"]),
+        top: page.getBoundingClientRect().top - edge,
+        high: page.getBoundingClientRect().height,
+      }))
+      .sort((one, other) => one.top - other.top);
+    const at = tops.findLastIndex(({ top }) => top <= box.scrollTop);
+    const { page = -1, top = 0, high = 1 } = tops[at] ?? {};
+    const end = tops[at + 1]?.top ?? top + high;
+    return { page, share: (box.scrollTop - top) / Math.max(1, end - top), left: box.scrollLeft };
+  });
+
+async function whereTheUserLeft(at: Trial): Promise<void> {
+  const device = await new Reader(at).start(at.user);
+  const attachment = await device.add("kinds");
+  const other = await device.add("twice");
+  const slides = await device.add("slides");
+  await device.open(attachment);
+  await device.view("2", 3, "1", 0);
+  await device.leave();
+  await device.open(attachment);
+  await at.becomesEqual(() => device.page(), "2", "a file opens again at the page where it closed");
+  await device.leave();
+  await device.open(other);
+  await sleep(300);
+  at.equal(await device.page(), "1", "another file opens at its first page");
+  await device.leave();
+  await device.open(attachment);
+  await at.becomesEqual(() => device.page(), "2", "each file keeps its own page");
+  await device.leave();
+
+  await device.tab.setViewportSize({ width: 2240, height: 900 });
+  const pages = device.tab.locator(".pages");
+  await device.open(slides);
+  await device.goTo("12");
+  await until("the last slide", async () => (await device.page()) === "12");
+  await sleep(300);
+  const last = await placeOf(pages);
+  await device.leave();
+  await device.open(slides);
+  await at.becomesEqual(
+    () => device.page(),
+    "12",
+    "a slide deck opens again at the last slide, where it closed",
+  );
+  await at.becomes(
+    () => placeOf(pages),
+    ({ page, share }) => page === last.page && Math.abs(share - last.share) < 0.005,
+    "and at the same place on that slide",
+  );
+  await device.leave();
+
+  const handouts = await device.add("handouts");
+  await device.open(handouts);
+  const size = { width: 2240, height: 900 };
+  for (let tries = 0; tries < 3; tries += 1) {
+    const [wide = 0, high = 0] = await pages.evaluate((box) => [box.clientWidth, box.clientHeight]);
+    size.width += 984 - wide;
+    size.height += 840 - high;
+    await device.tab.setViewportSize(size);
+    await sleep(200);
+  }
+  const pane = await pages.evaluate((box) => [box.clientWidth, box.clientHeight]);
+  at.equal(pane, [984, 840], "the pane of the slides with handouts");
+  await device.goTo("14");
+  await until("the last handout", async () => (await device.page()) === "14");
+  await sleep(300);
+  const handout = await placeOf(pages);
+  await device.leave();
+  await device.open(handouts);
+  await at.becomesEqual(
+    () => device.page(),
+    "14",
+    "slides with handouts open again at the last handout, where they closed",
+  );
+  await at.becomes(
+    () => placeOf(pages),
+    ({ page, share }) => page === handout.page && Math.abs(share - handout.share) < 0.005,
+    "and at the same place on that handout",
+  );
+  await device.leave();
+
+  const agenda = await device.add("agenda");
+  await device.open(agenda);
+  for (let tries = 0; tries < 3; tries += 1) {
+    const [wide = 0, high = 0] = await pages.evaluate((box) => [box.clientWidth, box.clientHeight]);
+    size.width += 984 - wide;
+    size.height += 970 - high;
+    await device.tab.setViewportSize(size);
+    await sleep(200);
+  }
+  at.equal(
+    await pages.evaluate((box) => [box.clientWidth, box.clientHeight]),
+    [984, 970],
+    "the pane of the agenda with slides",
+  );
+  const lastSlide = pages.locator('.page[data-page="2"][data-drawn]');
+  await device.goTo("2");
+  await until("the first slide", async () => (await device.page()) === "2");
+  await pages.evaluate((box) => {
+    const slide = box.querySelector('.page[data-page="1"]');
+    const top = (slide?.getBoundingClientRect().top ?? 0) - box.getBoundingClientRect().top;
+    box.scrollTop += top + 110;
+  });
+  await lastSlide.waitFor();
+  await sleep(300);
+  const inSlide = await placeOf(pages);
+  const shown = await device.page();
+  at.holds(inSlide.page === 1 && shown === "3", "the window begins in the first slide", {
+    inSlide,
+    shown,
+  });
+  await device.leave();
+  await device.open(agenda);
+  await lastSlide.waitFor();
+  await sleep(300);
+  at.equal(await device.page(), shown, "an agenda with slides opens again at the page it showed");
+  await at.becomes(
+    () => placeOf(pages),
+    ({ page, share }) => page === inSlide.page && Math.abs(share - inSlide.share) < 0.005,
+    "and at the same place in the first slide, after the last slide is drawn",
+  );
+  await device.leave();
+  await device.tab.setViewportSize({ width: 1440, height: 900 });
+}
+
+async function backAfterAJump(at: Trial): Promise<void> {
+  const device = await new Reader(at).start(at.user);
+  const { tab } = device;
+  const attachment = await device.add("kinds");
+  await device.open(attachment);
+  const pages = tab.locator(".pages");
+  const back = tab.getByRole("button", { name: "Back", exact: true });
+  const scrolled = () => placeOf(pages);
+  const shows = (label: string) =>
+    until(`page ${label}`, async () => (await device.page()) === label);
+  const returns = (to: { page: number; share: number }, about: string) =>
+    at.becomes(
+      scrolled,
+      ({ page, share }) => page === to.page && Math.abs(share - to.share) < 0.005,
+      about,
+    );
+
+  await device.view("4", 5, "1", 0);
+  const area = await make(device, attachment, "scan", "image", { scale: 1, turn: 0 });
+  await device.leave();
+  await device.open(attachment);
+  await shows("4");
+  await at.becomes(() => isOff(back), Boolean, "Back is off in a file that was just opened");
+  const [x, y] = middle(await device.reveal(5, () => device.shape(area, 5)));
+  await tab.mouse.click(x, y);
+  await until("the area selected", async () => (await pressedOf(device)).join() === area);
+  await device.goTo("1");
+  await shows("1");
+  await pages.evaluate((box) => {
+    box.scrollTop += 10;
+  });
+  await sleep(200);
+  const typed = await scrolled();
+  const placed = async () => {
+    const rows = await device.annotations(attachment);
+    return own(rows.find(({ record }) => record === area) as AnnotationRow, "position");
+  };
+  const where = await placed();
+
+  await device.goTo("i");
+  await shows("i");
+  const link = tab.locator(".page button.page-link").first();
+  await link.hover();
+  await pages.evaluate((box) => {
+    box.scrollTop += 10;
+  });
+  await sleep(200);
+  const before = await scrolled();
+  await link.click();
+  await shows("4");
+  await tab.keyboard.press("Alt+ArrowLeft");
+  await returns(before, "Alt+Left after a link of the file goes back to where the user was");
+  await pages.press("Alt+ArrowLeft");
+  await returns(typed, "the next Alt+Left goes back before the typed page number");
+  await pages.press("Alt+ArrowLeft");
+  await shows("4");
+  await at.becomes(() => isOff(back), Boolean, "Back is off when there is nowhere to go");
+  await pages.press("Alt+ArrowLeft");
+  await sleep(300);
+  at.equal(await placed(), where, "Alt+Left leaves the selected area where it is");
+  await device.goTo("i");
+  await shows("i");
+  await pages.evaluate((box) => {
+    box.scrollTop += 10;
+  });
+  await sleep(200);
+  const home = await scrolled();
+
+  await tab.getByRole("button", { name: "Contents and pages" }).click();
+  await tab.locator(".outline").getByRole("button", { name: "The scan" }).click();
+  await shows("4");
+  await back.click();
+  await returns(home, "Back after an entry of the contents");
+
+  await device.goTo("ii");
+  await shows("ii");
+  await back.click();
+  await returns(home, "Back after a typed page number");
+
+  await rowOf(device, area).getByRole("button").first().click();
+  await shows("4");
+  await back.click();
+  await returns(home, "Back after an annotation of the list");
+
+  await device.goTo("ii");
+  await shows("ii");
+  const searched = await scrolled();
+  await pages.press("Control+f");
+  await tab.keyboard.type("target words");
+  const said = tab.locator(".reader-search [role=status]");
+  await until("a first hit", async () => / of 3$/.test(await said.innerText()));
+  const first = await said.innerText();
+  const page = await device.page();
+  await tab.keyboard.press("Enter");
+  await until("another hit", async () => (await said.innerText()) !== first);
+  await until("another page", async () => (await device.page()) !== page);
+  await tab.keyboard.press("Escape");
+  await pages.press("Alt+ArrowLeft");
+  await returns(searched, "one Back leads from the hits of a search to where it began");
+  await pages.press("Alt+ArrowLeft");
+  await returns(home, "and the next Back to the place before the page number");
+  at.holds(await isOpen(device), "Alt+Left does not leave the reader");
+
+  await device.goTo("4");
+  await shows("4");
+  await pages.press("Control+f");
+  const field = tab.getByRole("searchbox", { name: "Search in this file" });
+  await field.fill("two columns");
+  await until("the only hit", async () => (await said.innerText()) === "1 of 1");
+  await shows("i");
+  await back.click();
+  await shows("4");
+  const unturned = await device.turn();
+  await tab.getByRole("button", { name: "Turn the pages" }).click();
+  await until("the pages turned", async () => (await device.turn()) !== unturned);
+  await sleep(500);
+  at.equal(await device.page(), "4", "turning the pages after Back stays where Back led");
+  await field.fill("");
+  await sleep(500);
+  at.equal(await device.page(), "4", "clearing the search after Back stays where Back led");
+  await field.press("Escape");
+
+  await device.view("i", 0, "3", 0);
+  const inSight = () =>
+    link.evaluate((one) => {
+      const box = one.closest(".pages");
+      if (box === null) {
+        return false;
+      }
+      const [shown, edge] = [one.getBoundingClientRect(), box.getBoundingClientRect()];
+      return shown.left >= edge.left && shown.right <= edge.right && shown.top >= edge.top;
+    });
+  await link.evaluate((one) => {
+    const box = one.closest(".pages");
+    if (box !== null) {
+      box.scrollLeft += one.getBoundingClientRect().left - box.getBoundingClientRect().left - 20;
+    }
+  });
+  await sleep(200);
+  const right = await scrolled();
+  at.holds(await inSight(), "the link is in sight on a page wider than the window", right);
+  await link.click();
+  await shows("4");
+  at.holds((await scrolled()).left !== right.left, "the link leads to another column", right);
+  await tab.keyboard.press("Alt+ArrowLeft");
+  await at.becomes(
+    scrolled,
+    ({ page, share, left }) =>
+      page === right.page &&
+      Math.abs(share - right.share) < 0.005 &&
+      Math.abs(left - right.left) < 2,
+    "Back after a link returns to the same column too",
+  );
+  await device.leave();
+
+  const foldout = await device.add("foldout");
+  await device.open(foldout);
+  await device.view("1", 0, "3", 0);
+  await pages.evaluate((box) => {
+    box.scrollLeft = 0;
+  });
+  await sleep(200);
+  const edgeOf = () =>
+    pages.evaluate((box) => {
+      const page = box.querySelector('.page[data-page="0"]');
+      return page === null
+        ? null
+        : Math.round(page.getBoundingClientRect().left - box.getBoundingClientRect().left);
+    });
+  const edge = await edgeOf();
+  const drawingLink = tab.locator('.page[data-page="0"] button.page-link').first();
+  await drawingLink.click();
+  await shows("6");
+  await tab.keyboard.press("Alt+ArrowLeft");
+  await shows("1");
+  await at.becomes(
+    edgeOf,
+    (now) => now !== null && edge !== null && Math.abs(now - edge) < 2,
+    "Back after a link to a wider page shows the page of the link where it was",
+  );
+  await device.leave();
+
+  const book = await device.add("large", { pages: 100, bytes: 0 });
+  await device.open(book);
+  await pages.press("Control+f");
+  await field.fill("90.1 The");
+  await until("the hit on page 90", async () => (await said.innerText()) === "1 of 1");
+  await shows("90");
+  await tab.locator('.page[data-page="89"] .hit-active').waitFor();
+  await back.click();
+  await shows("1");
+  const highlightTool = tab
+    .getByRole("toolbar", { name: "Tools" })
+    .getByRole("button", { name: "Highlight", exact: true });
+  await tab.getByRole("button", { name: "End the search", exact: true }).click();
+  await tab.keyboard.press("h");
+  await at.becomes(
+    () => highlightTool.getAttribute("aria-pressed"),
+    (pressed) => pressed === "true",
+    "h after Back and the end of the search turns the highlight tool on",
+  );
+  await sleep(500);
+  at.equal(
+    (await device.annotations(book)).length,
+    0,
+    "and marks nothing on the page of the hit that Back left",
+  );
+  await tab.keyboard.press("h");
+  await pages.press("Control+f");
+  await field.fill("90.1 The");
+  await until("the hit on page 90 once more", async () => (await said.innerText()) === "1 of 1");
+  await shows("90");
+  await tab.locator('.page[data-page="89"] .hit-active').waitFor();
+  await field.press("Escape");
+  await pages.press("Alt+ArrowLeft");
+  await shows("1");
+  await tab.keyboard.press("h");
+  await at.becomes(
+    () => highlightTool.getAttribute("aria-pressed"),
+    (pressed) => pressed === "true",
+    "h after the end of the search and then Back turns the highlight tool on",
+  );
+  await sleep(500);
+  at.equal(
+    (await device.annotations(book)).length,
+    0,
+    "and marks nothing on the page of the hit whose words the end of the search selected",
+  );
+  await tab.keyboard.press("h");
+  await pages.press("Control+f");
+  await field.fill("90.1 The");
+  await until("the hit on page 90 again", async () => (await said.innerText()) === "1 of 1");
+  await shows("90");
+  await tab.locator('.page[data-page="89"] .hit-active').waitFor();
+  await back.click();
+  await shows("1");
+  const next = tab.getByRole("button", { name: "Next page", exact: true });
+  for (let page = 1; page <= 45 && (await device.page()) === String(page); page += 1) {
+    await next.click();
+    await until(`the page after ${page} and its words`, async () => {
+      const now = Number(await device.page());
+      const words = tab.locator(`.page[data-page="${now - 1}"] p.only-read`);
+      return now !== page && (await words.count()) > 0;
+    });
+  }
+  await sleep(500);
+  at.equal(
+    await device.page(),
+    "46",
+    "reading on after Back, while the words of the hit's page leave the memory, stays where the user read",
+  );
+  await holdWordsOf(tab, 89);
+  await field.fill("");
+  await field.fill("90.1 The");
+  await shows("90");
+  await back.click();
+  await shows("46");
+  await holdWordsOf(tab, null);
+  await sleep(1_000);
+  at.equal(
+    await device.page(),
+    "46",
+    "Back before the words of the hit arrive stays where Back led",
+  );
+  await device.leave();
+
+  await device.open(book);
+  const copied = await device.copies();
+  const wordOn = async (page: number, x: number) => {
+    await tab.locator(`.page[data-page="${page}"] p.only-read`).waitFor({ state: "attached" });
+    const [left, top, right] = await device.sheet(page);
+    const k = (right - left) / 612;
+    await tab.mouse.click(left + x * k, top + 68.5 * k, { clickCount: 2 });
+  };
+  const copies = (wanted: string) =>
+    until(`"${wanted}" copied`, async () => {
+      await pages.press("Control+c");
+      return (await copied()) === wanted;
+    });
+  await device.goTo("1");
+  await shows("1");
+  await device.goTo("90");
+  await shows("90");
+  await wordOn(89, 115.9);
+  await copies("library");
+  await pages.press("Alt+ArrowLeft");
+  await shows("1");
+  await tab.keyboard.press("h");
+  await at.becomes(
+    () => highlightTool.getAttribute("aria-pressed"),
+    (pressed) => pressed === "true",
+    "h after Back from a word copied on the page of a typed number turns the highlight tool on",
+  );
+  await sleep(500);
+  at.equal(
+    (await device.annotations(book)).length,
+    0,
+    "and marks nothing on the page that Back left",
+  );
+  await tab.keyboard.press("h");
+  await wordOn(0, 140);
+  await copies("keeps");
+  await device.goTo("90");
+  await shows("90");
+  await pages.press("Alt+ArrowLeft");
+  await shows("1");
+  await tab.keyboard.press("h");
+  await at.becomes(
+    async () => (await device.annotations(book)).map((row) => own(row, "text")),
+    (texts) => texts.join() === "keeps",
+    "a word selected before the typed page number stays selected after Back, and h marks it",
+  );
+  await device.leave();
+}
+
+async function aQuotation(at: Trial): Promise<void> {
+  const device = await new Reader(at).start(at.user);
+  const { tab } = device;
+  const item = await device.use("item");
+  const original = '<p data-source="import">Older words</p>';
+  const older = await device.use("note", item, original);
+  const attachment = await device.add("kinds", undefined, item);
+  await device.open(attachment);
+  const bar = selected(device);
+  const pages = tab.locator(".pages");
+  const menu = tab.getByRole("menu", { name: "To a note" });
+  const toNote = async (from: Locator, note: string) => {
+    await from.getByRole("button", { name: "To a note", exact: true }).click();
+    await menu.getByRole("menuitem", { name: note, exact: true }).click();
+  };
+  const textOf = (note: RecordId) => device.use("textOf", note);
+  const quoted = (text: string, page: string) =>
+    `<blockquote><p>${text}</p></blockquote><p>Page ${page}</p>`;
+  const quote = quoted("TARGET", "i");
+  const copied = await device.copies();
+
+  await device.view("i", 0, "1", 0);
+  await clickText(device, 2);
+  await bar.getByRole("button", { name: "To a note", exact: true }).click();
+  at.equal(
+    await menu.getByRole("menuitem").allInnerTexts(),
+    ["Older words", "New note"],
+    "the menu has the notes of the item and a new note",
+  );
+  await menu.getByRole("menuitem", { name: "Older words", exact: true }).click();
+  await at.becomesEqual(
+    () => textOf(older),
+    `${original}${quote}`,
+    "the quotation and its page are at the end of the note, and the note's own text stays as it was",
+  );
+  await at.becomes(
+    () => bar.getByText("Added to “Older words”.").count(),
+    (count) => count === 1,
+    "the bar says where the quotation went",
+  );
+  at.holds(await isOpen(device), "the reader stays open");
+
+  await toNote(bar, "New note");
+  const made = async () => (await device.use("notesOf", item)).filter((one) => one !== older);
+  await at.becomes(
+    async () => (await made()).length,
+    (count) => count === 1,
+    "a new note",
+  );
+  const [fresh] = await made();
+  await at.becomesEqual(
+    () => (fresh === undefined ? null : textOf(fresh)),
+    quote,
+    "the new note of the item holds the quotation",
+  );
+
+  const selectsNow = async (keys: readonly string[], text: string) => {
+    for (const key of keys) {
+      await pages.press(key);
+    }
+    await bar.getByRole("button", { name: "Copy" }).click();
+    await until(`"${text}" copied`, async () => (await copied()) === text);
+  };
+  await device.use("hold", "a save");
+  await selectsNow(Array(" WORDS".length).fill("Shift+ArrowRight"), target);
+  const line = quoted(target, "i");
+  await toNote(bar, "Older words");
+  await selectsNow(["Shift+ArrowLeft"], target.slice(0, -1));
+  const less = quoted(target.slice(0, -1), "i");
+  await toNote(bar, "Older words");
+  await device.use("release", "a save");
+  await at.becomesEqual(
+    () => textOf(older),
+    `${original}${quote}${line}${less}`,
+    "two quotations that waited for one save are both in the note, once each, in order",
+  );
+
+  await device.use("hold", "a save");
+  await selectsNow(["Shift+ArrowLeft"], target.slice(0, -2));
+  const least = quoted(target.slice(0, -2), "i");
+  await toNote(bar, "Older words");
+  await selectsNow(Array(" WOR".length).fill("Shift+ArrowLeft"), "TARGET");
+  await device.use("release", "a save");
+  await at.becomesEqual(
+    () => textOf(older),
+    `${original}${quote}${line}${less}${least}`,
+    "the longer selection that waited is in the note",
+  );
+  await sleep(500);
+  at.equal(
+    await bar.getByText("Added to “Older words”.").count(),
+    0,
+    "its message is not shown beside the shorter selection",
+  );
+  await toNote(bar, "Older words");
+  const again = `${original}${quote}${line}${less}${least}${quote}`;
+  await at.becomesEqual(
+    () => textOf(older),
+    again,
+    "the same words chosen again for the same note after the first quotation arrived go in again",
+  );
+  await at.becomes(
+    () => bar.getByText("Added to “Older words”.").count(),
+    (count) => count === 1,
+    "and the bar says where they went",
+  );
+
+  const mark = await highlight(device, attachment);
+  await comment(device, mark, "A thought");
+  await toNote(rowOf(device, mark), "Older words");
+  const row = (await device.annotations(attachment)).find(({ record }) => record === mark);
+  const marked = row === undefined ? "" : String(own(row, "text"));
+  const page = row === undefined ? "" : String(own(row, "page"));
+  const withMark = `${again}${quoted(marked, page)}<p>A thought</p>`;
+  await at.becomesEqual(
+    () => textOf(older),
+    withMark,
+    "an annotation goes into the note with its page and its comment",
+  );
+  at.holds(marked !== "" && page !== "", "the annotation has a text and a page", row);
+
+  const soon = await device.use("note", item, "<p>Soon trashed</p>");
+  await device.use("hold", "a save");
+  const before = (await device.use("saves")).length;
+  await comment(device, mark, "A second thought");
+  await until("the comment on its way", async () => (await device.use("saves")).length > before);
+  await toNote(rowOf(device, mark), "Soon trashed");
+  await sleep(300);
+  const soonBase = await device.use("baseOf", soon, "trashed");
+  const soonGone = await device.use("elsewhere", [
+    { type: "record.trash", record: soon, trashed: true, base: soonBase as never },
+  ]);
+  at.holds(soonGone.saved, "another tab trashes the note while the comment is saved", soonGone);
+  await rowOf(device, mark).getByRole("button", { name: "To a note", exact: true }).click();
+  await until(
+    "the trashed note off the menu",
+    async () =>
+      (await menu.getByRole("menuitem").count()) > 0 &&
+      (await menu.getByRole("menuitem", { name: "Soon trashed", exact: true }).count()) === 0,
+  );
+  await tab.keyboard.press("Escape");
+  await device.use("release", "a save");
+  await at.becomes(
+    () =>
+      rowOf(device, mark)
+        .getByText("“Soon trashed” is no longer a note of this item.", { exact: false })
+        .count(),
+    (count) => count === 1,
+    "a quotation behind a comment says that the note it waited for went to the trash",
+  );
+  at.equal(await textOf(soon), "<p>Soon trashed</p>", "and that note keeps its text");
+
+  await device.view("4", 5, "1", 0);
+  const sticky = await make(device, attachment, "scan", "note", { scale: 1, turn: 0 });
+  await comment(device, sticky, "Look here");
+  const offered = () =>
+    rowOf(device, sticky).getByRole("button", { name: "To a note", exact: true }).count();
+  await at.becomes(offered, (count) => count === 1, "a note on the page with a comment can go");
+  await device.use("hold", "a save");
+  const field = rowOf(device, sticky).getByRole("textbox");
+  await field.fill("");
+  await field.press("Control+Enter");
+  await at.becomes(
+    offered,
+    (count) => count === 0,
+    "a note on the page whose comment was just emptied offers no quotation",
+  );
+  await device.use("release", "a save");
+
+  await device.view("i", 0, "1", 0);
+  await clickText(device, 2);
+  const away = await device.use("note", item, "<p>Going away</p>");
+  const moved = await device.use("note", item, "<p>Moving on</p>");
+  const another = await device.use("item");
+  const firstOfThree = await device.use("note", item, "<p>First of three</p>");
+  await device.use("hold", "a save");
+  await toNote(bar, "First of three");
+  await toNote(bar, "Going away");
+  await toNote(bar, "Moving on");
+  const [trashedBase, movedBase] = await Promise.all([
+    device.use("baseOf", away, "trashed"),
+    device.use("baseOf", moved, "parent"),
+  ]);
+  const trashed = await device.use("elsewhere", [
+    { type: "record.trash", record: away, trashed: true, base: trashedBase as never },
+    { type: "record.move", record: moved, parent: another, base: movedBase as never },
+  ]);
+  at.holds(trashed.saved, "another tab trashes one note and moves the other", trashed);
+  await device.use("release", "a save");
+  await at.becomesEqual(
+    () => textOf(firstOfThree),
+    `<p>First of three</p>${quote}`,
+    "the first of three waiting quotations is in its note",
+  );
+  await sleep(500);
+  at.equal(
+    [await textOf(away), await textOf(moved)],
+    ["<p>Going away</p>", "<p>Moving on</p>"],
+    "a note trashed or moved to another item while a quotation waited keeps its text",
+  );
+  await at.becomes(
+    () => bar.getByText("“Moving on” is no longer a note of this item.", { exact: false }).count(),
+    (count) => count === 1,
+    "the bar says that the quotation did not go into the note that moved",
+  );
+
+  const kept = await device.use("note", item, "<p>Kept words</p>");
+  await device.use("note", item, "<p>Same words</p>");
+  await device.use("note", item, "<p>Same words</p>");
+  await device.use("note", item, "<p>New note</p>");
+  await device.use("note", item, "<p>New note (1)</p>");
+  await bar.getByRole("button", { name: "To a note", exact: true }).click();
+  await until(
+    "the menu with every note",
+    async () => (await menu.getByRole("menuitem").count()) === 9,
+  );
+  const names = await menu.getByRole("menuitem").allInnerTexts();
+  at.holds(new Set(names).size === names.length, "each choice of the menu has its own name", names);
+  const counts = await Promise.all(
+    names.map((name) => menu.getByRole("menuitem", { name, exact: true }).count()),
+  );
+  at.holds(
+    counts.every((count) => count === 1),
+    "and its own accessible name",
+    names,
+  );
+  at.equal(names.at(-1), "New note", "the last choice makes a new note");
+  await tab.keyboard.press("Escape");
+
+  await toNote(bar, "Older words");
+  await at.becomes(
+    () => bar.getByText("Added to “Older words”.").count(),
+    (count) => count === 1,
+    "a quotation into another note",
+  );
+  await device.setOffline(true);
+  const base = await device.use("baseOf", kept, "text");
+  await device.use("hold", "a save");
+  const asked = (await device.use("saves")).length;
+  await toNote(bar, "Kept words");
+  await until(
+    "the quotation read and on its way",
+    async () => (await device.use("saves")).length > asked,
+  );
+  const elsewhere = await device.use("elsewhere", [
+    {
+      type: "note.set_text",
+      note: kept,
+      text: "<p>Kept words</p><p>Offline</p>",
+      base: base as never,
+    },
+  ]);
+  at.holds(elsewhere.saved, "another tab changes that note offline", elsewhere);
+  await device.use("release", "a save");
+  await at.becomesEqual(
+    () => textOf(kept),
+    `<p>Kept words</p><p>Offline</p>${quote}`,
+    "a quotation whose save waited while another tab changed its note offline goes after that change",
+  );
+  await at.becomes(
+    () => bar.getByText("Added to “Kept words”.").count(),
+    (count) => count === 1,
+    "and the bar says so in place of the message before",
+  );
+  await device.setOffline(false);
+
+  const savesNow = async () => (await device.use("saves")).length;
+  const commentNow = async () => {
+    const row = (await device.annotations(attachment)).find(({ record }) => record === mark);
+    return row === undefined ? null : own(row, "comment");
+  };
+  type Notes = readonly (readonly [RecordId, string | null, boolean])[];
+  const notesNow = async (of: RecordId): Promise<Notes> => {
+    const notes = (await device.use("everyNoteOf", of)).toSorted(([a], [b]) => a.localeCompare(b));
+    return Promise.all(
+      notes.map(async ([note, trashed]) => [note, await textOf(note), trashed] as const),
+    );
+  };
+  const changedSince = async (before: Notes) => {
+    const now = await notesNow(item);
+    const keys = (notes: Notes) => new Set(notes.map((note) => JSON.stringify(note)));
+    const [was, is] = [keys(before), keys(now)];
+    const changed = [
+      ...now.filter((note) => !was.has(JSON.stringify(note))),
+      ...before.filter((note) => !is.has(JSON.stringify(note))),
+    ];
+    return [...new Set(changed.map(([note]) => note))].toSorted();
+  };
+  const rowSays = (text: string) => rowOf(device, mark).getByText(text, { exact: false }).count();
+  const ofMark = (said: string) => `${quoted(marked, page)}<p>${said}</p>`;
+
+  await comment(device, mark, "A third thought");
+  await until("the third thought stored", async () => (await commentNow()) === "A third thought");
+  const olderNow = await textOf(older);
+  await toNote(rowOf(device, mark), "Older words");
+  await at.becomesEqual(
+    () => textOf(older),
+    `${olderNow}${ofMark("A third thought")}`,
+    "the annotation goes into the note with the comment it has",
+  );
+  await at.becomes(
+    () => rowSays("Added to “Older words”."),
+    (count) => count === 1,
+    "the list says where the quotation of the annotation went",
+  );
+  const waited = await device.use("note", item, "<p>Waited</p>");
+  await device.use("hold", "a save");
+  const beforeQuote = await savesNow();
+  await toNote(rowOf(device, mark), "Waited");
+  await until("the quotation on its way", async () => (await savesNow()) > beforeQuote);
+  await rowOf(device, mark).getByRole("textbox").fill("A fourth thought");
+  await device.use("release", "a save");
+  await at.becomesEqual(
+    () => textOf(waited),
+    `<p>Waited</p>${ofMark("A third thought")}`,
+    "a quotation that waited keeps the comment it was asked with",
+  );
+  await sleep(500);
+  at.equal(
+    await rowSays("Added to “Waited”."),
+    0,
+    "its message is not shown beside the comment typed since",
+  );
+
+  const chosen = await device.use("note", item, "<p>Zz held key</p>");
+  const onTheLast = () =>
+    until("the last note in focus", () =>
+      tab.evaluate(() => document.activeElement?.textContent === "Zz held key"),
+    );
+  const rowOpener = rowOf(device, mark).getByRole("button", { name: "To a note", exact: true });
+  await device.use("hold", "a save");
+  const beforeHeld = await savesNow();
+  await comment(device, mark, "A held thought");
+  await until("the held comment on its way", async () => (await savesNow()) > beforeHeld);
+  const beforeKey = await notesNow(item);
+  await rowOpener.focus();
+  await tab.keyboard.press("Enter");
+  await menu.waitFor();
+  await tab.keyboard.press("End");
+  await tab.keyboard.press("ArrowUp");
+  await onTheLast();
+  await tab.keyboard.down("Enter");
+  await tab.keyboard.down("Enter");
+  await tab.keyboard.down("Enter");
+  await tab.keyboard.up("Enter");
+  await sleep(300);
+  await tab.keyboard.press("Enter");
+  await tab.keyboard.press("Enter");
+  await sleep(300);
+  await device.use("release", "a save");
+  await at.becomesEqual(
+    () => textOf(chosen),
+    `<p>Zz held key</p>${ofMark("A held thought")}`,
+    "Enter held through two repeats behind a save, and pressed twice more, quotes into the chosen note once",
+  );
+  await sleep(500);
+  at.equal(await changedSince(beforeKey), [chosen], "and into no other note");
+
+  const heldComment = async (text: string) => {
+    await device.use("hold", "a save");
+    const before = await savesNow();
+    await comment(device, mark, text);
+    await until(`"${text}" on its way`, async () => (await savesNow()) > before);
+  };
+  const once = async (before: Notes, to: RecordId | null, said: string, about: string) => {
+    await at.becomes(
+      async () => (await changedSince(before)).length,
+      (count) => count > 0,
+      `${about}: a note gets the quotation`,
+    );
+    await sleep(500);
+    const changed = await changedSince(before);
+    const [note] = changed;
+    const was = new Map(before.map(([note, text]) => [note, text]));
+    if (to === null) {
+      at.holds(
+        changed.length === 1 && note !== undefined && !was.has(note),
+        `${about}: a new note gets it, and no note that was there`,
+        changed,
+      );
+    } else {
+      at.equal(changed, [to], `${about}: the chosen note gets it, and no other`);
+    }
+    at.equal(
+      note === undefined ? null : await textOf(note),
+      `${was.get(note as RecordId) ?? ""}${said}`,
+      `${about}: once`,
+    );
+  };
+  const firstNote = async () => (await device.use("notesOf", item))[0] ?? null;
+  const pressAgain = async (to: string, wait = 0) => {
+    await rowOpener.focus();
+    await tab.keyboard.press("Enter");
+    await menu.waitFor();
+    await tab.keyboard.press(to);
+    await tab.keyboard.press("Enter");
+    if (wait === 0) {
+      await tab.keyboard.press("Tab");
+      await tab.keyboard.press("Shift+Tab");
+    } else {
+      await sleep(wait);
+    }
+    await tab.keyboard.press("Enter");
+    await menu.waitFor();
+    await tab.keyboard.press(to);
+    await tab.keyboard.press("Enter");
+    await sleep(300);
+    await device.use("release", "a save");
+  };
+  await heldComment("A retried thought");
+  const beforeRetry = await notesNow(item);
+  const retried = await firstNote();
+  await pressAgain("Home");
+  await once(
+    beforeRetry,
+    retried,
+    ofMark("A retried thought"),
+    "a choice pressed again after Tab and Shift+Tab while it waits",
+  );
+  await heldComment("A thought for a new note");
+  const beforeFresh = await notesNow(item);
+  await pressAgain("End");
+  await once(
+    beforeFresh,
+    null,
+    ofMark("A thought for a new note"),
+    "“New note” pressed again after Tab and Shift+Tab while it waits",
+  );
+  await heldComment("A clicked thought");
+  const beforeClicks = await notesNow(item);
+  await toNote(rowOf(device, mark), "Waited");
+  await toNote(rowOf(device, mark), "Waited");
+  await sleep(300);
+  await device.use("release", "a save");
+  await once(
+    beforeClicks,
+    waited,
+    ofMark("A clicked thought"),
+    "a choice made again with the mouse while it waits",
+  );
+  await heldComment("A slow thought");
+  const beforeSlow = await notesNow(item);
+  const slow = await firstNote();
+  await pressAgain("Home", 5_500);
+  await once(beforeSlow, slow, ofMark("A slow thought"), "a choice pressed again 5 seconds later");
+  const afterSlow = await notesNow(item);
+  await rowOpener.focus();
+  await tab.keyboard.press("Enter");
+  await menu.waitFor();
+  await tab.keyboard.press("Home");
+  await tab.keyboard.press("Enter");
+  await once(
+    afterSlow,
+    slow,
+    ofMark("A slow thought"),
+    "the same choice made anew after its quotation arrived quotes again",
+  );
+
+  await device.view("i", 0, "1", 0);
+  await clickText(device, 2);
+  const barOpener = bar.getByRole("button", { name: "To a note", exact: true });
+  const beforeFast = await notesNow(item);
+  const chosenText = await textOf(chosen);
+  await barOpener.focus();
+  await tab.keyboard.press("Enter");
+  await menu.waitFor();
+  await tab.keyboard.press("End");
+  await tab.keyboard.press("ArrowUp");
+  await onTheLast();
+  await tab.keyboard.down("Enter");
+  await until("the quotation in the note", async () => (await textOf(chosen)) !== chosenText);
+  await sleep(300);
+  await tab.keyboard.down("Enter");
+  await tab.keyboard.down("Enter");
+  await tab.keyboard.up("Enter");
+  await sleep(500);
+  at.equal(await textOf(chosen), `${chosenText}${quote}`, "Enter held on a note quotes once");
+  at.equal(await menu.count(), 0, "and does not open the menu again after the quotation");
+  at.equal(await changedSince(beforeFast), [chosen], "and puts it into no other note");
+
+  const beforeOpener = await notesNow(item);
+  await barOpener.focus();
+  await tab.keyboard.down("Enter");
+  await menu.waitFor();
+  await tab.keyboard.down("Enter");
+  await tab.keyboard.down("Enter");
+  await tab.keyboard.up("Enter");
+  await sleep(500);
+  at.equal(await menu.count(), 1, "Enter held on “To a note” opens its menu");
+  at.equal(await changedSince(beforeOpener), [], "and chooses no note");
+  await tab.keyboard.press("Escape");
+
+  const pressedTwice = await device.use("note", item, "<p>Two presses</p>");
+  await device.use("hold", "a save");
+  await toNote(bar, "Two presses");
+  await toNote(bar, "Two presses");
+  await sleep(300);
+  await device.use("release", "a save");
+  await at.becomesEqual(
+    () => textOf(pressedTwice),
+    `<p>Two presses</p>${quote}`,
+    "two presses on the bar while its quotation waits",
+  );
+  await sleep(500);
+  at.equal(await textOf(pressedTwice), `<p>Two presses</p>${quote}`, "quote once");
+
+  const focused = () => tab.evaluate(() => document.activeElement?.textContent ?? null);
+  const keyed = await device.use("note", item, "<p>Zz keyed</p>");
+  const beforeKeyed = await notesNow(item);
+  await device.use("hold", "a save");
+  await barOpener.focus();
+  await tab.keyboard.press("Enter");
+  await menu.waitFor();
+  await tab.keyboard.press("End");
+  await tab.keyboard.press("ArrowUp");
+  await until("“Zz keyed” in focus", async () => (await focused()) === "Zz keyed");
+  await tab.keyboard.press("Enter");
+  await until("the focus back on “To a note”", async () => (await focused()) === "To a note");
+  await tab.keyboard.press("Enter");
+  await sleep(200);
+  const afterOne = await menu.count();
+  await tab.keyboard.press("Enter");
+  await sleep(300);
+  at.equal(
+    [afterOne, await menu.count()],
+    [0, 0],
+    "Enter pressed twice on “To a note” of the bar while its quotation waits opens no menu",
+  );
+  await device.use("release", "a save");
+  await at.becomesEqual(
+    () => textOf(keyed),
+    `<p>Zz keyed</p>${quote}`,
+    "and the note chosen by the keys gets the quotation",
+  );
+  await sleep(500);
+  at.equal(await changedSince(beforeKeyed), [keyed], "and no other note");
+
+  const bare = await device.use("item");
+  const beforeMoveAway = await notesNow(item);
+  await barOpener.focus();
+  await tab.keyboard.press("Enter");
+  await menu.waitFor();
+  await tab.keyboard.press("End");
+  await until("“New note” in focus", async () => (await focused()) === "New note");
+  const homeBase = await device.use("baseOf", attachment, "parent");
+  const movedAway = await device.use("elsewhere", [
+    { type: "record.move", record: attachment, parent: bare, base: homeBase as never },
+  ]);
+  at.holds(
+    movedAway.saved,
+    "another tab moves the file to an item without notes while “To a note” is open",
+    movedAway,
+  );
+  await at.becomesEqual(
+    () => menu.count(),
+    0,
+    "the menu of the notes closes when the file moves to another item",
+  );
+  at.equal(await focused(), "To a note", "and gives the focus back to “To a note”");
+  await tab.keyboard.press("Enter");
+  await sleep(500);
+  at.equal(
+    [await notesNow(item), await device.use("notesOf", bare)],
+    [beforeMoveAway, []],
+    "Enter after the move makes no note under either item",
+  );
+  await tab.keyboard.press("Escape");
+  const bareBase = await device.use("baseOf", attachment, "parent");
+  const movedHome = await device.use("elsewhere", [
+    { type: "record.move", record: attachment, parent: item, base: bareBase as never },
+  ]);
+  at.holds(movedHome.saved, "another tab moves the file back", movedHome);
+  await sleep(500);
+
+  const trashedHeld = await device.use("note", item, "<p>Trashed while held</p>");
+  await device.use("hold", "a save");
+  const beforeOwn = await savesNow();
+  await toNote(bar, "Trashed while held");
+  await until("the quotation handed on", async () => (await savesNow()) > beforeOwn);
+  const heldBase = await device.use("baseOf", trashedHeld, "trashed");
+  const trashedNow = await device.use("elsewhere", [
+    { type: "record.trash", record: trashedHeld, trashed: true, base: heldBase as never },
+  ]);
+  at.holds(
+    trashedNow.saved,
+    "another tab trashes the note while its quotation is saved",
+    trashedNow,
+  );
+  await device.use("release", "a save");
+  await at.becomes(
+    () =>
+      bar
+        .getByText("“Trashed while held” is no longer a note of this item.", { exact: false })
+        .count(),
+    (count) => count === 1,
+    "a quotation whose save waited while its note went to the trash says so",
+  );
+  at.equal(await textOf(trashedHeld), "<p>Trashed while held</p>", "and that note keeps its text");
+
+  const passedBy = await device.use("item");
+  const moveTo = async (parent: RecordId, about: string) => {
+    const base = await device.use("baseOf", attachment, "parent");
+    const moved = await device.use("elsewhere", [
+      { type: "record.move", record: attachment, parent, base: base as never },
+    ]);
+    at.holds(moved.saved, about, moved);
+  };
+  await heldComment("A round thought");
+  const beforeTrip = await notesNow(item);
+  const askedBefore = (await device.use("quotes")).length;
+  await toNote(rowOf(device, mark), "Older words");
+  await toNote(rowOf(device, mark), "New note");
+  await moveTo(passedBy, "another tab moves the file to another item while two quotations wait");
+  await rowOpener.click();
+  await until(
+    "the notes of the other item in the menu",
+    async () => (await menu.getByRole("menuitem").allInnerTexts()).join() === "New note",
+  );
+  await tab.keyboard.press("Escape");
+  await moveTo(item, "and back to its item before they are saved");
+  await until("the notes of the item in the menu again", async () => {
+    await rowOpener.click();
+    const found = await menu.getByRole("menuitem", { name: "Older words", exact: true }).count();
+    if (found === 0) {
+      await tab.keyboard.press("Escape");
+    }
+    return found === 1;
+  });
+  await menu.getByRole("menuitem", { name: "Older words", exact: true }).click();
+  await toNote(rowOf(device, mark), "New note");
+  await sleep(300);
+  await device.use("release", "a save");
+  await at.becomes(
+    async () => (await changedSince(beforeTrip)).length,
+    (count) => count >= 2,
+    "the two quotations chosen again after the file went away and came back arrive",
+  );
+  await sleep(500);
+  const tripped = await changedSince(beforeTrip);
+  const tripWas = new Map(beforeTrip.map(([note, text]) => [note, text]));
+  const tripMade = tripped.filter((note) => !tripWas.has(note));
+  at.equal(
+    [tripped.length, tripped.includes(older), tripMade.length],
+    [2, true, 1],
+    "the same two choices made again after the file went away and came back change only their notes",
+  );
+  at.equal(
+    [await textOf(older), tripMade[0] === undefined ? null : await textOf(tripMade[0])],
+    [`${tripWas.get(older) ?? ""}${ofMark("A round thought")}`, ofMark("A round thought")],
+    "and each note gets the quotation once",
+  );
+  at.equal(
+    (await device.use("quotes")).slice(askedBefore),
+    [older, null],
+    "and the reader asks for each quotation once",
+  );
+
+  const elsewhereItem = await device.use("item");
+  const ofAnother = await device.use("note", elsewhereItem, "<p>Of another item</p>");
+  await device.use("hold", "a save");
+  const beforeMove = await savesNow();
+  await comment(device, mark, "A moving thought");
+  await until(
+    "the comment before the move on its way",
+    async () => (await savesNow()) > beforeMove,
+  );
+  const beforeMoved = await notesNow(item);
+  await toNote(rowOf(device, mark), "Older words");
+  await toNote(rowOf(device, mark), "New note");
+  const fileBase = await device.use("baseOf", attachment, "parent");
+  const movedFile = await device.use("elsewhere", [
+    { type: "record.move", record: attachment, parent: elsewhereItem, base: fileBase as never },
+  ]);
+  at.holds(movedFile.saved, "another tab moves the file to another item", movedFile);
+  await rowOpener.click();
+  await until(
+    "the notes of the other item in the menu",
+    async () => (await menu.getByRole("menuitem", { name: "Of another item" }).count()) === 1,
+  );
+  await tab.keyboard.press("Escape");
+  await device.use("release", "a save");
+  await at.becomes(
+    () => rowSays("This file is no longer under the same item."),
+    (count) => count === 1,
+    "the list says that the file left the item of the note",
+  );
+  await sleep(500);
+  at.equal(
+    await notesNow(item),
+    beforeMoved,
+    "quotations that waited while the file moved write into no note of the item it left, and make none",
+  );
+  at.equal(await device.use("notesOf", elsewhereItem), [ofAnother], "nor into the item it went to");
+
+  const fourthItem = await device.use("item");
+  await comment(device, mark, "An own thought");
+  await until("the own thought stored", async () => (await commentNow()) === "An own thought");
+  await device.use("hold", "a save");
+  const beforeHanded = await savesNow();
+  await toNote(rowOf(device, mark), "Of another item");
+  await until("the quotation handed on", async () => (await savesNow()) > beforeHanded);
+  const ownBase = await device.use("baseOf", attachment, "parent");
+  const movedOn = await device.use("elsewhere", [
+    { type: "record.move", record: attachment, parent: fourthItem, base: ownBase as never },
+  ]);
+  at.holds(movedOn.saved, "another tab moves the file while its quotation is saved", movedOn);
+  await device.use("release", "a save");
+  await at.becomes(
+    () => rowSays("This file is no longer under the same item."),
+    (count) => count === 1,
+    "a quotation whose save waited while the file moved says so",
+  );
+  await sleep(500);
+  at.equal(
+    [await textOf(ofAnother), await device.use("notesOf", fourthItem)],
+    ["<p>Of another item</p>", []],
+    "and writes into no note of either item",
+  );
+  const backBase = await device.use("baseOf", attachment, "parent");
+  const movedBack = await device.use("elsewhere", [
+    { type: "record.move", record: attachment, parent: elsewhereItem, base: backBase as never },
+  ]);
+  at.holds(movedBack.saved, "another tab moves the file back", movedBack);
+
+  const ofAnotherText = `<p>Of another item</p>${ofMark("An own thought")}`;
+  await device.use("hold", "a save");
+  const beforeClose = await savesNow();
+  await rowOf(device, mark).getByRole("button", { name: "Blue", exact: true }).click();
+  await until("the colour on its way", async () => (await savesNow()) > beforeClose);
+  await toNote(rowOf(device, mark), "Of another item");
+  await device.tryToLeave();
+  await sleep(300);
+  await device.use("release", "a save");
+  await tab.locator("dialog.reader").waitFor({ state: "detached" });
+  await at.becomesEqual(
+    () => textOf(ofAnother),
+    ofAnotherText,
+    "a quotation that waited when the user closed the reader is in its note",
+  );
+
+  await device.open(attachment);
+  await comment(device, mark, "A last thought");
+  await until("the last thought stored", async () => (await commentNow()) === "A last thought");
+  await device.use("hold", "a save");
+  const beforeGone = await savesNow();
+  await rowOf(device, mark).getByRole("button", { name: "Green", exact: true }).click();
+  await until("the other colour on its way", async () => (await savesNow()) > beforeGone);
+  await toNote(rowOf(device, mark), "Of another item");
+  await device.use("open", null);
+  await tab.locator("dialog.reader").waitFor({ state: "detached" });
+  await device.use("release", "a save");
+  await sleep(500);
+  at.equal(
+    await textOf(ofAnother),
+    ofAnotherText,
+    "a quotation whose reader the page took away while it waited writes nothing",
+  );
+
+  await device.open(attachment);
+  await comment(device, mark, "A standalone thought");
+  await until(
+    "the standalone thought stored",
+    async () => (await commentNow()) === "A standalone thought",
+  );
+  await device.use("hold", "a save");
+  const beforeAlone = await savesNow();
+  await toNote(rowOf(device, mark), "Of another item");
+  await until("the quotation handed on", async () => (await savesNow()) > beforeAlone);
+  const aloneBase = await device.use("baseOf", attachment, "parent");
+  const madeAlone = await device.use("elsewhere", [
+    { type: "record.move", record: attachment, parent: null, base: aloneBase as never },
+  ]);
+  at.holds(madeAlone.saved, "another tab takes the file out of its item", madeAlone);
+  await at.becomes(
+    () => rowOf(device, mark).getByRole("button", { name: "To a note", exact: true }).count(),
+    (count) => count === 0,
+    "a file that leaves its item offers no note",
+  );
+  await device.use("release", "a save");
+  await at.becomes(
+    () => rowSays("This file is no longer under the same item."),
+    (count) => count === 1,
+    "and the row says why the quotation that waited went nowhere",
+  );
+  at.equal(await textOf(ofAnother), ofAnotherText, "and the note keeps its text");
+  await device.leave();
+
+  const twice = await device.add("twice", undefined, item);
+  const across = await device.use("note", item, "<p>Across</p>");
+  await device.open(twice);
+  await device.view("2", 1, "1", 0);
+  await device.view("1", 0, "1", 0);
+  const selects = async (keys: readonly string[], text: string) => {
+    for (const key of keys) {
+      await pages.press(key);
+    }
+    await at.becomes(
+      async () => {
+        await bar.getByRole("button", { name: "Copy" }).click();
+        return copied();
+      },
+      (found) => found === text,
+      `the keys select "${text}"`,
+    );
+  };
+  await selects(["c", "End", "Shift+ArrowRight", "Control+Shift+ArrowRight"], "two");
+  await toNote(bar, "Across");
+  await at.becomesEqual(
+    () => textOf(across),
+    `<p>Across</p>${quoted("two", "2")}`,
+    "a selection that starts at the end of a page names the page of its words",
+  );
+  await selects(["Escape", "End", "Shift+ArrowRight"], "");
+  await toNote(bar, "Across");
+  await selects(["Control+Shift+ArrowRight"], "three");
+  await toNote(bar, "Across");
+  await at.becomesEqual(
+    () => textOf(across),
+    `<p>Across</p>${quoted("two", "2")}${quoted("three", "1")}`,
+    "a selection of a page break alone writes nothing",
+  );
+  await device.leave();
+
+  const unnumbered = await device.add("unnumbered", undefined, item);
+  const cover = await device.use("note", item, "<p>Cover</p>");
+  await device.open(unnumbered);
+  await device.view("", 0, "1", 0);
+  await selects(["c", "Shift+End"], "A cover");
+  await toNote(bar, "Cover");
+  await at.becomesEqual(
+    () => textOf(cover),
+    `<p>Cover</p>${quoted("A cover", "1")}`,
+    "a selection on a page without a label names the page by its number",
+  );
+  await bar.getByRole("button", { name: "Highlight", exact: true }).click();
+  await until("the highlight of the cover", async () => {
+    return (await device.annotations(unnumbered)).length === 1;
+  });
+  const [onCover] = await device.annotations(unnumbered);
+  const coverMark = onCover?.record ?? attachment;
+  await rowOf(device, coverMark).getByRole("button").first().click();
+  await toNote(rowOf(device, coverMark), "Cover");
+  await at.becomesEqual(
+    () => textOf(cover),
+    `<p>Cover</p>${quoted("A cover", "1")}${quoted("A cover", "1")}`,
+    "a highlight on a page without a label names the page by its number",
+  );
+  await device.leave();
+
+  const alone = await device.add("kinds");
+  await device.open(alone);
+  await device.view("i", 0, "1", 0);
+  await clickText(device, 2);
+  await bar.getByRole("button", { name: "Copy" }).waitFor();
+  at.equal(
+    await bar.getByRole("button", { name: "To a note" }).count(),
+    0,
+    "a file that belongs to no item offers no note",
+  );
+}
+
 async function theNumbers(at: Trial): Promise<void> {
   const found = new Map<string, number[]>();
   const note = (what: string, n: number) => found.set(what, [...(found.get(what) ?? []), n]);
@@ -3776,6 +5113,9 @@ const scenarios: Partial<Record<Name, (at: Trial) => Promise<void>>> = {
   "hostile annotations": hostileAnnotations,
   "a picture with much behind it": swollenPicture,
   "a file without an end": withoutEnd,
+  "the page where the user left": whereTheUserLeft,
+  "back after a jump": backAfterAJump,
+  "a quotation into a note": aQuotation,
   ...(runs > 0 ? { numbers: theNumbers } : {}),
 };
 await stage.run(scenarios, (name) => new Trial(stage, name));

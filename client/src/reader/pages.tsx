@@ -3,6 +3,7 @@ import {
   type KeyboardEvent,
   type MouseEvent,
   type PointerEvent,
+  type ReactNode,
   type Ref,
   type SetStateAction,
   useCallback,
@@ -17,6 +18,7 @@ import { type Book, type Link, NoAnswer, type Turn, type Words } from "../host/b
 import { Button } from "../ui/button.tsx";
 import { type Met, metOn, spanOf } from "./ends.ts";
 import {
+  type Anchor,
   boundsOnScreen,
   type Matrix,
   matrixOf,
@@ -45,7 +47,8 @@ import {
 import type { Hit } from "./search.ts";
 import { boxOnScreen, MarkShape, PlaceShape, pointsOf } from "./shapes.tsx";
 import { texts } from "./texts.ts";
-import { type PagePoint, useView } from "./view.ts";
+import { type Noting, ToNote } from "./to-note.tsx";
+import { type PagePoint, useView, type Where } from "./view.ts";
 import {
   boxesOf,
   cursorAt,
@@ -73,6 +76,8 @@ export interface Made {
 
 export interface PagesHandle {
   show(page: number, bounds?: Bounds | null): void;
+  jump(page: number, bounds?: Bounds | null): void;
+  go(where: Where): void;
   focus(): void;
   take(hit: Hit): void;
   scale(): number;
@@ -95,6 +100,10 @@ interface PagesProps {
   readonly isOther: (mark: Mark) => boolean;
   readonly canChange: (mark: Mark) => boolean;
   readonly onView: (view: { readonly current: number; readonly scale: number }) => void;
+  readonly start: Anchor;
+  readonly onPlace: (place: Anchor) => void;
+  readonly onJump: (from: Where) => void;
+  readonly toNote: Noting | null;
   readonly isBehind: (mark: Mark) => boolean;
   readonly onMake: (made: Made) => Promise<RecordId | null>;
   readonly onMove: (mark: Mark, made: Made) => Promise<boolean>;
@@ -158,8 +167,8 @@ export function Pages(props: PagesProps) {
     props;
   const { onMake, onMove, onChoose, onView, onTrouble } = props;
   const { unread } = texts.selection;
-  const orSay = (reading: Promise<unknown>) =>
-    void reading.then(
+  const heardOf = (reading: Promise<unknown>) =>
+    reading.then(
       () => onTrouble((now) => (now === unread ? null : now)),
       (failure) => {
         if (!(failure instanceof NoAnswer)) {
@@ -168,12 +177,33 @@ export function Pages(props: PagesProps) {
         onTrouble(unread);
       },
     );
+  const orSay = (reading: Promise<unknown>) => void heardOf(reading);
   const box = useRef<HTMLDivElement>(null);
-  const view = useView(box, book, { zoom, turn });
-  const { layout, current } = view;
+  const view = useView(box, book, { zoom, turn }, props.start, props.onPlace);
+  const { onJump, toNote } = props;
   const [span, setSpan] = useState<Span | null>(null);
+  const shownSpan = useRef<Span | null>(null);
+  useEffect(() => {
+    shownSpan.current = span;
+  }, [span]);
+  const spanAtJump = useRef(new WeakMap<Where, Span | null>());
+  const leave = useCallback(
+    (from: Where) => {
+      spanAtJump.current.set(from, shownSpan.current);
+      onJump(from);
+    },
+    [onJump],
+  );
+  const jump = useCallback(
+    (page: number, bounds: Bounds | null = null) => {
+      leave(view.place());
+      view.show(page, bounds);
+    },
+    [leave, view.place, view.show],
+  );
+  const { layout, current } = view;
   const [isPicked, setIsPicked] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ readonly of: Span; readonly text: string } | null>(null);
   const [drag, setDrag] = useState<Drag | null>(null);
   const dragging = useRef<Drag | null>(null);
   const [moved, setMoved] = useState<ReadonlyMap<RecordId, Place>>(new Map());
@@ -197,16 +227,25 @@ export function Pages(props: PagesProps) {
   const select = useCallback((next: Span | null, picked = false) => {
     setSpan(next);
     setIsPicked(picked && next !== null && !isEmpty(next));
-    setNotice(null);
   }, []);
 
+  const left = useRef<Hit | null>(null);
   useImperativeHandle(
     props.ref,
     () => ({
       show: view.show,
+      jump,
+      go: (where) => {
+        left.current = search.hit;
+        if (span !== null && span !== spanAtJump.current.get(where)) {
+          select(null);
+        }
+        view.go(where);
+      },
       focus: () => box.current?.focus({ preventScroll: true }),
-      take: ({ page, at }) => {
-        const words = letters.known.get(page);
+      take: (hit) => {
+        const { page, at } = hit;
+        const words = hit === left.current ? undefined : letters.known.get(page);
         const found = words === undefined ? [] : find(words, search.needle);
         const part = found[Math.min(at, found.length - 1)];
         if (part !== undefined) {
@@ -215,7 +254,17 @@ export function Pages(props: PagesProps) {
       },
       scale: () => layout.scale,
     }),
-    [view.show, letters.known, search.needle, select, layout.scale],
+    [
+      view.show,
+      jump,
+      view.go,
+      span,
+      letters.known,
+      search.hit,
+      search.needle,
+      select,
+      layout.scale,
+    ],
   );
 
   const topOf = (page: number, point: Point) =>
@@ -271,13 +320,23 @@ export function Pages(props: PagesProps) {
       select(null);
     }
   };
+  const quote = async (chosen: Span, note: RecordId | null, title: string, to: Noting) => {
+    const quotation = async () => {
+      const quoted = await letters.quoteOf(chosen);
+      return (
+        quoted && { ...quoted, comment: "", page: label(quoted.page) || String(quoted.page + 1) }
+      );
+    };
+    const said = await to.put({ of: JSON.stringify(inOrder(chosen)), quotation }, note, title);
+    setNotice(said === null ? null : { of: chosen, text: said });
+  };
   const copy = async (chosen: Span) => {
     const text = await letters.textOf(chosen);
     try {
       await navigator.clipboard.writeText(text);
-      setNotice(texts.selection.copied);
+      setNotice({ of: chosen, text: texts.selection.copied });
     } catch {
-      setNotice(texts.selection.notCopied);
+      setNotice({ of: chosen, text: texts.selection.notCopied });
     }
   };
 
@@ -624,8 +683,11 @@ export function Pages(props: PagesProps) {
     const steps = stepOfKey(event);
     const held = marks.find(({ record }) => record === chosen);
     const isSelected = span !== null && !isEmpty(span);
+    const isBack = event.altKey && !event.shiftKey && event.key === "ArrowLeft";
     if (isCommand && event.key === "c" && isSelected) {
       orSay(copy(span));
+    } else if (isBack) {
+      props.onKey("Alt+ArrowLeft");
     } else if (steps !== null && (isCursor || (event.shiftKey && isSelected))) {
       orSay(moveCursor(steps, event.shiftKey));
     } else if (held !== undefined && nudge(event, held)) {
@@ -657,22 +719,36 @@ export function Pages(props: PagesProps) {
   const follow = ({ goal }: Link) => {
     if ("page" in goal) {
       const [x, , X] = layout.shapeOf(goal.page).view;
-      view.show(goal.page, goal.y === null ? null : [x, goal.y, X, goal.y]);
+      jump(goal.page, goal.y === null ? null : [x, goal.y, X, goal.y]);
+      box.current?.focus({ preventScroll: true });
     }
   };
 
   const hit = search.hit;
   const hitWords = hit === null ? undefined : letters.known.get(hit.page);
-  const { show } = view;
+  const { show, place } = view;
+  const needle = search.needle;
+  const isSearching = useRef(false);
+  const shownHit = useRef<{ readonly hit: Hit; readonly hasWords: boolean } | null>(null);
   useEffect(() => {
+    if (hit !== null && !isSearching.current) {
+      leave(place());
+    }
+    isSearching.current = needle !== "" && (hit !== null || isSearching.current);
     if (hit !== null) {
       letters.want(hit.page);
     }
-  }, [hit, letters.want]);
+  }, [hit, needle, letters.want, leave, place]);
   useEffect(() => {
-    if (hit === null) {
+    const hasWords = hitWords !== undefined;
+    if (
+      hit === null ||
+      hit === left.current ||
+      (shownHit.current?.hit === hit && (shownHit.current.hasWords || !hasWords))
+    ) {
       return;
     }
+    shownHit.current = { hit, hasWords };
     const found = hitWords === undefined ? undefined : find(hitWords, search.needle);
     const part = found?.[Math.min(hit.at, found.length - 1)];
     const boxes = part === undefined || hitWords === undefined ? [] : boxesOf(hitWords, ...part);
@@ -812,7 +888,7 @@ export function Pages(props: PagesProps) {
             left={view.leftOf(end.page)}
             top={layout.tops[end.page] ?? 0}
             scale={layout.scale}
-            notice={notice}
+            notice={notice?.of === span ? notice.text : null}
             canMark={canMark}
             onMark={(type) => {
               box.current?.focus({ preventScroll: true });
@@ -821,7 +897,16 @@ export function Pages(props: PagesProps) {
               }
             }}
             onCopy={() => span !== null && orSay(copy(span))}
-          />
+          >
+            {toNote !== null && (
+              <ToNote
+                noting={toNote}
+                onChoose={(note, title) =>
+                  heardOf(span === null ? Promise.resolve() : quote(span, note, title, toNote))
+                }
+              />
+            )}
+          </SelectionBar>
         )}
       </div>
     </div>
@@ -843,6 +928,7 @@ function SelectionBar({
   canMark,
   onMark,
   onCopy,
+  children,
 }: {
   place: Bounds | null;
   left: number;
@@ -852,6 +938,7 @@ function SelectionBar({
   canMark: boolean;
   onMark: (type: "highlight" | "underline") => void;
   onCopy: () => void;
+  children: ReactNode;
 }) {
   if (place === null) {
     return null;
@@ -876,6 +963,7 @@ function SelectionBar({
       <Button variant="ghost" onClick={onCopy}>
         {texts.selection.copy}
       </Button>
+      {children}
       {notice !== null && <p role="status">{notice}</p>}
     </div>
   );

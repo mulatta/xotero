@@ -82,6 +82,29 @@ test("a value is behind from the moment of the change until the screen shows the
   expect(["a", "b", "c", "from elsewhere"].map(isBehind)).toEqual([true, true, false, false]);
 });
 
+test("a turn begins when the change before it is stored, and the next change waits for it", async () => {
+  const { queue, sent, answer } = line();
+  const work = Promise.withResolvers<string>();
+  let isBegun = false;
+  void queue.send(colour("#111111", "a"));
+  const turned = queue.turn(() => {
+    isBegun = true;
+    return work.promise;
+  });
+  void queue.send(colour("#333333", "x"));
+  await vi.waitFor(() => expect(sent).toHaveLength(1));
+  await new Promise((done) => setTimeout(done));
+  expect(isBegun).toBe(false);
+  await answer("b");
+  expect(isBegun).toBe(true);
+  await new Promise((done) => setTimeout(done));
+  expect(sent).toHaveLength(1);
+  work.resolve("done");
+  expect(await turned).toBe("done");
+  await answer("c");
+  expect(sent).toEqual([["a"], ["x"]]);
+});
+
 describe("the annotations of one press", () => {
   const trash = (n: number): Removed => ({
     type: "record.trash",

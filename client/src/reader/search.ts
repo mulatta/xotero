@@ -87,13 +87,14 @@ const nothing: Counted = { counts: new Map(), unread: 0, isDone: true };
 export function useSearch(book: Book, current: number): Search {
   const [needle, setNeedle] = useState("");
   const [{ counts, unread, isDone }, setCounted] = useState(nothing);
-  const [hit, setHit] = useState<Hit | null>(null);
+  const [found, setFound] = useState<{ readonly needle: string; readonly hit: Hit } | null>(null);
+  const hit = found?.needle === needle ? found.hit : null;
   const known = useRef(new Map<number, string>());
   const start = useRef(current);
 
   useEffect(() => {
     setCounted({ ...nothing, isDone: needle === "" });
-    setHit(null);
+    setFound(null);
     if (needle === "") {
       return;
     }
@@ -103,7 +104,7 @@ export function useSearch(book: Book, current: number): Search {
       const [first] = counted.counts.keys();
       setCounted(counted);
       if (first !== undefined) {
-        setHit((now) => now ?? { page: first, at: 0 });
+        setFound((now) => now ?? { needle, hit: { page: first, at: 0 } });
       }
     }).catch(console.error);
     return () => stop.abort();
@@ -133,12 +134,12 @@ export function useSearch(book: Book, current: number): Search {
     }
     const next = hit.at + way;
     if (next >= 0 && next < (counts.get(hit.page) ?? 0)) {
-      setHit({ page: hit.page, at: next });
+      setFound({ needle, hit: { page: hit.page, at: next } });
       return;
     }
     const place = (order.indexOf(hit.page) + way + order.length) % order.length;
     const page = order[place] ?? hit.page;
-    setHit({ page, at: way === 1 ? 0 : (counts.get(page) ?? 1) - 1 });
+    setFound({ needle, hit: { page, at: way === 1 ? 0 : (counts.get(page) ?? 1) - 1 } });
   };
   return { needle, total, unread, isDone, hit, number, ask, step };
 }

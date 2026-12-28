@@ -68,6 +68,7 @@ const markup = ({ rows = [], edits = [], chosen = none, ...more }: Shown) => {
       onFocused={() => {}}
       onShow={() => {}}
       onRemove={async () => false}
+      toNote={null}
       onRest={() => {}}
       {...more}
     />,

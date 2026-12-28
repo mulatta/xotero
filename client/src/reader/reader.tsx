@@ -14,7 +14,7 @@ import type { AnnotationRow } from "../core/read/annotations.ts";
 import type { KeptEdit } from "../core/read/kept.ts";
 import type { RecordAnswer } from "../core/read/record.ts";
 import type { Book, Goal, Turn } from "../host/book.ts";
-import type { Client } from "../host/tab.ts";
+import type { Client, Saved } from "../host/tab.ts";
 import { Button } from "../ui/button.tsx";
 import { useAnswer } from "../ui/live.ts";
 import { shared } from "../ui/texts.ts";
@@ -31,7 +31,7 @@ import {
   targetsOf,
 } from "./chosen.ts";
 import type { ReaderProps } from "./dialog.tsx";
-import { LEAST, MOST, type Zoom } from "./layout.ts";
+import { type Anchor, LEAST, MOST, type Zoom } from "./layout.ts";
 import { useLetters } from "./letters.ts";
 import { type Changes, type Fresh, List } from "./list.tsx";
 import {
@@ -51,6 +51,8 @@ import { Queue } from "./queue.ts";
 import { saidOf, useSearch } from "./search.ts";
 import { Side } from "./side.tsx";
 import { texts } from "./texts.ts";
+import { type Noting, notingOf } from "./to-note.tsx";
+import type { Where } from "./view.ts";
 
 type Early = RefObject<string[] | null>;
 
@@ -145,6 +147,14 @@ function Locked({ isWrong, onOpen }: { isWrong: boolean; onOpen: (password: stri
   );
 }
 
+const places = new WeakMap<Client, Map<string, Anchor>>();
+
+function placesOf(client: Client): Map<string, Anchor> {
+  const kept = places.get(client) ?? new Map<string, Anchor>();
+  places.set(client, kept);
+  return kept;
+}
+
 const none: readonly AnnotationRow[] = [];
 const nothingKept: readonly KeptEdit[] = [];
 const noRecords: ReadonlySet<RecordId> = new Set();
@@ -192,6 +202,15 @@ function Open({
     setFresh(note === null ? null : { record: note, from: document.activeElement });
   };
   const [trouble, setTrouble] = useState<string | null>(null);
+  const [way, setWay] = useState<readonly Where[]>([]);
+  const onJump = useCallback((from: Where) => setWay((now) => [...now, from]), []);
+  const back = () => {
+    const last = way.at(-1);
+    if (last !== undefined) {
+      setWay(way.slice(0, -1));
+      pages.current?.go(last);
+    }
+  };
   const comments = textsOf(client, attachment);
   const unsaved = useSyncExternalStore(comments.subscribe, comments.refused);
   const pages = useRef<PagesHandle>(null);
@@ -202,6 +221,8 @@ function Open({
   const libraries = useAnswer(client, { ask: "libraries" });
   const row = libraries?.find((one) => one.library === library);
   const canMark = row?.rights.records === true;
+  const self = useAnswer(client, { ask: "record", library, record: attachment });
+  const item = self?.parent.text === "here" ? self.parent.value : null;
 
   const before = useRef<readonly Mark[]>([]);
   const marks = useMemo(() => {
@@ -221,6 +242,13 @@ function Open({
       early.current = [];
     };
   }, [early]);
+  const isOpen = useRef(true);
+  useEffect(() => {
+    isOpen.current = true;
+    return () => {
+      isOpen.current = false;
+    };
+  }, []);
   const isKnown = libraries !== undefined;
   useEffect(() => {
     if (isKnown) {
@@ -234,6 +262,13 @@ function Open({
   }, [isKnown, early]);
 
   const { pages: count, labels } = book.contents;
+  const left = placesOf(client);
+  const placeKey = `${library} ${attachment}`;
+  const [start] = useState<Anchor>(() => {
+    const { page, share } = left.get(placeKey) ?? { page: 0, share: 0 };
+    return page < count ? { page, share } : { page: count - 1, share: 0 };
+  });
+  const onPlace = useCallback((place: Anchor) => left.set(placeKey, place), [left, placeKey]);
   const labelOf = (page: number) => labels?.[page] ?? String(page + 1);
   const isOther = useCallback(
     (mark: Mark) => mark.place !== null && mark.file !== null && mark.file !== file.sha256,
@@ -244,16 +279,33 @@ function Open({
     () => new Queue((drafts) => client.edit(library, drafts)),
     [client, library],
   );
+  const outcome = useCallback(async (saving: Promise<Saved>): Promise<"saved" | "kept" | null> => {
+    const { why, fates } = await heard(saving);
+    setTrouble(why);
+    if (why !== null) {
+      return null;
+    }
+    return fates.every(({ fate }) => fate === "saved") ? "saved" : "kept";
+  }, []);
   const save = useCallback(
-    async (drafts: Many<Draft> | null): Promise<boolean> => {
-      if (drafts === null) {
-        return false;
-      }
-      const { why, fates } = await heard(queue.send(drafts));
-      setTrouble(why);
-      return why === null && fates.every(({ fate }) => fate === "saved");
-    },
-    [queue],
+    async (drafts: Many<Draft> | null) =>
+      drafts !== null && (await outcome(queue.send(drafts))) === "saved",
+    [queue, outcome],
+  );
+  const toNote = useMemo<Noting | null>(
+    () =>
+      canMark && item !== null
+        ? notingOf({
+            client,
+            library,
+            attachment,
+            item,
+            queue,
+            isOpen: () => isOpen.current,
+            onTrouble: setTrouble,
+          })
+        : null,
+    [canMark, item, client, library, attachment, queue],
   );
   const isBehind = useCallback(
     ({ record, row: { cells } }: Mark) => {
@@ -264,6 +316,7 @@ function Open({
   );
   const leave = async (go: () => void) => {
     await comments.save();
+    await queue.settled();
     if (!comments.isOpen || confirm(texts.notSaved.leave)) {
       comments.cancel();
       go();
@@ -328,13 +381,13 @@ function Open({
   const showMark = (mark: Mark) => {
     const [page] = mark.place === null ? [] : pagesOf(mark.place);
     if (mark.place !== null && page !== undefined && isOnPages(mark.place, count)) {
-      pages.current?.show(page, boundsOn(mark.place, page));
+      pages.current?.jump(page, boundsOn(mark.place, page));
     }
   };
   const goTo = (goal: Goal) => {
     if ("page" in goal) {
       const [x, , X] = book.contents.first.view;
-      pages.current?.show(goal.page, goal.y === null ? null : [x, goal.y, X, goal.y]);
+      pages.current?.jump(goal.page, goal.y === null ? null : [x, goal.y, X, goal.y]);
     }
   };
   const closeSearch = () => {
@@ -364,6 +417,7 @@ function Open({
         }
       });
     },
+    "Alt+ArrowLeft": back,
     Home: () => pages.current?.show(0),
     End: () => pages.current?.show(count - 1),
   };
@@ -398,6 +452,7 @@ function Open({
         />
         <h1 title={title}>{title}</h1>
         <div className="reader-group" role="toolbar" aria-label={bar.view}>
+          <Tool icon="left" label={bar.back} disabled={way.length === 0} onClick={back} />
           <Tool
             icon="up"
             label={bar.previous}
@@ -418,7 +473,7 @@ function Open({
               const at = labels?.indexOf(text) ?? -1;
               const page = at >= 0 ? at : Number(text) - 1;
               if (Number.isInteger(page) && page >= 0 && page < count) {
-                pages.current?.show(page);
+                pages.current?.jump(page);
               }
             }}
           />
@@ -525,6 +580,10 @@ function Open({
           canChange={canChange}
           isBehind={isBehind}
           onView={setView}
+          toNote={toNote}
+          start={start}
+          onPlace={onPlace}
+          onJump={onJump}
           onMake={make}
           onMove={move}
           onChoose={(record) => select(record === null ? nothingChosen : oneOf(record, marks))}
@@ -549,6 +608,7 @@ function Open({
             onSelect={select}
             onFocused={() => setFresh(null)}
             onShow={showMark}
+            toNote={toNote}
             onRemove={remove}
             onRest={() => pages.current?.focus()}
             onDecide={onDecide && (() => void leave(onDecide))}

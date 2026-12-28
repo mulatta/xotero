@@ -33,6 +33,11 @@ export interface WayPoint extends PagePoint {
   readonly isOff?: boolean;
 }
 
+export interface Where {
+  readonly anchor: Anchor;
+  readonly left: number;
+}
+
 export interface View {
   readonly layout: Layout;
   readonly first: number;
@@ -44,9 +49,12 @@ export interface View {
   at(x: number, y: number): PagePoint;
   across(from: PagePoint, to: PagePoint): WayPoint[];
   show(page: number, bounds?: Bounds | null): void;
+  place(): Where;
+  go(where: Where): void;
 }
 
 const SETTLED = 150;
+const UNMEASURED: readonly [number, number] = [800, 600];
 
 export function cut(
   layout: Layout,
@@ -80,18 +88,29 @@ export function cut(
   return [...way, to];
 }
 
+function edgeOf(layout: Layout, turn: Turn, window: number, page: number) {
+  const wide = sizeOf(layout.shapeOf(page), turn)[0] * layout.scale;
+  return [Math.max(0, (Math.max(layout.wide, window) - wide) / 2), wide] as const;
+}
+
 export function useView(
   box: RefObject<HTMLDivElement | null>,
   book: Book,
   { zoom, turn }: { zoom: Zoom; turn: Turn },
+  start: Anchor,
+  onPlace: (place: Anchor) => void,
 ): View {
   const { pages, first: firstShape } = book.contents;
   const [known, setKnown] = useState<ReadonlyMap<number, Shape>>(() => new Map([[0, firstShape]]));
-  const [window, setWindow] = useState<readonly [number, number]>([800, 600]);
+  const [window, setWindow] = useState(UNMEASURED);
   const [corner, setCorner] = useState<readonly [number, number]>([0, 0]);
   const [range, setRange] = useState({ first: 0, last: 0, current: 0 });
   const asked = useRef(new Map<number, Promise<Shape>>());
-  const anchor = useRef<Anchor>({ page: 0, share: 0 });
+  const anchor = useRef<Anchor>(start);
+  const held = useRef<Anchor | null>(start);
+  const placed = useRef(0);
+  const kept = useRef(onPlace);
+  kept.current = onPlace;
   const goal = useRef<{ readonly page: number; readonly bounds: Bounds | null } | null>(null);
 
   const layout = useMemo(
@@ -129,9 +148,13 @@ export function useView(
     if (element === null) {
       return;
     }
-    const { scrollTop, clientHeight } = element;
+    const { scrollTop, scrollHeight, clientHeight } = element;
     const now = latest.current;
-    anchor.current = anchorAt(now, scrollTop);
+    if (Math.abs(scrollTop - Math.min(placed.current, scrollHeight - clientHeight)) >= 1) {
+      held.current = null;
+    }
+    anchor.current = held.current ?? anchorAt(now, scrollTop);
+    kept.current(anchor.current);
     const [first, last] = [pageAt(now, scrollTop), pageAt(now, scrollTop + clientHeight)];
     const current = pageAt(now, scrollTop + clientHeight / 2);
     setRange((before) =>
@@ -147,6 +170,7 @@ export function useView(
       return;
     }
     goal.current = null;
+    held.current = null;
     const { page, bounds } = wanted;
     const top = now.tops[page] ?? 0;
     if (bounds === null) {
@@ -178,13 +202,19 @@ export function useView(
 
   useLayoutEffect(() => {
     const element = box.current;
-    if (element !== null) {
+    if (element !== null && window !== UNMEASURED) {
       latest.current = layout;
       element.scrollTop = placeOfAnchor(layout, anchor.current);
+      const { scrollTop, clientHeight } = element;
+      placed.current = scrollTop;
+      const [first, last] = [pageAt(layout, scrollTop), pageAt(layout, scrollTop + clientHeight)];
+      if (Array.from({ length: last - first + 1 }, (_, at) => first + at).every(layout.isKnown)) {
+        held.current = null;
+      }
       look();
       reach();
     }
-  }, [box, layout, look, reach]);
+  }, [box, layout, window, look, reach]);
 
   useEffect(() => {
     for (let page = range.first; page <= range.last; page += 1) {
@@ -217,10 +247,7 @@ export function useView(
   }, [box, look]);
 
   const leftOf = useCallback(
-    (page: number) => {
-      const wide = sizeOf(layout.shapeOf(page), turn)[0] * layout.scale;
-      return Math.max(0, (Math.max(layout.wide, window[0]) - wide) / 2);
-    },
+    (page: number) => edgeOf(layout, turn, window[0], page)[0],
     [layout, turn, window],
   );
 
@@ -255,5 +282,28 @@ export function useView(
     [pages, reach, shapeOf],
   );
 
-  return { layout, ...range, window, corner, leftOf, at, across, show };
+  const place = useCallback((): Where => {
+    const element = box.current;
+    const { page } = anchor.current;
+    const [edge, wide] = edgeOf(latest.current, turn, element?.clientWidth ?? 0, page);
+    const left = element === null ? 0 : (element.scrollLeft - edge) / Math.max(1, wide);
+    return { anchor: anchor.current, left };
+  }, [box, turn]);
+  const go = useCallback(
+    ({ anchor: there, left }: Where) => {
+      const element = box.current;
+      if (element !== null) {
+        goal.current = null;
+        held.current = null;
+        anchor.current = there;
+        element.scrollTop = placeOfAnchor(latest.current, there);
+        const [edge, wide] = edgeOf(latest.current, turn, element.clientWidth, there.page);
+        element.scrollLeft = edge + left * wide;
+        look();
+      }
+    },
+    [box, look, turn],
+  );
+
+  return { layout, ...range, window, corner, leftOf, at, across, show, place, go };
 }

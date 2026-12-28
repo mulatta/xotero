@@ -198,6 +198,59 @@ function rows(): Uint8Array<ArrayBuffer> {
   return pdf([`BT /F1 0.2 Tf 10000 Tz 72 756 Td ${letters} ET`]);
 }
 
+function foldout(): Uint8Array<ArrayBuffer> {
+  const objects = new Objects();
+  const link = objects.add("");
+  const report = Array.from({ length: 5 }, (_, at) =>
+    addPage(objects, {
+      content: `BT /F1 12 Tf 72 700 Td ${show(at === 0 ? "See the drawing" : `Page ${at + 1}`)} ET`,
+      more: `/MediaBox [0 0 612 792]${at === 0 ? ` /Annots [${link} 0 R]` : ""}`,
+    }),
+  );
+  const drawing = addPage(objects, {
+    content: `BT /F1 12 Tf 72 700 Td ${show("A drawing of 17 by 11 inches")} ET`,
+    more: "/MediaBox [0 0 1224 792]",
+  });
+  objects.set(
+    link,
+    `<< /Type /Annot /Subtype /Link /Rect [72 694 240 714] /Border [0 0 0]
+      /Dest [${drawing} 0 R /XYZ 0 792 null] >>`,
+  );
+  return objects.close([...report, drawing]);
+}
+
+function handouts(): Uint8Array<ArrayBuffer> {
+  const objects = new Objects();
+  const slides = Array.from({ length: 12 }, (_, at) =>
+    addPage(objects, {
+      content: `BT /F1 40 Tf 72 260 Td ${show(`Slide ${at + 1}`)} ET`,
+      more: "/MediaBox [0 0 960 540]",
+    }),
+  );
+  const sheets = [1, 2].map((n) =>
+    addPage(objects, {
+      content: `BT /F1 12 Tf 72 780 Td ${show(`Handout ${n}`)} ET`,
+      more: "/MediaBox [0 0 595 842]",
+    }),
+  );
+  return objects.close([...slides, ...sheets]);
+}
+
+function agenda(): Uint8Array<ArrayBuffer> {
+  const objects = new Objects();
+  const letter = addPage(objects, {
+    content: `BT /F1 12 Tf 72 700 Td ${show("The agenda")} ET`,
+    more: "/MediaBox [0 0 612 792]",
+  });
+  const slides = [1, 2].map((n) =>
+    addPage(objects, {
+      content: `BT /F1 60 Tf 72 540 Td ${show(`Slide ${n}`)} ET`,
+      more: "/MediaBox [0 0 1920 1080]",
+    }),
+  );
+  return objects.close([letter, ...slides]);
+}
+
 const GIBIBYTE = 1_073_741_824;
 
 async function swollen(): Promise<Uint8Array<ArrayBuffer>> {
@@ -241,6 +294,18 @@ export const papers = {
   twice: () =>
     pdf(["one", "two", "three", "four"].map(line), {
       catalog: "/PageLabels << /Nums [0 << /S /D >> 2 << /S /D >>] >> ",
+    }),
+  slides: () =>
+    pdf(
+      Array.from({ length: 12 }, (_, at) => `BT /F1 40 Tf 72 260 Td ${show(`Slide ${at + 1}`)} ET`),
+      { box: "0 0 960 540" },
+    ),
+  handouts,
+  agenda,
+  foldout,
+  unnumbered: () =>
+    pdf(["A cover", "An abstract", "one", "two"].map(line), {
+      catalog: "/PageLabels << /Nums [0 << >> 2 << /S /D >>] >> ",
     }),
   lying: () => manyPages(1_000_000_000),
   locked: lockedPaper,

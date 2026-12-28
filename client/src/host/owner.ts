@@ -15,11 +15,21 @@ import {
 } from "../api/generated.ts";
 import type { Base, Drafted, Many } from "../core/command.ts";
 import type { Creation } from "../core/copy.ts";
-import { type Committed, type Db, type Life, type Look, type Notice, openDb } from "../core/db.ts";
+import {
+  type Committed,
+  type Db,
+  type Life,
+  type Look,
+  type Notice,
+  type Now,
+  openDb,
+  type Tx,
+} from "../core/db.ts";
 import type { Keeping } from "../core/file.ts";
 import { bytes, type LocalUpload } from "../core/ids.ts";
 import { add, BrokenDraft, dismiss, type Fate, retryAside, serverBuild } from "../core/log.ts";
 import type { Orders } from "../core/question.ts";
+import { type Quote, quote, type Unmet } from "../core/quote.ts";
 import { type Answer, answer, concerns, type Question } from "../core/read.ts";
 import { NewerSchema, VERSION } from "../core/schema.ts";
 import type { Going, Losses } from "../core/session.ts";
@@ -77,6 +87,8 @@ export type Unsaved =
   | { readonly saved: false; readonly why: "broken"; readonly id: CommandId; readonly rule: Rule };
 
 export type Saved = { readonly saved: true; readonly fates: readonly Fate[] } | Unsaved;
+
+export type Quoted = Saved | { readonly saved: false; readonly why: Unmet };
 
 export type Attached =
   | { readonly saved: true }
@@ -168,6 +180,7 @@ export type GroupDone =
 export interface Asks {
   ask: { question: Question; after: number | null };
   edit: { library: LibraryId; drafts: Many<Drafted>; settles: readonly CommandId[] };
+  quote: { library: LibraryId; id: CommandId; made: RecordId; quote: Quote };
   attach: { library: LibraryId; attachment: RecordId; base: Base; file: File };
   file: { which: Which; pin: boolean };
   link: { library: LibraryId; attachment: RecordId; sha256: Sha256 };
@@ -186,6 +199,7 @@ export interface Asks {
 export interface Replies {
   ask: { readonly answer: Answer<Question> } | "same";
   edit: Saved;
+  quote: Quoted;
   attach: Attached;
   file: Opened;
   link: Linked;
@@ -274,6 +288,14 @@ const text = (failure: unknown) => (failure instanceof Error ? failure.message :
 
 export function saved(outcome: Committed<readonly Fate[]> | Unsaved): Saved {
   return "saved" in outcome ? outcome : { saved: true, fates: outcome.value };
+}
+
+function quoted(outcome: Committed<Fate | Unmet> | Unsaved): Quoted {
+  if ("saved" in outcome) {
+    return outcome;
+  }
+  const { value } = outcome;
+  return typeof value === "string" ? { saved: false, why: value } : { saved: true, fates: [value] };
 }
 
 export interface Setting {
@@ -502,7 +524,11 @@ function own(place: Place, setting: Setting): Owner {
         return { answer: value };
       }
       case "edit":
-        return saved(edited(ask));
+        return saved(
+          stored((tx) => add(tx, localOf(tx, ask.library), ask.drafts, [...ask.settles])),
+        );
+      case "quote":
+        return quoted(stored((tx) => quote(tx, ask.library, ask.id, ask.made, ask.quote)));
       case "attach":
         return files.attached(id, ask);
       case "file":
@@ -537,11 +563,9 @@ function own(place: Place, setting: Setting): Owner {
         return sessions.loggedIn(ask);
     }
   };
-  const edited = (ask: Extract<Ask, { do: "edit" }>): Committed<Fate[]> | Unsaved => {
+  const stored = <T>(work: (tx: Tx) => T & Now<T>): Committed<T> | Unsaved => {
     try {
-      return kept(
-        db.change((tx) => add(tx, localOf(tx, ask.library), ask.drafts, [...ask.settles])),
-      );
+      return kept(db.change(work));
     } catch (failure) {
       if (failure instanceof BrokenDraft) {
         return { saved: false, why: "broken", id: failure.id, rule: failure.rule };
@@ -557,9 +581,9 @@ function own(place: Place, setting: Setting): Owner {
   const given = new Map<string, Body>();
   const isKnown = (id: string, ask: Ask) =>
     db.look((look) =>
-      ask.do === "edit"
-        ? ask.drafts.every(
-            (draft) => look.one("select 1 from edit where id = ?", bytes(draft.id)) !== undefined,
+      ask.do === "edit" || ask.do === "quote"
+        ? (ask.do === "edit" ? ask.drafts.map(({ id }) => id) : [ask.id]).every(
+            (edit) => look.one("select 1 from edit where id = ?", bytes(edit)) !== undefined,
           )
         : ask.do === "attach" && isChosen(look, id),
     );
@@ -658,7 +682,7 @@ function standIn(post: Post, build: Build): Owner {
       if (from.name !== build.name) {
         return;
       }
-      if (life !== null && (ask.do === "edit" || ask.do === "attach")) {
+      if (life !== null && (ask.do === "edit" || ask.do === "quote" || ask.do === "attach")) {
         post({ is: "answered", id, life, reply: { saved: false, why: "disk full" } });
       } else if (life !== null && ask.do === "file") {
         post({ is: "answered", id, life, reply: { file: null, why: "disk full" } });

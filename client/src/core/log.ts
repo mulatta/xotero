@@ -152,6 +152,14 @@ function fateOf(id: CommandId, cause: Cause | null, version: CommandId): Fate {
     : { id, fate: "saved", base: { version } as Base };
 }
 
+export function already(look: Look, id: CommandId): Fate | undefined {
+  const known = look.one<{ cause: Cause | null; version: Uint8Array | null }>(
+    "select cause, version from edit where id = ?",
+    bytes(id),
+  );
+  return known && fateOf(id, known.cause, known.version === null ? id : uuid(known.version));
+}
+
 export function add(
   tx: Tx,
   library: LocalLibrary,
@@ -161,12 +169,9 @@ export function add(
   dismiss(tx, settles);
   return drafts.map((drafted) => {
     const { id } = drafted;
-    const known = tx.one<{ cause: Cause | null; version: Uint8Array | null }>(
-      "select cause, version from edit where id = ?",
-      bytes(id),
-    );
+    const known = already(tx, id);
     if (known !== undefined) {
-      return fateOf(id, known.cause, known.version === null ? id : uuid(known.version));
+      return known;
     }
     const rule = broken(drafted);
     if (rule !== null) {
