@@ -553,6 +553,10 @@ Decisions below that are not listed as replaced stay in force.
   little of the first field in view. Of three ways that a prototype compared, the owner chose
   this one. The other two are not built: empty fields that are rare for the type
   behind "More fields", and the files, notes and tags above the fields.
+- The reader puts a selection or an annotation into a note of the item, with its page, and stays
+  open. Zotero has a reader beside the library for this. "Back" leads to the place before a link or
+  another jump, and a file opens again where it was closed. [DESIGN.md](DESIGN.md#the-pdf-reader)
+  has the rules.
 
 #### Decided on 2026-12-29
 

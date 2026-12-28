@@ -197,7 +197,10 @@ shows. [A test of the integration check](#the-sync-model-against-the-server) fai
 missing. Among them are `family_purge`, `change_then_family_purge`, `family_purge_then_change` and
 `child_left_then_family_purge`. `core/whole.test.ts` and `host/whole.test.ts` delete a family
 permanently through the client against this server, with a change of another device before and after
-the deletion. `client/test/schedule.ts` purges single records only. It runs two
+the deletion. `core/whole.test.ts` also stores quotations into a note, and stores none when another
+device moved the file or trashed or moved the note, or when the text of the note is not on the
+device yet. `host/whole.test.ts` sends a quotation again after one that stored nothing.
+`client/test/schedule.ts` purges single records only. It runs two
 devices of two accounts against the model server, in a random order that a seed fixes. It loses, repeats and reorders messages, kills a device at any
 statement, cuts pages short, moves the clocks and restores the server. It also brings a device
 to the schema of `next.ts`, with kills inside the migration. After each step it
@@ -263,7 +266,12 @@ moves it to the row the test works out on its own.
 `queue.test.ts` holds the edits of one press: a second press while the first one waits sends
 nothing, also when it names the cells of an annotation in another order, more than 200 commands
 go out one edit after the other, and a failed edit ends the press with the number of commands
-that were saved, without the refused ones. `list.test.tsx` holds the
+that were saved, without the refused ones. `to-note.test.ts` holds the reader's part of a quotation:
+it takes its place in the line of saves at the choice, so closing waits while the words of its pages
+are read, it hands nothing on when the reader closed before its turn, and it says why the core
+stored nothing. The same choice made again while it waits asks once, also after the file went to
+another item and came back, the same words for another note or for "New note" under the other item
+ask on their own, and the same choice after the answer asks again. `list.test.tsx` holds the
 controls of the list: their names, when each is disabled, and that no annotation has a button of
 its own. Drawing, pointers and the keyboard are left to the
 [trial in a browser](#the-pdf-reader-in-a-browser).
@@ -2202,6 +2210,89 @@ and opens the reader. [`papers.ts`](../client/trial/papers.ts) makes the files. 
   last row, in about 1 MB of the file. The reader draws the picture, and the processes of the browser
   together take less than 1,000 MB more than before. They take over 2,500 MB more when the client
   unpacks the whole stream.
+- **The page where the user left.** A file opens again at the page where it was closed. Another file
+  opens at its first page, and the first file still at its own page after that. Twelve slides at
+  "Fit width" in a window about 1,900 pixels wide open again at the last slide, at the same place on
+  it. Twelve slides with two handouts in portrait after them, closed at the top of the last handout
+  in a pane of 984 by 840 pixels, open again at that handout and at the same place on it, though the
+  first guess of the page sizes makes the file too short to scroll there. A Letter page and two
+  slides of 1920 by 1080 points, closed with the top of the window 110 pixels into the first slide
+  in a pane of 984 by 970 pixels, open again at the same page number and at the same place in that
+  slide after the last slide is drawn. The first guess reaches the place, and the size of the first
+  slide puts it out of reach until the second slide is measured.
+- **Back after a jump.** Alt+Left after a link of the file, and "Back" after an entry of the
+  contents, a typed page number and an annotation of the list, each lead to the place before the
+  jump: the same page, and the same share of it within half a percent, because the zoom "Fit width"
+  changes when the reader learns the size of more pages. With an area selected, Alt+Left goes back
+  and does not move the area, also when it is pressed once more with nowhere to go. The first
+  Alt+Left after the link is a key of the browser's keyboard, not of the pages, so it finds the
+  focus where the link left it. One Back leads from the second hit of a search to where the search
+  began, and the next one further. "Back" is off when there is nowhere to go, and Alt+Left does not
+  leave the reader. Turning the pages after "Back", with the search still open, and clearing the
+  search, leave the page as it is. At 300% a link in sight near the right edge of the page leads to
+  another column, and Back returns to the first. At 300% a link near the left edge of a Letter page
+  leads to a drawing of 17 by 11 inches that the reader has not seen before, and Back shows the
+  Letter page at the same distance from the left of the pane, within 2 pixels. In a file of 100
+  pages, Back after the only hit of a search on page 90 leads to page 1. Ending the search there
+  and pressing `h` turns the highlight tool on and marks nothing, and so it does when the search
+  ends first and Back follows. After the same search and Back
+  again, reading on with "Next page" to page 46, while the words of page 90 leave the memory, stays
+  at page 46. A new search for the same words, while the trial holds the words of page 90 in the
+  page until after Back, stays at page 46 when they arrive. In the same file, a word double-clicked
+  and copied on page 90 after a typed page number, then Alt+Left: `h` turns the highlight tool on and
+  marks nothing. A word selected on page 1 before a typed page number is still selected after
+  Alt+Left, and `h` marks it.
+- **A quotation into a note.** The menu of "To a note" in the bar of a selection has the note of the
+  item and "New note". The text and its page go to the end of the note, the bar says so, and the
+  reader stays open. The note begins with a paragraph that the editor would clean, and keeps its
+  bytes. "New note" makes a note of the item with the quotation alone. Two different quotations that
+  wait for one save are both in the note, once each and in order. A quotation that waits for a save
+  while the selection gets shorter goes into the note, and its message is not shown beside the
+  shorter selection. The same words chosen again for the same note after the first quotation arrived
+  go into it again. A highlight goes into the note with its page and its comment. A quotation of the
+  highlight that waits behind the save of its comment, for a note that another tab trashes
+  meanwhile, leaves that note's text as it was, and the list says so. A note on the page whose
+  comment was just emptied, with the save held, offers no quotation. Of three quotations that wait
+  for one save, the note that another tab trashed and the note that it moved to another item keep
+  their text, and the bar says so. Two notes of the same name, a note named "New note" and a note
+  named "New note (1)" have names of their own in the menu, for the eye and for a screen reader. A
+  quotation whose save waits while another tab changes the note offline goes after that change, and
+  the bar says so in place of the message before. A quotation of an annotation that waits for a save
+  while its comment is typed anew goes into the note with the comment it had, and its message is not
+  shown beside the new comment. Enter held through two repeats on a note of the menu of an
+  annotation, behind a held save of its comment, and pressed twice more, puts the quotation into
+  that note once and into no other. Behind a held save of a comment, the first note chosen by
+  keyboard and chosen again after Tab, Shift+Tab and Enter twice gets the quotation once, so does
+  "New note" chosen the same way, a note chosen twice with the mouse, and the first note chosen
+  again 5 seconds later. Each of these steps compares every note of the item, trashed ones included,
+  by its id and its text before and after: the chosen note gets the quotation once, no other note
+  changes, goes to the trash or leaves the item, and for "New note" one note that was not there gets
+  it. The same
+  choice made anew after the quotation arrived quotes again. Enter held on a note of the menu of the
+  bar after its quotation arrived does not open the menu again, and Enter held on "To a note" opens
+  the menu and chooses nothing. Two presses on the bar for one note while the save is held quote
+  once. With the save held, a note of the menu of the bar chosen by keyboard, and Enter pressed
+  twice more on "To a note", open no menu and put the quotation into that note and no other. With
+  "New note" in focus in that menu, another tab moves the file to an item without notes: the menu
+  closes, the focus goes back to "To a note", and Enter makes no note under either item. With the
+  quotation's own save held, another tab trashes its note, and the note keeps its text and the bar
+  says so. Behind a held save of a comment, a quotation of the annotation into a note and one into a
+  new note wait while another tab moves the file to another item, whose menu shows only "New note",
+  and back. The same two choices made again then put the quotation once into that note and once into
+  one new note, and the reader asks for each once. Another tab moves the file to another item while a quotation into a note and one into a
+  new note wait behind a save of a comment. The notes of the item that the file left keep their
+  text, neither item gets a new note, and the list says that the file left the item. With the
+  quotation's own save held, another tab moves the file to a third item, and no note of either item
+  gets it. A quotation that waits behind a held save of a colour when the user closes the reader is
+  in its note after the save. One whose reader the page takes away writes nothing. With the
+  quotation's own save held, another tab takes the file out of its item: the menu goes, the note
+  keeps its text, and the row still says that the file left the item. A selection from the end of
+  page 1 to the first word of page 2 names page 2, a selection of the page break alone writes
+  nothing, a selection on a page without a label names the number of the page, so does a highlight
+  there, and a file that belongs to no item offers no note. The "other tab" of these steps is the
+  client of the same tab without the trial's hold on saves: the reader meets the stored change as it
+  meets one from another tab, but the delivery between two tabs is not tried here. The trial holds a
+  quotation's save after the reader handed it on, so the checks of the core decide these steps.
 
 To run it by hand, set the variables of the trials above and add `openssl` to `PATH`:
 

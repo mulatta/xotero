@@ -1277,6 +1277,7 @@ these functions in a browser.
 | `core/command.ts` | One row for each command, with its record, its cell, its values and the records that it names. The limits of a command and the digest of a purge |
 | `core/time.ts` | Ids in the time of the server |
 | `core/log.ts` | The edits |
+| `core/quote.ts` | A [quotation into a note](#the-pdf-reader): its checks and its edit in one change |
 | `core/aside.ts` | When an edit put aside goes again: after its interval, and after an update of the server |
 | `core/copy.ts`, `core/view.ts` | The copies of the libraries, and the lists that derive from them |
 | `core/upload.ts` | The files that the user chose, from the choice to the text on the server |
@@ -2021,8 +2022,8 @@ and then forgotten.
 
 Without "Remember this device" each tab has a database and files in memory, and nothing is
 written to the device. `saved` in `state` is then true only when no edit and no file waits for the
-server or for a decision of the user. It turns false in the tab when `edit` is called, and
-stays so until the owner has answered a later question. The browser asks before it closes
+server or for a decision of the user. It turns false in the tab when `edit` or `quote` is called,
+and stays so until the owner has answered a later question. The browser asks before it closes
 such a tab while `saved` is false. A tab with a stored copy asks only while a save has no answer.
 
 ### Signing out
@@ -2231,6 +2232,11 @@ hold the button takes its keys again, also when the hold ended after 5 seconds a
 makes the item. A key during the save also keeps the new item from being selected ([the latest
 input](#the-library)).
 
+A held Enter presses a menu button and a choice of a menu once. The browser repeats the key while it
+is down, and each repeat would press what has the focus. The menu and `MenuButton` drop a repeated
+Enter. Enter held after a choice therefore does not open the menu again, and Enter held on the
+button opens the menu and chooses nothing.
+
 A notice or a new line moves what is below it. A browser drops a click when the mouse goes up over
 another element than the one it went down on. While the main button of the mouse is down on a
 button, a link, a row or a collection, the page therefore keeps showing the answers that it has.
@@ -2403,7 +2409,7 @@ something went wrong.
 | --- | --- |
 | `file`, `link`, `search`, `translate`, `unpin` and `dismiss` of `host/tab.ts` | They answer `failed` and never reject |
 | `keepAdded` | It answers `null` and never rejects, also when the disk is full. The dialog says that the setting is not saved |
-| `edit`, `attach`, `losses` and `signOut` | They reject. The code that calls them tells the user |
+| `edit`, `quote`, `attach`, `losses` and `signOut` | They reject. The code that calls them tells the user |
 | A question of a screen | The screen keeps its last answer, and the tab asks again within 5 seconds |
 | The database cannot be read | The lanes of the sync go on after a minute, and the refresh of the session after 5 seconds |
 | A worker of PDF.js ends, or a task fails in it | The reader says which page is not drawn, that a selection has no text, and how many pages the search could not read. It leaves out links and small pages without a word. The cause is a warning in the console, because a broken file causes it more often than the client |
@@ -2528,7 +2534,9 @@ keeps the open file of one reader for another.
 and of a button. A press of the mouse outside the menu closes it, also on the list or on the row
 that it belongs to. A right click on another row therefore closes the menu and opens the menu of
 that row. Only the button of a `MenuButton` is left out, because its own click closes the menu.
-Escape, Tab and a choice give the focus back to what had it when the menu opened.
+Escape, Tab and a choice give the focus back to what had it when the menu opened, and so does a menu
+that goes away while the focus is in it, without scrolling to it. A `MenuButton` with a `scope`
+closes its menu when the scope changes, as "To a note" does when the file moves to another item.
 
 **The bar above the list** has the actions for the selection. "Move to the trash" and "Restore" are
 icons. Each has its words as its name and as its `title`. "Delete permanently" is a word. The
@@ -2951,6 +2959,94 @@ is the first letter with a box.
 the focus to the pages, so the keys go on there. Enter in the field of the page number, before
 anything is typed into it, leads to the top of the page in the window. A typed label leads to the
 first page that has it.
+
+**The place.** The tab keeps the place of each file that it opened: the page at the top of the
+window and how far down that page the window begins. The file opens there again, at the zoom "Fit
+width". The reader puts the file at that place, and reads the place again, only once it knows the
+size of its window. Until it knows the size of a page, the reader takes it to be the size of the
+first page. A guess can make the file too short to scroll to the place, and the size of a page that
+the reader learns later changes the zoom "Fit width" of every page, so a place that one layout
+reaches can be out of reach in the next. The reader therefore keeps the place it was asked for until
+it knows the size of every page that the window shows, or until the user scrolls. Slides after a
+Letter page and handouts in portrait after slides open where they were closed. The place stays in
+the memory of the tab only, so a reload, another tab and another account begin at the first page.
+
+**Back.** The reader keeps the place before each jump. A jump is a link of the file, an entry of the
+contents or of the small pages, a typed page number, and an annotation to which the list takes the
+page. A search is one jump, from where the user was before its first hit, however its words change
+until the field is empty or closed. "Back" in the bar and Alt+Left on the pages go to the last kept
+place and forget it, so each press goes one jump further back. The column comes back too: the reader
+keeps how far the window begins from the left edge of the page at its top, as a share of the width
+of that page. A wider page seen after the jump moves the narrower pages to the middle, and the page
+of the link still comes back where it was. "Back" is off when no place is kept. A link of the file
+gives the focus to the pages, so the next Alt+Left goes back. A hit belongs to the words it was
+found for, so clearing the search after "Back" leaves the window where it is. A hit moves the window
+once, and once more when the words of its page arrive, unless "Back" left it before. Ending the
+search selects the words of its hit, but not those of a hit that "Back" left. "Back" clears a
+selection made after the jump it undoes, by hand or by the end of the search, and keeps the one the
+user made before the jump. So a key of a tool after "Back" turns the tool on and marks nothing on the
+page that "Back" left, whether the search ended before or after "Back", and it marks a selection made
+before the user followed the link.
+Turning the pages after "Back" leaves the window where "Back" led. So does reading on after "Back":
+the reader drops the words of the hit's page from its memory after 40 other pages, and the hit does
+not move the window again. The previous and the next page, Home, End and scrolling are no jumps.
+Alt+Left goes back also while a mark is selected, so it never moves the mark, as Alt with another
+arrow does. Alt+Left on the pages never reaches the browser, which would leave the page.
+
+**A quotation into a note.** "To a note" in the bar of a selection, and below an annotation that is
+selected alone, opens a menu with the notes of the item of the file and "New note". The quotation
+goes to the end of the chosen note, or into a new note of the item, and the reader stays open. When
+the file moves to another item while the menu is open, the menu closes and gives the focus back to
+"To a note", so each choice belongs to the item whose notes the menu showed. The
+text is a quote, "Page" and the label of its first page follow, or the number of that page when it
+has no label, and then the comment of the annotation, all as paragraphs that the [editor](#notes)
+holds. An annotation stores the label of its page, and one on a page without a label names the
+number of the page in this file at the time of the quotation. The text and the page come together
+from the pages of the selection that have words in it, so a selection that begins at the end of a
+page names the next page, and a selection of a page break alone writes nothing. The quotation goes
+after the stored text of the note and changes nothing in that text. An editor of that note that is
+open takes the new text as it takes a change of another device.
+
+**A quotation is one edit of the core.** `quote` in `core/quote.ts` reads what the quotation
+depends on in the same change of the database that stores it: the file is still under the item
+whose notes the menu showed, and the note is a note of that item, not in the trash, with its text on
+the device. It then stores one `note.set_text` with that text and the quotation after it, or one
+`note.create` under the item for "New note". When one of these does not hold, it stores nothing and
+says which: the file left the item, also for "New note" and also when the file belongs to no item
+any more; the note is in the trash or under another item; or the text of the note is not on the
+device yet. No answer of a screen decides it, so a change of another tab or device that arrives
+while the quotation waits counts: a change of the note that another tab made offline stays, and the
+quotation goes after it. Two quick quotations are both in the note, the second after the first. When
+the device keeps the edit for a decision, the reader names the note in place of the message before.
+
+**One request for each choice.** A choice of a note or "New note" in the menu is one activation,
+and one activation is one request. Choosing the same again before the first has its answer adds
+nothing and gets the answer of the first: Enter or a click on the same choice, also after Tab and
+Shift+Tab or 5 seconds later. The same choice is the same selection, by the places of its first and
+last letter, or the same annotation with the same text, comment and page, for the same note or
+"New note" of the same item. The reader's line of saves (`Queue` of `reader/queue.ts`) keeps each
+choice from the moment it is made until its answer, as long as the reader is open, so a file that
+goes to another item and comes back while a choice waits does not make that choice new. "New note"
+under the other item is a choice of its own. After the answer the next choice is a new request, also for the same words and the same
+note, which then holds them twice, as in Zotero. Two different quotations are two edits, in the
+order of the choices. The choice returns its promise to the menu, so Enter and the space bar on "To
+a note" open nothing while the quotation waits, for 5 seconds at most, and a
+[held Enter](#the-page) presses once.
+
+**What the reader keeps.** A choice takes its place in the one line of the reader's saves at once,
+behind the comments and every other change of the reader. At its turn the reader reads the words of
+the selection, then checks that it is still open and hands the quotation to the tab in the same
+step. Closing the reader waits until every save in its line is over, the reading of the words
+included, so a quotation that waits when the user closes the reader still reaches its note. A
+quotation whose reader the page takes away without "Close the file" before its turn writes nothing.
+One that the reader handed on belongs to the core and is stored. The bar shows the message of a
+quotation or a copy only beside the selection that asked for it. The list shows it only while the
+annotation has the text and the comment that went into the note, also after the file left its item
+and the menu is gone. The menu names each note as its first line does. Notes whose names are the
+same, and a note named "New note", get the smallest number after the name that gives a name no
+other choice of the menu has. The menu is offered only for a file that belongs to an item, in a
+library where the user may change records, and for an annotation whose text, or comment as typed,
+is not empty.
 
 #### The annotations
 
