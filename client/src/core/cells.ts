@@ -73,7 +73,15 @@ export function cellsFrom(
   };
 }
 
-export function cellsOf(look: Look, at: ShownCopy, record: LocalRecord): CellsOf {
+export function cellsOf(
+  look: Look,
+  at: ShownCopy,
+  record: LocalRecord,
+  isWaitingShown = true,
+): CellsOf {
+  const left = isWaitingShown
+    ? "('replaced', 'dismissed')"
+    : "('replaced', 'dismissed', 'waiting')";
   return cellsFrom(
     at.rank,
     look.all<RawCell>(
@@ -83,7 +91,7 @@ export function cellsOf(look: Look, at: ShownCopy, record: LocalRecord): CellsOf
     ),
     look.all<RawWrite>(
       `select ${writeColumns} from write w cross join edit d on d.seq = w.edit
-       where w.record = ? and d.state not in ('replaced', 'dismissed') order by w.edit`,
+       where w.record = ? and d.state not in ${left} order by w.edit`,
       record,
     ),
   );

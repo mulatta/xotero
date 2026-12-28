@@ -354,6 +354,113 @@ describe("a second edit of a cell", () => {
   });
 });
 
+describe("a rename of a tag", () => {
+  const retag = (from: string, to: string, base: Base, toBase: Base): Draft => ({
+    type: "item.retag",
+    item,
+    tag: from,
+    to,
+    base,
+    to_base: toBase,
+  });
+  const untag = (name: string, base: Base): Draft => ({
+    type: "item.tag",
+    item,
+    tag: name,
+    present: false,
+    base,
+  });
+
+  test("is one command with the versions of both cells, and writes both", () => {
+    const it = device();
+    it.save(id(1), retag("ice", "snow", on(id(9)), on(null)));
+    expect(it.values(id(1))).toEqual({ "tag:ice": false, "tag:snow": true });
+    expect(it.batch()?.commands).toEqual([
+      {
+        ...{ id: id(1), type: "item.retag", item },
+        ...{ tag: "ice", to: "snow", base: id(9), to_base: null },
+      },
+    ]);
+  });
+
+  test("takes the place of no unsent edit, and no edit of its cells takes its place", () => {
+    const it = device();
+    const added = it.save(id(1), tag("ice", on(null)));
+    const renamed = it.save(id(2), retag("ice", "snow", added, on(id(8))));
+    it.save(id(3), untag("snow", renamed));
+    it.save(id(4), tag("ice", renamed));
+    expect([id(1), id(2), id(3), id(4)].map(it.state)).toEqual(Array(4).fill("waiting"));
+    expect(it.batch()?.commands).toMatchObject([
+      { id: id(1), base: null },
+      { id: id(2), base: id(1), to_base: id(8) },
+      { id: id(3), base: id(2) },
+      { id: id(4), base: id(2) },
+    ]);
+  });
+
+  test("is the last waiting edit of both cells for an edit after it", () => {
+    const it = device();
+    const added = it.save(id(1), tag("snow", on(null)));
+    const renamed = it.save(id(2), retag("ice", "snow", on(id(9)), added));
+    expect(it.save(id(3), untag("snow", renamed))).toEqual({ version: id(3) });
+    expect(it.add([[id(4), untag("snow", added)]])).toEqual([{ id: id(4), fate: "refused" }]);
+  });
+
+  test.each<[string, (it: Device) => Draft]>([
+    ["the old name from another base", () => retag("ice", "snow", on(id(9)), on(null))],
+    ["the new name from another base", () => retag("rain", "ice", on(null), on(id(9)))],
+    [
+      "a version of the new name that was put aside",
+      (it) => {
+        it.sent();
+        it.aside(id(1));
+        return retag("rain", "ice", on(null), on(id(1)));
+      },
+    ],
+  ])("is refused by the device when the user saw %s", (_, after) => {
+    const it = device();
+    it.save(id(1), tag("ice", on(id(8))));
+    const draft = after(it);
+    expect(it.add([[id(2), draft]])).toEqual([{ id: id(2), fate: "refused" }]);
+    expect(it.state(id(2))).toBe("refused device");
+  });
+
+  test("builds on what both of its versions name, and waits aside behind either", () => {
+    for (const [first, renamed] of [
+      [tag("snow", on(null)), (base: Base) => retag("ice", "snow", on(id(9)), base)],
+      [tag("ice", on(null)), (base: Base) => retag("ice", "snow", base, on(null))],
+    ] as const) {
+      const it = device();
+      const added = it.save(id(1), first);
+      it.save(id(2), renamed(added));
+      it.sent();
+      it.aside(id(1));
+      expect(it.state(id(2))).toBe("aside behind");
+    }
+  });
+
+  test("proves nothing of the edits that it names when it is applied", () => {
+    const it = device();
+    const added = it.save(id(1), tag("ice", on(null)));
+    it.sent();
+    it.save(id(2), retag("ice", "snow", added, on(null)));
+    it.sent();
+    expect(it.hear([applied(id(2), 5)])).toEqual([{ id: id(2), state: "applied" }]);
+    expect(it.state(id(1))).toBe("waiting");
+    expect(it.prove(id(2), 5)).toEqual([]);
+    expect(it.state(id(1))).toBe("waiting");
+  });
+
+  test("is proved by a later edit of one of its cells that wrote on it", () => {
+    const it = device();
+    const renamed = it.save(id(1), retag("ice", "snow", on(id(9)), on(null)));
+    it.save(id(2), untag("snow", renamed));
+    it.sent();
+    it.hear([applied(id(2), 6)]);
+    expect(it.state(id(1))).toBe("applied");
+  });
+});
+
 describe("a conflict that the device knows", () => {
   const refused = (it: Device, of: CommandId, draft: Draft) => {
     expect(it.add([[of, draft]])).toEqual([{ id: of, fate: "refused" }]);

@@ -88,6 +88,8 @@ const names = [
   "a paragraph in a note with other parts",
   "typing while another tab signs out",
   "a narrow window",
+  "a tag that is renamed",
+  "a new name that is not taken",
 
   "parts that were never opened",
   "files that a device does not keep",
@@ -619,16 +621,16 @@ async function narrowWindow(at: Trial): Promise<void> {
     "the pointer shows the whole name of two collections and two tags that begin alike",
     said.map((name) => `${name.length} letters that end with ${name.slice(-3)}`),
   );
-  const colours = await tab.evaluate(() =>
+  const actions = await tab.evaluate(() =>
     [...document.querySelectorAll(".sidebar .tag-row")]
       .filter(({ textContent }) => /^b{200}/.test(textContent ?? ""))
       .map((row) => row.querySelector(".side-more")?.getAttribute("title") ?? ""),
   );
   at.holds(
-    JSON.stringify(colours.toSorted()) ===
-      JSON.stringify(alike.map(({ tag }) => `Colour of ${tag}`).toSorted()),
-    "the pointer shows the whole name on the colour buttons of two tags that begin alike",
-    colours.map((name) => `${name.length} letters that end with ${name.slice(-3)}`),
+    JSON.stringify(actions.toSorted()) ===
+      JSON.stringify(alike.map(({ tag }) => `Actions for ${tag}`).toSorted()),
+    "the pointer shows the whole name on the action buttons of two tags that begin alike",
+    actions.map((name) => `${name.length} letters that end with ${name.slice(-3)}`),
   );
   for (const [n, { drawn, whole }] of alike.entries()) {
     await shelfOf(tab, drawn).nth(n).click();
@@ -3637,15 +3639,15 @@ async function besideMenu(at: Trial): Promise<void> {
   await shows(tab, "Alpha");
 
   const old = button("old, 1 item");
-  const colours = menuOf("Colour of old");
+  const actions = menuOf("Actions for old");
   await old.click({ button: "right" });
-  await colours.waitFor();
+  await actions.waitFor();
   await old.click();
   await closes("a click on the tag of the menu");
   await shows(tab, "Alpha");
   await old.focus();
   await keyboard.press("ContextMenu");
-  await colours.waitFor();
+  await actions.waitFor();
   await escapes("old, 1 item");
   await old.click({ button: "right" });
   await choose(tab, "Green");
@@ -5445,6 +5447,513 @@ async function withoutTheBox(at: Trial): Promise<void> {
   await atServer("no box, no page server");
 }
 
+const tagOf = (tab: Tab, name: string) => tab.getByRole("button", { name, exact: true });
+const tagsOf = (tab: Tab) =>
+  tab.evaluate(() => [...document.querySelectorAll(".tag-button")].map((one) => one.ariaLabel));
+const focusOf = (tab: Tab) => tab.evaluate(() => document.activeElement?.ariaLabel ?? null);
+const nameIn = (tab: Tab) => tab.getByRole("dialog", { name: "Rename" }).getByLabel("Name");
+const whyNot = (tab: Tab) => tab.getByRole("dialog").getByRole("alert").allInnerTexts();
+const toldIn = async (tab: Tab) => {
+  const told = await nameIn(tab).getAttribute("aria-describedby");
+  return told === null ? [] : tab.locator(`[id="${told}"] p`).allInnerTexts();
+};
+
+async function fits(at: Trial, tab: Tab, name: string): Promise<void> {
+  const { given: asked, browser } = at.stage;
+  for (const width of [360, 1280]) {
+    await tab.setViewportSize({ width, height: 800 });
+    const dialog = tab.getByRole("dialog");
+    await at.becomesEqual(
+      () => dialog.evaluate((box) => box.scrollWidth <= box.clientWidth),
+      true,
+      `the longest name is wrapped inside the dialog at ${width} pixels, ${name}`,
+    );
+    if (asked.pictures !== undefined) {
+      const file = (part: string) =>
+        join(asked.pictures as string, `${name}-${width}-${part}-${browser.name}.png`);
+      await tab.screenshot({ path: file("begin") });
+      await dialog.evaluate((box) => box.scrollTo(0, box.scrollHeight));
+      await tab.screenshot({ path: file("end") });
+    }
+  }
+}
+
+async function renamedTag(at: Trial): Promise<void> {
+  const [one, other] = at.devices as [Device, Device];
+  const to = await program(at.user);
+  const titles = ["Alpha", "Beta", "Gamma"];
+  const items = titles.map(() => newId<RecordId>());
+  const tagged = (n: number, tag: string): Sent => ({
+    ...{ type: "item.tag", item: items[n] as RecordId, tag },
+    ...{ present: true, base: null },
+  });
+  await to.send(
+    ...titles.map((title, n): Sent => {
+      const values = { type: "book" as const, title };
+      return { type: "item.create", item: items[n] as RecordId, values };
+    }),
+    ...[tagged(0, "method"), tagged(1, "method"), tagged(2, "method"), tagged(2, "review")],
+    { type: "tag.color", tag: "method", color: "#2563eb", base: null },
+  );
+  const first = await one.open(at.user);
+  const second = await other.open(at.user);
+  for (const tab of [first, second]) {
+    await tagOf(tab, "method, 3 items").waitFor();
+  }
+
+  await other.connect(second, false);
+  await tagOf(second, "method, 3 items").click({ button: "right" });
+  await at.named(second, "the menu of a tag");
+  const { given: asked, browser } = at.stage;
+  for (const colorScheme of asked.pictures === undefined ? [] : (["dark", "light"] as const)) {
+    await second.emulateMedia({ colorScheme });
+    const file = `tag-menu-${colorScheme}-${browser.name}.png`;
+    await second.screenshot({ path: join(asked.pictures as string, file) });
+  }
+  await choose(second, "Rename");
+  const name = nameIn(second);
+  at.equal(await name.inputValue(), "method", "the dialog begins with the old name");
+  at.equal(
+    await name.evaluate((input) => input === document.activeElement),
+    true,
+    "the name has the focus",
+  );
+  await at.named(second, "the dialog for the new name of a tag");
+  await name.fill("methods");
+  await at.becomesEqual(
+    () => toldIn(second),
+    [
+      "When this dialog opened, “method” was on 3 items, counting the trash.",
+      "When this dialog opened, no item had “methods”.",
+      "Save takes “method” off 3 items.",
+      "3 of them get “methods”.",
+      "“method” loses the colour Blue, and “methods” gets it.",
+    ],
+    "the dialog says how many items have each name and which colour moves, from what it read at its opening",
+  );
+  await at.picture(second, "tag-new-name");
+  await second.evaluate(() => {
+    Object.defineProperty(document, "visibilityState", { get: () => "hidden", configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+    Reflect.deleteProperty(document, "visibilityState");
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await sleep(500);
+  await name.press("Escape");
+  await second.getByRole("alertdialog", { name: /^What you typed here is not saved\./ }).waitFor();
+  await press(second, "Go back");
+  at.equal(
+    [await name.inputValue(), await tagsOf(second)],
+    ["methods", ["method, 3 items", "review, 1 item"]],
+    "the dialog asks before it drops the name, and no tag has it, also when the tab was hidden",
+  );
+  await name.press("Enter");
+  await second.getByText("3 items now have the tag methods").waitFor();
+  await at.becomesEqual(
+    () => tagsOf(second),
+    ["methods, 3 items", "review, 1 item"],
+    "the device shows the new name on every item while it is offline",
+  );
+  await at.becomesEqual(() => focusOf(second), "Tags", "the focus is at the tags after a rename");
+  await until("the colour of the new name", () =>
+    tagOf(second, "methods, 3 items")
+      .locator(".tag-colour")
+      .evaluate((swatch) => swatch.style.backgroundColor === "rgb(37, 99, 235)"),
+  );
+  at.equal(
+    await second.getByLabel("State of the sync").innerText(),
+    "Offline. 4 changes wait for the server",
+    "one change for each of the three items and one for the colour wait",
+  );
+  at.equal(
+    await tagsOf(first),
+    ["method, 3 items", "review, 1 item"],
+    "the other device has the old name",
+  );
+
+  await select(first, "Alpha");
+  const chip = paneOf(first).getByRole("button", { name: "Remove the tag method" });
+  await push(first, chip);
+  await chip.waitFor({ state: "hidden" });
+  await paneOf(first).getByLabel("Add a tag").fill("method");
+  await paneOf(first).getByLabel("Add a tag").press("Enter");
+  await chip.waitFor();
+  await synced(first);
+
+  await other.connect(second, true);
+  for (const tab of [first, second]) {
+    await at.becomesEqual(
+      () => tagsOf(tab),
+      ["methods, 2 items", "method, 1 item", "review, 1 item"],
+      "the item that the other device changed keeps the old tag alone, and every other item has the new one",
+    );
+  }
+  await press(second, /^Changes to decide/);
+  await second.getByRole("heading", { name: "Changes to decide" }).waitFor();
+  const [refused] = await changesOf(second, 1);
+  at.holds(
+    refused !== undefined &&
+      refused.what.includes("Alpha") &&
+      refused.what.includes("“method”") &&
+      refused.what.includes("“methods”"),
+    "the change to decide names the item and both tags",
+    refused,
+  );
+  await at.picture(second, "tag-to-decide");
+  await second.locator(".decide-entry").getByRole("button", { name: "Use my version" }).click();
+  await second.getByText("No change needs your decision.").waitFor();
+  await press(second, "My library");
+  await gridOf(second).waitFor();
+  for (const tab of [second, first]) {
+    await at.becomesEqual(
+      () => tagsOf(tab),
+      ["methods, 3 items", "review, 1 item"],
+      "the user's version renames the tag on the last item",
+    );
+  }
+
+  const review = tagOf(first, "review, 1 item");
+  await review.click();
+  await shows(first, "Gamma");
+  await review.press("F2");
+  const next = nameIn(first);
+  await next.fill("reviews");
+  await next.press("Enter");
+  await at.becomesEqual(
+    () => tagOf(first, "reviews, 1 item").getAttribute("aria-pressed"),
+    "true",
+    "a chosen tag stays chosen under its new name",
+  );
+  await shows(first, "Gamma");
+  await press(first, "Clear the tags");
+
+  const both = ["methods, 3 items", "reviews, 1 item"];
+  await tagOf(first, "reviews, 1 item").press("F2");
+  await next.fill("x".repeat(1_025));
+  await next.press("Enter");
+  await at.becomes(
+    () => whyNot(first),
+    ([why, ...more]) => more.length === 0 && why?.includes("too long") === true,
+    "a name that is too long stays in the dialog with the reason",
+  );
+  at.equal(await next.inputValue(), "x".repeat(1_025), "the dialog keeps the refused name");
+  await next.fill(" methods ");
+  await at.becomesEqual(
+    () => toldIn(first),
+    [
+      "When this dialog opened, “reviews” was on 1 item, counting the trash.",
+      "When this dialog opened, “methods” was on 3 items, so the two tags become one.",
+      "Save takes “reviews” off 1 item.",
+      "None of them gets “methods”, which it has already.",
+    ],
+    "the dialog says before the first press that the two tags become one",
+  );
+  await next.press("Enter");
+  await at.becomesEqual(
+    () => whyNot(first),
+    [
+      "Now “methods” is already a tag, on 3 items. Press Save again and “reviews” becomes one with it. That cannot be taken back.",
+    ],
+    "the dialog says that two tags become one",
+  );
+  await at.picture(first, "tag-merge");
+  await sleep(500);
+  at.equal(await tagsOf(first), both, "the first press merges nothing");
+  await next.fill("methods  ");
+  await sleep(500);
+  at.equal(
+    await whyNot(first),
+    [
+      "Now “methods” is already a tag, on 3 items. Press Save again and “reviews” becomes one with it. That cannot be taken back.",
+    ],
+    "the question stays for the same name with other spaces around it",
+  );
+  await next.fill("methodical");
+  await at.becomesEqual(
+    () => whyNot(first),
+    [],
+    "the question about the name before goes when the name changes",
+  );
+  await next.press("Enter");
+  await at.becomesEqual(
+    () => tagsOf(first),
+    ["methods, 3 items", "methodical, 1 item"],
+    "another name after the question is only a new name",
+  );
+  await tagOf(first, "methodical, 1 item").press("F2");
+  await next.fill("methods");
+  await next.press("Enter");
+  await first.getByRole("dialog").getByText("is already a tag").waitFor();
+  await press(first, "Save");
+  for (const tab of [first, second]) {
+    await at.becomesEqual(
+      () => tagsOf(tab),
+      ["methods, 3 items"],
+      "a rename into a name that exists leaves one tag, and an item with both has it once",
+    );
+  }
+
+  await tagOf(first, "methods, 3 items").click({ button: "right" });
+  await choose(first, "Delete the tag");
+  const question = first.getByRole("dialog", { name: "Delete the tag?" });
+  await question.getByText("“methods” is taken off 3 items, also in the trash.").waitFor();
+  await at.named(first, "the question before a tag is deleted");
+  await at.picture(first, "tag-delete");
+  await question.getByRole("button", { name: "Delete the tag", exact: true }).click();
+  await first.getByText("The tag methods is taken off 3 items").waitFor();
+  for (const tab of [first, second]) {
+    await at.becomesEqual(() => tagsOf(tab), [], "a deleted tag is on no item of any device");
+  }
+  await synced(first);
+
+  const twins = ["y", "z"].map((end) => `${"x".repeat(counts.nameBytes - 1)}${end}`);
+  await to.send(...twins.map((tag, n) => tagged(n, tag)));
+  const rows = first.locator(".tag-button");
+  await until("two tags with long names", async () => (await rows.count()) === 2, "sync");
+  await rows.first().press("F2");
+  const from = await next.inputValue();
+  const into = twins.find((tag) => tag !== from) ?? "";
+  await next.fill(into);
+  await next.press("Enter");
+  await at.becomesEqual(
+    () => whyNot(first),
+    [
+      `Now “${into}” is already a tag, on 1 item. Press Save again and “${from}” becomes one with it. That cannot be taken back.`,
+    ],
+    "two names that differ in their last letter alone stand whole in the question",
+  );
+  await fits(at, first, "tag-merge-long");
+  await press(first, "Save");
+  await until("one tag of the two", async () => (await rows.count()) === 1);
+  await rows.first().click({ button: "right" });
+  await choose(first, "Delete the tag");
+  await question.getByText(`“${into}” is taken off 2 items`).waitFor();
+  await fits(at, first, "tag-delete-long");
+  await question.getByRole("button", { name: "Delete the tag", exact: true }).click();
+  await until("no tag", async () => (await rows.count()) === 0);
+  await synced(first);
+
+  const many = 1_500;
+  const more = Array.from({ length: many }, () => newId<RecordId>());
+  await to.send(
+    ...more.map((item): Sent => {
+      const values = { type: "book" as const, title: "One of many" };
+      return { type: "item.create", item, values };
+    }),
+    ...more.map(
+      (item): Sent => ({ type: "item.tag", item, tag: "many", present: true, base: null }),
+    ),
+  );
+  await tagOf(first, "many, 1,500 items").press("F2");
+  await next.fill("most");
+  await next.press("Enter");
+  const save = first.getByRole("button", { name: "Save", exact: true });
+  await at.becomesEqual(
+    async () => [await save.getAttribute("aria-disabled"), await next.getAttribute("readonly")],
+    ["true", ""],
+    "the dialog is busy while the edits are stored",
+  );
+  await first.getByRole("button", { name: "Cancel", exact: true }).click();
+  await first.getByText("A save is on its way and may still go through.").waitFor();
+  await first.getByRole("button", { name: "Discard it", exact: true }).click();
+  await first.getByRole("button", { name: "New collection", exact: true }).click();
+  const shelf = first.getByRole("dialog", { name: "New collection" }).getByLabel("Name");
+  await shelf.fill("Coasts");
+  at.holds(
+    (await tagsOf(first)).includes("most, 1,500 items") === false,
+    "the rename is under way while another dialog is open",
+  );
+  await at.becomesEqual(
+    () => tagsOf(first),
+    ["most, 1,500 items"],
+    "a rename goes on when its dialog is closed",
+    "sync",
+  );
+  await first.getByText("1,500 items now have the tag most").waitFor();
+  at.equal(await shelf.inputValue(), "Coasts", "a rename that ends leaves another dialog alone");
+}
+
+async function nameNotTaken(at: Trial): Promise<void> {
+  const [one, other] = at.devices as [Device, Device];
+  const to = await program(at.user);
+  const item = newId<RecordId>();
+  await to.send(
+    { type: "item.create", item, values: { type: "book", title: "Alpha" } },
+    { type: "item.tag", item, tag: "ice", present: true, base: null },
+  );
+  const first = await one.open(at.user);
+  const second = await other.open(at.user);
+  for (const tab of [first, second]) {
+    await tagOf(tab, "ice, 1 item").waitFor();
+  }
+  await other.connect(second, false);
+  await tagOf(second, "ice, 1 item").press("F2");
+  const name = nameIn(second);
+  await name.fill("snow");
+  await name.press("Enter");
+  await at.becomesEqual(() => tagsOf(second), ["snow, 1 item"], "the device shows the new name");
+
+  await select(first, "Alpha");
+  const pane = paneOf(first);
+  await pane.getByLabel("Add a tag").fill("snow");
+  await pane.getByLabel("Add a tag").press("Enter");
+  const chip = pane.getByRole("button", { name: "Remove the tag snow" });
+  await chip.waitFor();
+  await synced(first);
+  await push(first, chip);
+  await chip.waitFor({ state: "hidden" });
+  await synced(first);
+
+  await other.connect(second, true);
+  await until("a new name that is refused", async () => (await undecided(second)) > 0, "sync");
+  const refused = {
+    what: "Tags “ice” and “snow” on “Alpha”",
+    why: "Another device changed it first.",
+    values: ["“snow” in place of “ice”", "“ice” there, “snow” not there"],
+    buttons: ["Use my version", "Keep the version of the server", "Copy my text"],
+  };
+  await asked(at, second, [refused], "the change to decide names both names");
+  await at.picture(second, "tag-not-taken");
+  await first.reload();
+  await isOpen(first);
+  await press(second, "My library");
+  for (const tab of [second, first]) {
+    await at.becomesEqual(
+      () => tagsOf(tab),
+      ["ice, 1 item"],
+      "an item whose new tag is refused keeps the old one",
+    );
+  }
+  await press(second, /^Changes to decide/);
+  await second.locator(".decide-entry").getByRole("button", { name: "Use my version" }).click();
+  await second.getByText("No change needs your decision.").waitFor();
+  await press(second, "My library");
+  for (const tab of [second, first]) {
+    await at.becomesEqual(
+      () => tagsOf(tab),
+      ["snow, 1 item"],
+      "the user's version puts the new tag on and takes the old one off",
+    );
+  }
+
+  await select(second, "Alpha");
+  const own = paneOf(second);
+  await own.getByLabel("Add a tag").fill("ice");
+  await own.getByLabel("Add a tag").press("Enter");
+  await synced(second);
+  await at.becomesEqual(
+    () =>
+      at.stage.server.sql(
+        `select value from cells where record_id = '${item}' and field = 'tag:ice'`,
+      ),
+    "true",
+    "the server has the old tag again",
+    "sync",
+  );
+  await other.connect(second, false);
+  await mayHoldSaves(other);
+  const third = await other.newTab();
+  await isOpen(third);
+  await tagOf(third, "ice, 1 item").click();
+  await tagOf(third, "ice, 1 item").press("F2");
+  await nameIn(third).fill("snow");
+  await nameIn(third).press("Enter");
+  await third.getByRole("dialog").getByText("is already a tag").waitFor();
+  await third.evaluate(() => Object.assign(window, { holdsSaves: true }));
+  await press(third, "Save");
+  await own.getByRole("button", { name: "Remove the tag snow" }).click();
+  await at.becomesEqual(() => tagsOf(third), ["ice, 1 item"], "the other tab took the new tag off");
+  await third.evaluate(() => Reflect.deleteProperty(window, "holdsSaves"));
+  await third.getByRole("dialog").waitFor({ state: "detached" });
+  await at.becomesEqual(
+    () => third.getByText("“Changes to decide”").allInnerTexts(),
+    ["A change of yours was not taken. It is kept under “Changes to decide”."],
+    "a rename that the device refuses counts no item and names the place of the change",
+  );
+  at.equal(
+    [await tagsOf(third), await tagOf(third, "ice, 1 item").getAttribute("aria-pressed")],
+    [["ice, 1 item"], "true"],
+    "the item keeps the old tag, and the filter does not leave it",
+  );
+  const waits = {
+    what: "Tags “ice” and “snow” on “Alpha”",
+    why: "An earlier change of yours to the same place was still undecided, so xotero did not send this one.",
+    values: [
+      "“snow” in place of “ice”",
+      "“ice” there, “snow” there (your change that waits: not there)",
+    ],
+    buttons: ["Use my version", "Keep the version of the server", "Copy my text"],
+  };
+  await asked(
+    at,
+    third,
+    [waits],
+    "the server's values stay under its heading, and the removal waits",
+  );
+  await other.connect(second, true);
+
+  const beta = newId<RecordId>();
+  await to.send(
+    { type: "item.create", item: beta, values: { type: "book", title: "Beta" } },
+    { type: "item.tag", item: beta, tag: "hail", present: true, base: null },
+  );
+  await tagOf(second, "hail, 1 item").waitFor({ timeout: limits.sync });
+  const versionOf = (tag: string) =>
+    at.stage.server.sql(
+      `select command_id from cells where record_id = '${beta}' and field = 'tag:${tag}'`,
+    );
+  const opened = await versionOf("hail");
+  await tagOf(second, "hail, 1 item").press("F2");
+  await nameIn(second).fill("sleet");
+  await select(first, "Beta");
+  const field = paneOf(first).getByLabel("Add a tag");
+  await field.fill("sleet");
+  await field.press("Enter");
+  const sleet = paneOf(first).getByRole("button", { name: "Remove the tag sleet" });
+  await sleet.waitFor();
+  await synced(first);
+  const hasSleet = async () => (await tagsOf(second)).includes("sleet, 1 item");
+  await at.becomesEqual(
+    hasSleet,
+    true,
+    "the page with the new name comes under the dialog",
+    "sync",
+  );
+  await push(first, sleet);
+  await sleet.waitFor({ state: "hidden" });
+  await synced(first);
+  await at.becomesEqual(hasSleet, false, "the page without it comes under the dialog", "sync");
+  const taken = await versionOf("sleet");
+  other.way.keeps = /^POST .*\/commands$/;
+  await nameIn(second).press("Enter");
+  await second.getByText("1 item now has the tag sleet").waitFor();
+  await synced(second);
+  other.way.keeps = null;
+  const sent = other.way.bodies
+    .flatMap((body) => (JSON.parse(body) as { commands: Sent[] }).commands)
+    .flatMap((command) =>
+      command.type === "item.retag" && command.item === beta
+        ? [[command.base, command.to_base]]
+        : [],
+    );
+  at.equal(
+    sent,
+    [[opened, null]],
+    "a save after pages sends the versions that the dialog opened with",
+  );
+  at.equal(
+    [await versionOf("hail"), await versionOf("sleet")],
+    [opened, taken],
+    "the server keeps the removal of the other device, and the old tag",
+  );
+  await at.becomesEqual(
+    async () => (await tagsOf(second)).filter((tag) => /^(hail|sleet)/.test(tag ?? "")),
+    ["hail, 1 item"],
+    "the item keeps the old tag on the device that saved",
+    "sync",
+  );
+}
+
 const scenarios: Partial<Record<Name, (at: Trial) => Promise<void>>> = {
   "the scope, online": scope(true),
   "the scope, offline": scope(false),
@@ -5482,6 +5991,8 @@ const scenarios: Partial<Record<Name, (at: Trial) => Promise<void>>> = {
   "a paragraph in a note with other parts": besideParts,
   "typing while another tab signs out": typingAtTheEnd,
   "a narrow window": narrowWindow,
+  "a tag that is renamed": renamedTag,
+  "a new name that is not taken": nameNotTaken,
   "parts that were never opened": neverOpened,
   "files that a device does not keep": notKept,
   // Only Chromium lets a trial set the space of a site.

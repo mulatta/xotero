@@ -1,7 +1,8 @@
 import type { Creator, ItemType, RecordId } from "../api/generated.ts";
+import type { Cell } from "../core/cells.ts";
 import type { Draft, Many } from "../core/command.ts";
 import type { KeptEdit } from "../core/read/kept.ts";
-import { plain } from "../library/plain.ts";
+import { plain, spaced } from "../library/plain.ts";
 import { clean, plainOf } from "../note/tree.ts";
 import { shared } from "../ui/texts.ts";
 import { texts } from "./texts.ts";
@@ -59,7 +60,7 @@ function shownOf(field: string, value: unknown): string {
 
 const firstLine = (html: string) => plain(plainOf(clean(html).nodes).split("\n")[0] ?? "", TITLE);
 
-export function lineOf({ command, server, entry }: KeptEdit, names: Names): Line {
+export function lineOf({ command, server, second, known, entry }: KeptEdit, names: Names): Line {
   const { decide } = texts;
   const { fields } = shared;
   const { what, values } = decide;
@@ -81,8 +82,28 @@ export function lineOf({ command, server, entry }: KeptEdit, names: Names): Line
         ? decide.unknownAnnotation
         : titled(entry?.title);
   const present = server?.text === "here" ? server.value : undefined;
+  const sideOf = (
+    shownCell: Cell<unknown> | null,
+    knownCell: Cell<unknown> | null,
+    shown: (value: unknown) => string,
+  ) => {
+    if (shownCell?.text !== "here" || knownCell?.text !== "here") {
+      return null;
+    }
+    const now = shown(knownCell.value);
+    return shownCell.base.version === knownCell.base.version
+      ? now
+      : values.waits(now, shown(shownCell.value));
+  };
+  const each = (tag: string, to: string, shown: (value: unknown) => string) => {
+    const [first, then] = [sideOf(server, known[0], shown), sideOf(second, known[1], shown)];
+    return first === null || then === null
+      ? null
+      : values.each(spaced(tag), first, spaced(to), then);
+  };
   const flag = (isSet: unknown, yes: string, no: string) =>
     present === undefined ? null : isSet === true ? yes : no;
+  const flagOf = (isSet: unknown) => (isSet === true ? values.there : values.notThere);
   const label = (field: string) =>
     (fields as Record<string, string>)[field] ??
     (decide.fields as Record<string, string>)[field] ??
@@ -125,10 +146,16 @@ export function lineOf({ command, server, entry }: KeptEdit, names: Names): Line
       return plainLine(
         what.tag(plain(command.tag, TITLE), named),
         command.present ? values.added : values.removed,
-        flag(present, values.there, values.notThere),
+        sideOf(server, known[0], flagOf),
       );
-    case "item.retag":
-      return plainLine(what.tag(plain(command.to, TITLE), named), values.added, null);
+    case "item.retag": {
+      const [tag, to] = [spaced(command.tag), spaced(command.to)];
+      return plainLine(
+        what.retag(tag, to, named),
+        values.renamed(tag, to),
+        each(command.tag, command.to, flagOf),
+      );
+    }
     case "item.collect":
       return plainLine(
         what.collect(named, other(command.collection)),
@@ -167,10 +194,16 @@ export function lineOf({ command, server, entry }: KeptEdit, names: Names): Line
       return plainLine(
         what.color(plain(command.tag, TITLE)),
         ofTag(command.color),
-        present === undefined ? null : ofTag(present),
+        sideOf(server, known[0], ofTag),
       );
-    case "tag.recolor":
-      return plainLine(what.color(plain(command.to, TITLE)), ofTag(command.color), null);
+    case "tag.recolor": {
+      const [tag, to] = [spaced(command.tag), spaced(command.to)];
+      return plainLine(
+        what.recolor(tag, to),
+        values.moved(ofTag(command.color), tag, to),
+        each(command.tag, command.to, ofTag),
+      );
+    }
     case "attachment.set_file":
       return plainLine(what.file(named), command.filename, null);
     case "item.create":
@@ -219,7 +252,7 @@ export function whyOf(why: KeptEdit["why"]): string {
 
 const AGAIN: readonly KeptEdit["why"][] = ["conflict", "device", "expired"];
 
-export function again({ command, server, why }: KeptEdit, mayWrite: boolean): Draft | null {
+export function again({ command, server, second, why }: KeptEdit, mayWrite: boolean): Draft | null {
   if (!mayWrite || !AGAIN.includes(why) || server?.text !== "here" || !("base" in command)) {
     return null;
   }
@@ -228,6 +261,11 @@ export function again({ command, server, why }: KeptEdit, mayWrite: boolean): Dr
     return null;
   }
   const { id: _, ...rest } = command;
+  if ("to_base" in command) {
+    return second?.text === "here"
+      ? ({ ...rest, base: server.base, to_base: second.base } as Draft)
+      : null;
+  }
   return { ...rest, base: server.base } as Draft;
 }
 

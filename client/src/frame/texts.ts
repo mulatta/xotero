@@ -243,12 +243,14 @@ export const texts = {
       field: (field: string, entry: string) => `${field} of ${entry}`,
       text: (entry: string) => `Text of the note ${entry}`,
       tag: (tag: string, entry: string) => `Tag “${tag}” on ${entry}`,
+      retag: (tag: string, to: string, entry: string) => `Tags “${tag}” and “${to}” on ${entry}`,
       collect: (entry: string, collection: string) => `${entry} in the collection ${collection}`,
       link: (entry: string, other: string) => `Relation between ${entry} and ${other}`,
       trash: (entry: string) => `Trash state of ${entry}`,
       move: (entry: string) => `Place of ${entry}`,
       purge: (entry: string) => `Permanent deletion of ${entry}`,
       color: (tag: string) => `Colour of the tag “${tag}”`,
+      recolor: (tag: string, to: string) => `Colours of the tags “${tag}” and “${to}”`,
       file: (entry: string) => `File of ${entry}`,
       create: (kind: string, entry: string) => `New ${kind} ${entry}`,
       createIn: (kind: string, words: string | null, file: string) =>
@@ -275,6 +277,11 @@ export const texts = {
     values: {
       added: "added",
       removed: "removed",
+      renamed: (tag: string, to: string) => `“${to}” in place of “${tag}”`,
+      moved: (color: string, tag: string, to: string) => `${color}, moved from “${tag}” to “${to}”`,
+      each: (tag: string, of: string, to: string, ofTo: string) =>
+        `“${tag}” ${of}, “${to}” ${ofTo}`,
+      waits: (now: string, mine: string) => `${now} (your change that waits: ${mine})`,
       there: "there",
       notThere: "not there",
       trashed: "in the trash",

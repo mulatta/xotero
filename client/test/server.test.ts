@@ -219,6 +219,54 @@ function forgotten() {
   return { ...stage, a1 };
 }
 
+const tag = (
+  item: RecordId,
+  name: string,
+  present: boolean,
+  base: CommandId | null,
+  made = T,
+): Command => ({ id: idAt(made), type: "item.tag", item, tag: name, present, base });
+
+const retag = (
+  item: RecordId,
+  from: string,
+  to: string,
+  base: CommandId | null,
+  toBase: CommandId | null,
+  made = T,
+): Command => ({ id: idAt(made), type: "item.retag", item, tag: from, to, base, to_base: toBase });
+
+function addTags(desk: Desk, item: RecordId, name: string, requests: number, made = T) {
+  for (let request = 0; request < requests; request += 1) {
+    const tags = Array.from({ length: limits.commands }, (_, n) =>
+      tag(item, `${name}${request}-${n}`, true, null, made),
+    );
+    expect(desk.send(...tags).every(({ result }) => result === "applied")).toBe(true);
+  }
+}
+
+function withIce() {
+  const stage = born("item");
+  const on = tag(stage.record, "ice", true, null);
+  expect(stage.a.send(on)).toEqual([wrote(on, 2)]);
+  const cell = (name: string) => stage.held(`tag:${name}`);
+  const both = (by: Command, number: number) => {
+    expect(cell("ice")).toMatchObject({ value: "false", version: by.id, number });
+    expect(cell("snow")).toMatchObject({ value: "true", version: by.id, number });
+  };
+  const head = () => stage.server.library(groupId).head;
+  return { ...stage, item: stage.record, on: on.id, cell, both, head };
+}
+
+const entriesOf = ({ changes }: Page) => changes.map(({ command, cells }) => [command, cells]);
+
+function withRename() {
+  const stage = withIce();
+  const a1 = retag(stage.item, "ice", "snow", stage.on, null);
+  expect(stage.a.send(a1)).toEqual([wrote(a1, 3)]);
+  return { ...stage, a1 };
+}
+
 describe("the traces that run on the real server", () => {
   test("repeated_command", () => {
     const { a, b, record, held } = born("item");
@@ -602,9 +650,361 @@ describe("the traces that run on the real server", () => {
     expect(a.text(record)).toBe(404);
     expect(a.page(0)).toMatchObject({ through: 1, head: 1, changes: [{ number: 1 }] });
   });
+  test("rename", () => {
+    const { a, b, item, on, both } = withIce();
+    const a1 = retag(item, "ice", "snow", on, null);
+    expect(a.send(a1)).toEqual([wrote(a1, 3)]);
+    const { changes } = b.page(2);
+    expect(changes.map(({ command, cells }) => [command, cells])).toEqual([
+      [a1.id, { "tag:ice": false, "tag:snow": true }],
+    ]);
+    both(a1, 3);
+  });
+
+  test("rename_refused_whole", () => {
+    const cases = [
+      [false, false, false],
+      [false, true, false],
+      [true, false, false],
+      [true, false, true],
+    ] as const;
+    for (const [pulled, lost, back] of cases) {
+      const { a, b, item, on, cell, head } = withIce();
+      const [name, first] = back ? ["ice", false] : ["snow", true];
+      const b1 = tag(item, name, first, back ? on : null);
+      const b2 = tag(item, name, !first, b1.id);
+      expect(b.send(b1, b2)).toEqual([wrote(b1, 3), wrote(b2, 4)]);
+      if (pulled) {
+        const page = a.page(2);
+        expect([page.through, entriesOf(page)]).toEqual([
+          4,
+          [[b2.id, { [`tag:${name}`]: !first }]],
+        ]);
+      }
+      const a1 = retag(item, "ice", "snow", on, null);
+      for (let n = lost ? 2 : 1; n > 0; n -= 1) {
+        expect(a.send(a1)).toEqual([refused(a1, "conflict")]);
+      }
+      const versions = [cell("ice")?.version, cell("snow")?.version];
+      expect(versions).toEqual(back ? [b2.id, undefined] : [on, b2.id]);
+      expect(head()).toBe(4);
+    }
+  });
+
+  test("late_removal", () => {
+    const { a, b, item, on, both } = withIce();
+    const b1 = tag(item, "snow", true, null);
+    expect(b.send(b1)).toEqual([wrote(b1, 3)]);
+    const a1 = retag(item, "ice", "snow", on, null);
+    expect(a.send(a1)).toEqual([wrote(a1, 4)]);
+    const b2 = tag(item, "snow", false, b1.id);
+    expect(b.send(b2)).toEqual([refused(b2, "conflict")]);
+    both(a1, 4);
+  });
+
+  test("rename_twice", () => {
+    const { a, b, item, on, both } = withIce();
+    const a1 = retag(item, "ice", "snow", on, null);
+    const b1 = retag(item, "ice", "snow", on, null);
+    expect(a.send(a1)).toEqual([wrote(a1, 3)]);
+    expect(b.send(b1)).toEqual([wrote(b1, 4)]);
+    both(b1, 4);
+  });
+
+  test("name_taken_off", () => {
+    const { a, b, item, a1, cell, head } = withRename();
+    const b1 = tag(item, "snow", false, a1.id);
+    expect(b.send(b1)).toEqual([wrote(b1, 4)]);
+    expect(cell("ice")).toMatchObject({ value: "false", version: a1.id });
+    expect(cell("snow")).toMatchObject({ value: "false", version: b1.id });
+    const a2 = tag(item, "snow", false, a1.id);
+    expect(a.send(a2)).toEqual([applied(a2, 4, b1.id)]);
+    expect(head()).toBe(4);
+  });
+
+  test("name_taken_off_after_rewrite", () => {
+    const { b, item, a1, cell } = withRename();
+    const b1 = tag(item, "snow", true, a1.id);
+    expect(b.send(b1)).toEqual([wrote(b1, 4)]);
+    const b2 = tag(item, "snow", false, b1.id);
+    expect(b.send(b2)).toEqual([wrote(b2, 5)]);
+    expect(cell("ice")).toMatchObject({ value: "false", version: a1.id });
+    expect(cell("snow")).toMatchObject({ value: "false", version: b2.id });
+  });
+
+  test("rename_proved_by_new_name", () => {
+    const { a, b, item, on, a1 } = withRename();
+    addTags(b, item, "other", 20);
+    const b1 = tag(item, "ice", true, a1.id);
+    expect(b.send(b1)).toEqual([wrote(b1, 2004)]);
+    const copy = new Map<string, CommandId>();
+    const pull = (after: number, through: number) => {
+      const page = a.page(after);
+      expect([page.through, page.head]).toEqual([through, 2004]);
+      for (const { command, cells } of page.changes) {
+        for (const name of Object.keys(cells)) {
+          copy.set(name, command);
+        }
+      }
+      return page;
+    };
+    const first = pull(2, 1002);
+    expect(entriesOf(first).filter(([command]) => command === a1.id)).toEqual([
+      [a1.id, { "tag:snow": true }],
+    ]);
+    const second = pull(1002, 2002);
+    expect(entriesOf(second).filter(([command]) => command === a1.id)).toEqual([]);
+    expect([copy.get("tag:ice"), copy.get("tag:snow")]).toEqual([undefined, a1.id]);
+    const a2 = tag(item, "ice", false, copy.get("tag:ice") ?? on);
+    expect(a.send(a2)).toEqual([refused(a2, "conflict")]);
+    expect(entriesOf(pull(2002, 2004)).at(-1)).toEqual([b1.id, { "tag:ice": true }]);
+  });
+
+  test("rename_proved_by_removal", () => {
+    const { server, a, item, on, a1 } = withRename();
+    const a2 = tag(item, "snow", false, a1.id, T + 60 * DAY);
+    server.clock = T + 91 * DAY;
+    expect(a.send(a1, a2)).toEqual([refused(a1, "expired"), wrote(a2, 4)]);
+    const a3 = tag(item, "ice", false, on, T + 91 * DAY);
+    expect(a.send(a3)).toEqual([applied(a3, 3, a1.id)]);
+  });
+
+  test("rename_proved_through_removal", () => {
+    const { server, a, item, a1, cell } = withRename();
+    server.clock = T + 30 * DAY;
+    const a2 = tag(item, "snow", false, a1.id, T + 30 * DAY);
+    expect(a.send(a1, a2)).toEqual([wrote(a1, 3), wrote(a2, 4)]);
+    const a3 = tag(item, "snow", true, a2.id, T + 100 * DAY);
+    server.clock = T + 121 * DAY;
+    expect(a.send(a1, a2, a3)).toEqual([
+      refused(a1, "expired"),
+      refused(a2, "expired"),
+      wrote(a3, 5),
+    ]);
+    expect(cell("ice")).toMatchObject({ value: "false", version: a1.id });
+    const page = a.page(2);
+    expect([page.through, page.head]).toEqual([5, 5]);
+    expect(entriesOf(page)).toEqual([
+      [a1.id, { "tag:ice": false }],
+      [a3.id, { "tag:snow": true }],
+    ]);
+  });
+
+  test("rename_proved_after_both_cells_changed", () => {
+    const { server, a, b, item, on, a1 } = withRename();
+    const b1 = tag(item, "ice", true, a1.id);
+    expect(b.send(b1)).toEqual([wrote(b1, 4)]);
+    addTags(b, item, "other", 10);
+    const a2 = tag(item, "snow", false, a1.id, T + 60 * DAY);
+    server.clock = T + 91 * DAY;
+    expect(a.send(a1, a2)).toEqual([refused(a1, "expired"), wrote(a2, 1005)]);
+    const a3 = tag(item, "ice", false, on, T + 91 * DAY);
+    expect(a.send(a3)).toEqual([refused(a3, "conflict")]);
+    const first = a.page(2);
+    expect([first.through, first.head]).toEqual([1003, 1005]);
+    expect(
+      entriesOf(first).filter(([, cells = {}]) => "tag:ice" in cells || "tag:snow" in cells),
+    ).toEqual([[b1.id, { "tag:ice": true }]]);
+    const second = a.page(1003);
+    expect([second.through, second.head]).toEqual([1005, 1005]);
+    expect(entriesOf(second).at(-1)).toEqual([a2.id, { "tag:snow": false }]);
+  });
+
+  test("rename_unproved_when_new_name_changed", () => {
+    const { server, a, b, item, a1, head } = withRename();
+    addTags(b, item, "other", 10);
+    const b1 = tag(item, "snow", true, a1.id);
+    expect(b.send(b1)).toEqual([wrote(b1, 1004)]);
+    const a2 = tag(item, "snow", false, a1.id, T + 60 * DAY);
+    server.clock = T + 91 * DAY;
+    expect(a.send(a1, a2)).toEqual([refused(a1, "expired"), refused(a2, "conflict")]);
+    expect(head()).toBe(1004);
+    const first = a.page(2);
+    expect(first.through).toBe(1002);
+    expect(entriesOf(first).filter(([command]) => command === a1.id)).toEqual([
+      [a1.id, { "tag:ice": false }],
+    ]);
+    const second = a.page(1002);
+    expect([second.through, entriesOf(second).at(-1)]).toEqual([
+      1004,
+      [b1.id, { "tag:snow": true }],
+    ]);
+  });
+
+  test("equal_edit_on_the_copy", () => {
+    const { server, a, b, item, on, a1 } = withRename();
+    const b1 = tag(item, "ice", true, a1.id);
+    expect(b.send(b1)).toEqual([wrote(b1, 4)]);
+    server.clock = T + 91 * DAY;
+    expect(a.send(a1)).toEqual([refused(a1, "expired")]);
+    const a2 = tag(item, "snow", false, a1.id, T + 91 * DAY);
+    expect(a.send(a2)).toEqual([wrote(a2, 5)]);
+    const a3 = tag(item, "ice", true, on, T + 91 * DAY);
+    expect(a.send(a3)).toEqual([applied(a3, 4, b1.id)]);
+  });
+
+  test("answer_after_whole_page", () => {
+    const { server, a, b, item, a1 } = withRename();
+    const b1 = tag(item, "ice", true, a1.id);
+    expect(b.send(b1)).toEqual([wrote(b1, 4)]);
+    const a2 = tag(item, "snow", false, a1.id, T + 60 * DAY);
+    server.clock = T + 91 * DAY;
+    expect(a.send(a1, a2)).toEqual([refused(a1, "expired"), wrote(a2, 5)]);
+    expect(entriesOf(b.page(3))).toEqual([
+      [b1.id, { "tag:ice": true }],
+      [a2.id, { "tag:snow": false }],
+    ]);
+    const b2 = tag(item, "snow", true, a2.id, T + 91 * DAY);
+    expect(b.send(b2)).toEqual([wrote(b2, 6)]);
+    const page = a.page(2);
+    expect([page.through, page.head]).toEqual([6, 6]);
+    expect(entriesOf(page)).toEqual([
+      [b1.id, { "tag:ice": true }],
+      [b2.id, { "tag:snow": true }],
+    ]);
+  });
+
+  test("later_edit_in_the_answer", () => {
+    for (const unrelated of [false, true]) {
+      const { server, a, b, item, a1, cell } = withRename();
+      server.clock = T + 60 * DAY;
+      const a2 = tag(item, "snow", false, a1.id, T + 60 * DAY);
+      expect(a.send(a1, a2)).toEqual([wrote(a1, 3), wrote(a2, 4)]);
+      const b1 = tag(item, "ice", true, a1.id, T + 60 * DAY);
+      expect(b.send(b1)).toEqual([wrote(b1, 5)]);
+      server.clock = T + 91 * DAY;
+      const held = a.page(2);
+      const a3 = tag(item, "frost", true, null, T + 91 * DAY);
+      const answer = [refused(a1, "expired"), wrote(a2, 4), ...(unrelated ? [wrote(a3, 6)] : [])];
+      expect(a.send(a1, a2, ...(unrelated ? [a3] : []))).toEqual(answer);
+      expect([held.through, held.head]).toEqual([5, 5]);
+      expect(entriesOf(held)).toEqual([
+        [a2.id, { "tag:snow": false }],
+        [b1.id, { "tag:ice": true }],
+      ]);
+      expect(cell("ice")).toMatchObject({ value: "true", version: b1.id });
+    }
+  });
+
+  test("rename_early_then_late", () => {
+    const { server, a, item, on, both } = withIce();
+    const a1 = retag(item, "ice", "snow", on, null, T + 2 * DAY);
+    expect(a.send(a1)).toEqual([refused(a1, "early")]);
+    server.clock = T + DAY;
+    expect(a.send(a1)).toEqual([wrote(a1, 3)]);
+    server.clock = T + 93 * DAY;
+    expect(a.send(a1)).toEqual([refused(a1, "expired")]);
+    both(a1, 3);
+  });
+
+  test("equal_edit_after_rename", () => {
+    const { b, item, a1, both, head } = withRename();
+    const b1 = tag(item, "snow", true, null);
+    expect(b.send(b1)).toEqual([applied(b1, 3, a1.id)]);
+    expect(head()).toBe(3);
+    both(a1, 3);
+  });
+
+  test("half_rename_under_later_edit", () => {
+    const { a, b, item, on, cell } = withIce();
+    const a1 = tag(item, "snow", true, null);
+    expect(a.send(a1)).toEqual([wrote(a1, 3)]);
+    const b1 = retag(item, "ice", "snow", on, null);
+    const b2 = tag(item, "ice", true, b1.id);
+    expect(b.send(b1, b2)).toEqual([wrote(b1, 4), wrote(b2, 5)]);
+    expect(cell("ice")).toMatchObject({ value: "true", version: b2.id, number: 5 });
+    expect(cell("snow")).toMatchObject({ value: "true", version: b1.id, number: 4 });
+  });
+
+  test("rename_proves_no_base", () => {
+    for (const third of [false, true]) {
+      const { server, a, b, item, on, cell } = withIce();
+      const a1 = retag(item, "ice", "snow", on, null);
+      const b1 = tag(item, "snow", true, null);
+      const b2 = tag(item, "snow", false, b1.id);
+      expect(b.send(b1, b2)).toEqual([wrote(b1, 3), wrote(b2, 4)]);
+      const [to, toBase] = third ? ["frost", null] : ["ice", a1.id];
+      const a2 = retag(item, "snow", to, a1.id, toBase, T + 60 * DAY);
+      server.clock = T + 90 * DAY;
+      expect(a.send(a1, a2)).toEqual([refused(a1, "expired"), wrote(a2, 5)]);
+      const page = a.page(2);
+      expect([page.through, page.head]).toEqual([5, 5]);
+      expect(entriesOf(page)).toEqual([[a2.id, { "tag:snow": false, [`tag:${to}`]: true }]]);
+      expect(cell("ice")?.value).toBe("true");
+      expect(cell("ice")?.version).not.toBe(a1.id);
+      expect(cell("snow")?.version).toBe(a2.id);
+      if (!third) {
+        expect(cell("ice")).toMatchObject({ value: "true", version: a2.id, number: 5 });
+        expect(cell("snow")).toMatchObject({ value: "false", version: a2.id, number: 5 });
+      }
+    }
+  });
+
+  test("rename_back_hides_applied", () => {
+    const { server, a, item, a1, cell } = withRename();
+    const a2 = retag(item, "snow", "ice", a1.id, a1.id, T + 60 * DAY);
+    server.clock = T + 91 * DAY;
+    expect(a.send(a1, a2)).toEqual([refused(a1, "expired"), wrote(a2, 4)]);
+    const page = a.page(2);
+    expect([page.through, page.head]).toEqual([4, 4]);
+    expect(entriesOf(page)).toEqual([[a2.id, { "tag:snow": false, "tag:ice": true }]]);
+    expect([cell("ice")?.version, cell("snow")?.version]).toEqual([a2.id, a2.id]);
+  });
+
+  test("rename_is_not_replaced", () => {
+    const { a, item, on, cell } = withIce();
+    const a1 = retag(item, "ice", "snow", on, null);
+    const a2 = tag(item, "ice", true, a1.id);
+    expect(a.send(a1, a2)).toEqual([wrote(a1, 3), wrote(a2, 4)]);
+    expect(cell("ice")).toMatchObject({ value: "true", version: a2.id });
+    expect(cell("snow")).toMatchObject({ value: "true", version: a1.id });
+  });
+
+  test("rename_held_behind_new_name", () => {
+    const { a, item, on, both, head } = withIce();
+    const a1 = tag(item, "snow", true, null);
+    const a2 = retag(item, "ice", "snow", on, a1.id);
+    expect(a.send(a1, a2)).toEqual([wrote(a1, 3), wrote(a2, 4)]);
+    expect(a.send(a1)).toEqual([wrote(a1, 3)]);
+    expect(a.send(a2)).toEqual([wrote(a2, 4)]);
+    expect(head()).toBe(4);
+    both(a2, 4);
+  });
 });
 
 describe("what API.md says beyond the traces", () => {
+  test("a rename into its own name is invalid, and changes nothing", () => {
+    const { a, item, on, cell, head } = withIce();
+    const same = retag(item, "ice", "ice", on, on);
+    expect(a.send(same)).toEqual([invalid(same, "field")]);
+    const paint = {
+      id: idAt<CommandId>(T),
+      type: "tag.color",
+      tag: "ice",
+      color: "#112233",
+      base: null,
+    };
+    expect(a.send(paint as Command)).toEqual([wrote(paint as Command, 3)]);
+    const recolor = {
+      ...{ id: idAt<CommandId>(T), type: "tag.recolor", tag: "ice", to: "ice" },
+      ...{ color: "#112233", base: paint.id, to_base: paint.id },
+    } as Command;
+    expect(a.send(recolor)).toEqual([invalid(recolor, "field")]);
+    expect([cell("ice"), head()]).toMatchObject([{ value: "true", version: on }, 3]);
+  });
+
+  test("a rename into its own name waits for the time and the commands it builds on, and its refusal is kept", () => {
+    const { a, item, on } = withIce();
+    const early = retag(item, "ice", "snow", on, null, T + 2 * DAY);
+    const same = retag(item, "ice", "ice", on, early.id);
+    expect(a.send(early, same)).toEqual([refused(early, "early"), refused(same, "early")]);
+    const now = retag(item, "ice", "ice", on, null);
+    expect(a.send(now)).toEqual([invalid(now, "field")]);
+    expect(a.send({ ...now, tag: "snow", to: "snow" } as Command)).toEqual([
+      invalid(now, "reused"),
+    ]);
+  });
+
   test("an outcome is repeated for 91 days", () => {
     const { server, a, record, made } = born("item", { title: "x" });
     const a1 = set(record, made, "y");
@@ -763,6 +1163,45 @@ describe("what API.md says beyond the traces", () => {
     ]);
   });
 
+  test("the colour of a tag moves to another name in one entry, or not at all", () => {
+    const { a, b, server } = open();
+    const held = (tag: string) => server.held(groupId, groupId, `color:${tag}`);
+    const color: Command = {
+      id: idAt(T),
+      type: "tag.color",
+      tag: "ice",
+      color: "#aa0000",
+      base: null,
+    };
+    expect(a.send(color)).toEqual([wrote(color, 1)]);
+    const recolor = (base: CommandId | null, toBase: CommandId | null): Command => ({
+      id: idAt(T),
+      type: "tag.recolor",
+      ...{ tag: "ice", to: "snow", color: "#aa0000", base, to_base: toBase },
+    });
+    const blue: Command = {
+      id: idAt(T),
+      type: "tag.color",
+      tag: "snow",
+      color: "#0000aa",
+      base: null,
+    };
+    expect(b.send(blue)).toEqual([wrote(blue, 2)]);
+    const stale = recolor(color.id, null);
+    expect(a.send(stale)).toEqual([refused(stale, "conflict")]);
+    expect([held("ice")?.value, held("snow")?.value]).toEqual(['"#aa0000"', '"#0000aa"']);
+    const moved = recolor(color.id, blue.id);
+    expect(a.send(moved)).toEqual([wrote(moved, 3)]);
+    expect(a.page(2).changes).toEqual([
+      expect.objectContaining({
+        number: 3,
+        command: moved.id,
+        record: groupId,
+        cells: { "color:ice": null, "color:snow": "#aa0000" },
+      }),
+    ]);
+  });
+
   test("the colours of a library are not bound by the number that bounds a record", () => {
     const { a } = open();
     const color = (tag: string): Command => ({
@@ -803,6 +1242,44 @@ describe("what API.md says beyond the traces", () => {
       purge(item, {}),
     ] as Command[];
     expect(a.send(...early)).toEqual(early.map((command) => refused(command, "early")));
+  });
+
+  test("a rename that builds on an early command through either version is early", () => {
+    const { a, item, on } = withIce();
+    const soon = tag(item, "snow", true, null, T + 2 * DAY);
+    const renames = [
+      retag(item, "ice", "snow", on, soon.id),
+      retag(item, "snow", "rain", soon.id, null),
+    ];
+    expect(a.send(soon, ...renames)).toEqual(
+      [soon, ...renames].map((one) => refused(one, "early")),
+    );
+  });
+
+  test("a repeated rename gets its first outcome whatever versions it names", () => {
+    const { a, item, on } = withIce();
+    const a1 = retag(item, "ice", "snow", on, null);
+    expect(a.send(a1)).toEqual([wrote(a1, 3)]);
+    expect(a.send({ ...a1, base: null, to_base: on } as Command)).toEqual([wrote(a1, 3)]);
+    expect(a.send({ ...a1, to: "rain" } as Command)).toEqual([invalid(a1, "reused")]);
+  });
+
+  test("a rename counts twice in the names and cells of a request", () => {
+    const { a, item, on } = withIce();
+    const many = Array.from({ length: limits.commands - 1 }, (_, n) =>
+      create(
+        "item",
+        idAt<RecordId>(T),
+        null,
+        Object.fromEntries(Array.from({ length: n === 0 ? 202 : 201 }, (_, m) => [`f${m}`, ""])),
+      ),
+    );
+    const last = (command: Command) => {
+      const reply = a.send(...many, command);
+      return reply.at(-1)?.result;
+    };
+    expect(() => last(retag(item, "ice", "snow", on, null))).toThrow(/413/);
+    expect(last(tag(item, "rain", true, null))).toBe("applied");
   });
 
   test("a denied command stays denied", () => {

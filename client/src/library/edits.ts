@@ -1,5 +1,6 @@
 import {
   type CommandId,
+  type Commands,
   type Creator,
   type ItemType,
   type Kind,
@@ -7,16 +8,18 @@ import {
   limits,
   type RecordId,
 } from "../api/generated.ts";
+import type { Cell } from "../core/cells.ts";
 import type { Base, Draft, Many } from "../core/command.ts";
 import type { FamilyRow } from "../core/read/family.ts";
+import type { Tagged } from "../core/read/tagged.ts";
 import type { CollectionRow } from "../core/scope.ts";
 import { type Client, type NotDone, unset } from "../host/tab.ts";
 import { slicesOf } from "../ui/slices.ts";
 import { shared } from "../ui/texts.ts";
 import type { Stored } from "../ui/typing.ts";
-import { stored, whyNot } from "../ui/unsaved.ts";
+import { heard, stored, whyNot } from "../ui/unsaved.ts";
 import { ask } from "./ask.ts";
-import { addressOf } from "./plain.ts";
+import { addressOf, spaced } from "./plain.ts";
 import { texts } from "./texts.ts";
 
 export interface At {
@@ -26,7 +29,14 @@ export interface At {
 
 export interface Changed {
   readonly count: number;
+  readonly refused: number;
   readonly why: string | null;
+}
+
+export function told({ count, refused, why }: Changed, done: (n: number) => string): string | null {
+  const rest = [refused > 0 ? texts.act.refused(refused) : null, why];
+  const said = [count > 0 ? done(count) : null, rest.filter((part) => part !== null).join(" ")];
+  return said.filter(Boolean).join(". ") || null;
 }
 
 export const store = ({ client, library }: At, ...drafts: Many<Draft>): Promise<Stored> =>
@@ -45,26 +55,154 @@ export function inSlices<T, D extends Draft = Draft>(
   draftsOf: (slice: readonly T[]) => Promise<readonly D[]> | readonly D[],
   counted: (draft: D) => number = () => 1,
   weigh: (one: T) => number = () => 1,
+  stored: (draft: D, isRefused: boolean) => void = () => {},
 ): Promise<Changed> {
   const work = async () => {
-    let count = 0;
+    let [count, refused] = [0, 0];
     for (const slice of slicesOf(all, weigh)) {
       const drafts = await draftsOf(slice);
       const [first, ...rest] = drafts;
       if (first !== undefined) {
-        const why = whyOf(await store(at, first, ...rest));
+        const { why, fates } = await heard(at.client.edit(at.library, [first, ...rest]));
         if (why !== null) {
-          return { count, why };
+          return { count, refused, why };
         }
-        count += drafts.reduce((sum, draft) => sum + counted(draft), 0);
+        drafts.forEach((draft, n) => {
+          const isRefused = fates[n]?.fate === "refused";
+          count += isRefused ? 0 : counted(draft);
+          refused += Number(isRefused);
+          stored(draft, isRefused);
+        });
       }
     }
-    return { count, why: null };
+    return { count, refused, why: null };
   };
   const changing = (lastOf.get(at.client) ?? Promise.resolve()).then(work, work);
   lastOf.set(at.client, changing);
   return changing;
 }
+
+export function retold(changed: Changed, tag: string, next: string | null): string | null {
+  const { untagged, renamed } = texts.act.done;
+  return told(changed, (n) =>
+    next === null ? untagged(n, spaced(tag, 60)) : renamed(n, spaced(next, 60)),
+  );
+}
+
+const absent: Cell<string> = { text: "here", value: null, base: unset, from: "server", kept: [] };
+
+function colourMoved({ colors }: Tagged, tag: string, next: string) {
+  const [from, to] = [colors.get(tag) ?? absent, colors.get(next) ?? absent];
+  return from.text === "here" && from.value !== null && to.text === "here"
+    ? { color: from.value, base: from.base, was: to.value, to_base: to.base }
+    : null;
+}
+
+async function retag(
+  at: At,
+  tag: string,
+  next: string | null,
+  found: Tagged,
+  stored: (draft: Draft, isRefused: boolean) => void = () => {},
+): Promise<Changed> {
+  const ofItems = found.items.map(({ record: item, tags }): Draft => {
+    const base = tags.get(tag) ?? unset;
+    return next === null
+      ? { type: "item.tag", item, tag, present: false, base }
+      : { type: "item.retag", item, tag, to: next, base, to_base: tags.get(next) ?? unset };
+  });
+  const moved = colourMoved(found, tag, next ?? tag);
+  const colourOf = (): Draft[] => {
+    if (moved === null) {
+      return [];
+    }
+    const { base, to_base } = moved;
+    const color = moved.color as Commands["tag.recolor"]["color"];
+    return [
+      next === null
+        ? { type: "tag.color", tag, color: null, base }
+        : { type: "tag.recolor", tag, to: next, color, base, to_base },
+    ];
+  };
+  const last = [...ofItems.slice(-1), ...colourOf()];
+  const changed = await inSlices(
+    at,
+    [...ofItems.slice(0, -1).map((draft) => [draft]), last],
+    (together) => together.flat(),
+    ({ type }) => Number(type.startsWith("item.")),
+    (together) => together.length,
+    stored,
+  );
+  return { ...changed, why: changed.why && retold(changed, tag, next) };
+}
+
+export interface Renaming {
+  readonly shows: (next: string) => readonly string[];
+  readonly save: (next: string) => Promise<Changed>;
+}
+
+const colourName = (value: string) => shared.tagColours[value.toLowerCase()] ?? value;
+
+export async function renamingOf(at: At, tag: string): Promise<Renaming> {
+  const shown = await ask(at.client, { ask: "tagged", library: at.library, tag });
+  const done = new Map<RecordId, boolean>();
+  let agreed: string | null = null;
+  const said = texts.ask.renameTag;
+  const leftOf = () => shown.items.filter(({ record }) => !done.has(record));
+  const shows = (next: string) => {
+    const name = cleaned(next);
+    const left = leftOf();
+    const refused = [...done.values()].filter(Boolean).length;
+    const items = [
+      said.items(spaced(tag), shown.items.length),
+      ...(done.size === 0 ? [] : [said.done(done.size - refused, refused, left.length)]),
+    ];
+    if (name === "" || name === tag) {
+      return items;
+    }
+    const held = shown.holders.get(name) ?? 0;
+    const gains = left.filter((item) => !item.held.has(name)).length;
+    const moved = colourMoved(shown, tag, name);
+    const was = moved?.was ?? null;
+    const colour =
+      moved &&
+      said.colour(spaced(tag), spaced(name), colourName(moved.color), was && colourName(was));
+    return [
+      ...items,
+      held === 0 ? said.items(spaced(name), 0) : said.used(spaced(name), held),
+      ...(left.length === 0
+        ? []
+        : [said.takes(spaced(tag), left.length), said.gains(spaced(name), gains, left.length)]),
+      ...(colour === null ? [] : [colour]),
+    ];
+  };
+  const save = async (next: string) => {
+    const name = cleaned(next);
+    if (name !== agreed) {
+      agreed = null;
+    }
+    if (name === "" || name === tag) {
+      return { count: 0, refused: 0, why: null };
+    }
+    if (agreed === null) {
+      const held = await ask(at.client, { ask: "holders", library: at.library, tag: name });
+      if (held > 0) {
+        agreed = name;
+        const why = texts.ask.mergeTags(spaced(tag), spaced(name), held);
+        return { count: 0, refused: 0, why };
+      }
+    }
+    return retag(at, tag, name, { ...shown, items: leftOf() }, (draft, isRefused) => {
+      if ("item" in draft) {
+        done.set(draft.item, isRefused);
+      }
+    });
+  };
+  return { shows, save };
+}
+
+export const removeTag = (at: At, tag: string, found: Tagged): Promise<Changed> =>
+  retag(at, tag, null, found);
 
 async function trashDrafts(
   at: At,
@@ -108,7 +246,7 @@ export async function collect(
   present: boolean,
 ): Promise<Changed> {
   let isRefused = false;
-  const { count, why } = await inSlices(at, records, async (slice) => {
+  const { why, ...changed } = await inSlices(at, records, async (slice) => {
     const cell = `collection:${collection}` as const;
     const question = { ask: "cell", library: at.library, records: slice, cell } as const;
     const rows = await ask(at.client, question);
@@ -119,7 +257,7 @@ export async function collect(
         : [],
     );
   });
-  return { count, why: why ?? (isRefused ? texts.act.onlyItems : null) };
+  return { ...changed, why: why ?? (isRefused ? texts.act.onlyItems : null) };
 }
 
 export async function inTrash(
@@ -328,7 +466,7 @@ export async function addFiles(
       }
     }
   }
-  return { count, last, why: why.length === 0 ? null : why.join(" ") };
+  return { count, refused: 0, last, why: why.length === 0 ? null : why.join(" ") };
 }
 
 export const cleaned = (text: string) => text.trim().toWellFormed();

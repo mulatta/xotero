@@ -12,4 +12,5 @@ export { query as losses } from "./read/losses.ts";
 export { query as place } from "./read/place.ts";
 export { query as record } from "./read/record.ts";
 export { query as state } from "./read/state.ts";
+export { holders, query as tagged } from "./read/tagged.ts";
 export { query as tags } from "./read/tags.ts";

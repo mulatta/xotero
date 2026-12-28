@@ -864,6 +864,71 @@ describe("many records", () => {
     expect(ask({ ...trashed, library: groupId } as Question)).toEqual([]);
   });
 
+  test("that hold a tag come with the versions of all their tags, and the colours come along", () => {
+    let added = "";
+    write((tx) => {
+      cells(tx, entry(tx, 1, { members: ["tag:ice"] }), { purged: false, "tag:ice": true });
+      cells(tx, entry(tx, 2, { members: ["tag:ice", "tag:snow"], trashed: true }), {
+        purged: false,
+        "tag:ice": true,
+        "tag:snow": true,
+      });
+      cells(tx, entry(tx, 3, { members: ["tag:snow"] }), {
+        purged: false,
+        "tag:ice": false,
+        "tag:snow": true,
+      });
+      cells(tx, entry(tx, 4, { members: ["tag:ice"] }), { purged: false, "tag:snow": false });
+      added = own(tx, record(tx, home, 4), "tag:ice", true).id;
+      tx.run("insert into member values(?, 'tag:ice', ?)", copy, record(tx, home, 5));
+      cells(tx, homeRecord(tx), { "color:ice": "#112233" });
+    });
+    const answered = ask({ ask: "tagged", library: homeId, tag: "ice" });
+    expect(answered.colors).toEqual(
+      new Map([
+        [
+          "ice",
+          {
+            text: "here",
+            value: "#112233",
+            base: { version: served(1) },
+            from: "server",
+            kept: [],
+          },
+        ],
+      ]),
+    );
+    const versions = (...tags: [string, string | null][]) =>
+      new Map(tags.map(([tag, version]) => [tag, { version }]));
+    expect(answered.items).toEqual([
+      { record: recordId(1), tags: versions(["ice", served(2)]), held: new Set(["ice"]) },
+      {
+        record: recordId(2),
+        tags: versions(["ice", served(2)], ["snow", served(3)]),
+        held: new Set(["ice", "snow"]),
+      },
+      {
+        record: recordId(4),
+        tags: versions(["snow", served(2)], ["ice", added]),
+        held: new Set(["ice"]),
+      },
+    ]);
+    expect(answered.holders).toEqual(
+      new Map([
+        ["ice", 3],
+        ["snow", 2],
+      ]),
+    );
+    const alone = ask({ ask: "tagged", library: homeId, tag: "snow" });
+    expect(alone.items.map(({ record }) => record)).toEqual([recordId(2), recordId(3)]);
+    expect(alone.holders).toEqual(answered.holders);
+    expect(ask({ ask: "tagged", library: homeId, tag: "rain" }).items).toEqual([]);
+    expect(ask({ ask: "tagged", library: groupId, tag: "ice" }).items).toEqual([]);
+    const held = (library: LibraryId, tag: string) => ask({ ask: "holders", library, tag });
+    expect([held(homeId, "ice"), held(homeId, "snow"), held(homeId, "rain")]).toEqual([3, 2, 0]);
+    expect(held(groupId, "ice")).toBe(0);
+  });
+
   test("have a family, with each child before its parent", () => {
     write((tx) => {
       cells(tx, entry(tx, 1, { title: "An item" }), { purged: false, title: "An item" });
@@ -1022,6 +1087,8 @@ describe("what is kept for the user", () => {
       entry: { kind: "item", title: "Theirs", parent: null },
       made: today,
       before: [],
+      second: null,
+      known: [found[0]?.server, null],
     });
     expect(found.map(({ why }) => why)).toEqual([
       "conflict",
@@ -1037,6 +1104,23 @@ describe("what is kept for the user", () => {
       [homeId, expect.objectContaining({ value: null, base: { version: null } })],
     ]);
     expect(found.slice(3).map(({ entry: named }) => named)).toEqual([null, null, null]);
+  });
+
+  test("knows the value of the server apart from a change of this device that waits", () => {
+    write((tx) => {
+      const item = entry(tx, 1, { title: "Theirs" });
+      cells(tx, item, { purged: false, title: "Theirs" });
+      step(tx, own(tx, item, "title", "Refused").seq, "refused");
+      own(tx, item, "title", "Waits");
+    });
+    const [edit] = kept().edits;
+    const valueOf = (cell: Cell<unknown> | null | undefined) =>
+      cell?.text === "here" ? [cell.value, cell.from] : cell;
+    expect([edit?.server, ...(edit?.known ?? [])].map(valueOf)).toEqual([
+      ["Waits", "own"],
+      ["Theirs", "server"],
+      null,
+    ]);
   });
 
   test("has one change for the texts of a note that were written on one another", () => {
@@ -1608,6 +1692,7 @@ describe("a question is asked again", () => {
     annotations: { ask: "annotations", library: homeId, attachment: recordId(1) },
     collections: { ask: "collections", library: homeId },
     tags: { ask: "tags", library: homeId, scope: "all" },
+    tagged: { ask: "tagged", library: homeId, tag: "ice" },
     kept: { ask: "kept" },
     account: { ask: "account" },
     creation: { ask: "creation" },
@@ -1640,6 +1725,7 @@ describe("a question is asked again", () => {
       "annotations",
       "collections",
       "tags",
+      "tagged",
       "kept",
       "losses",
     ]);
@@ -1654,6 +1740,7 @@ describe("a question is asked again", () => {
       "annotations",
       "collections",
       "tags",
+      "tagged",
       "kept",
       "losses",
     ]);
@@ -1857,6 +1944,7 @@ describe("the plan of each statement", () => {
     ],
     ["the collections", { ask: "collections", library: homeId }, [collections, sorted]],
     ["the tags", { ask: "tags", library: homeId, scope: "all" }, [byTitle]],
+    ["the records of a tag", { ask: "tagged", library: homeId, tag: "ice" }, []],
     ["what is kept", { ask: "kept" }, ["SCAN l", sorted, "SCAN u"]],
     ["the state", { ask: "state" }, ["SCAN l", openUploads, "SCAN l", sorted, "SCAN library"]],
     [

@@ -1,5 +1,11 @@
 import { describe, expect, test } from "vitest";
-import type { Command, CommandId, LibraryId, RecordId } from "../api/generated.ts";
+import {
+  type Command,
+  type CommandId,
+  type LibraryId,
+  limits,
+  type RecordId,
+} from "../api/generated.ts";
 import type { Cell } from "../core/cells.ts";
 import type { Base } from "../core/command.ts";
 import type { KeptEdit } from "../core/read/kept.ts";
@@ -30,9 +36,11 @@ function kept(command: object, more: Partial<KeptEdit> = {}): KeptEdit {
     command: { id, base: null, ...command } as Command,
     why: "conflict",
     server: null,
+    second: null,
     entry: { kind: "item", title: "A paper", parent: null },
     made: 0 as ServerMs,
     before: [],
+    known: [more.server ?? null, more.second ?? null],
     ...more,
   };
 }
@@ -181,6 +189,103 @@ describe("the line of a kept change", () => {
     ).toEqual(["Colour of the tag “soil”", "no colour", "Red"]);
   });
 
+  test("names both tags of a rename, and what the server holds for each", () => {
+    const retag = { type: "item.retag", item, tag: "ice", to: "snow", to_base: null };
+    expect(line(retag, { server: here(true), second: here(true) })).toEqual([
+      "Tags “ice” and “snow” on “A paper”",
+      "“snow” in place of “ice”",
+      "“ice” there, “snow” there",
+    ]);
+    expect(line(retag, { server: here(false), second: here(false) })).toMatchObject([
+      expect.anything(),
+      expect.anything(),
+      "“ice” not there, “snow” not there",
+    ]);
+    expect(line(retag, { server: here(true) })).toMatchObject([
+      expect.anything(),
+      expect.anything(),
+      null,
+    ]);
+  });
+
+  test("names both tags of a colour that moves, and the colour of each on the server", () => {
+    const recolor = {
+      type: "tag.recolor",
+      tag: "ice",
+      to: "snow",
+      color: "#D92D20",
+      to_base: null,
+    };
+    expect(line(recolor, { server: here("#D92D20"), second: here(null) })).toEqual([
+      "Colours of the tags “ice” and “snow”",
+      "Red, moved from “ice” to “snow”",
+      "“ice” Red, “snow” no colour",
+    ]);
+  });
+
+  test("shows what the server has of a deleted tag and its colour, and marks the deletion that waits", () => {
+    const at = (value: unknown, version: string): Cell<unknown> => ({
+      text: "here",
+      value,
+      base: { version } as unknown as Base,
+      from: "server",
+      kept: [],
+    });
+    const untag = { type: "item.tag", item, tag: "ice", present: false };
+    expect(line(untag, { server: at(false, "waits"), known: [at(true, "server"), null] })).toEqual([
+      "Tag “ice” on “A paper”",
+      "removed",
+      "there (your change that waits: not there)",
+    ]);
+    expect(line(untag, { server: at(true, "server"), known: [at(true, "server"), null] })).toEqual([
+      "Tag “ice” on “A paper”",
+      "removed",
+      "there",
+    ]);
+    const uncolour = { type: "tag.color", tag: "ice", color: null };
+    const known = [at("#D92D20", "server"), null] as const;
+    expect(line(uncolour, { server: at(null, "waits"), known })).toEqual([
+      "Colour of the tag “ice”",
+      "no colour",
+      "Red (your change that waits: no colour)",
+    ]);
+  });
+
+  test("names both tags of a rename whole, also two long ones that differ at the end", () => {
+    const [tag, to] = ["y", "z"].map((end) => `${"x".repeat(limits.nameBytes - 1)}${end}`) as [
+      string,
+      string,
+    ];
+    const retag = { type: "item.retag", item, tag, to, to_base: null };
+    expect(line(retag, { server: here(true), second: here(false) })).toEqual([
+      `Tags “${tag}” and “${to}” on “A paper”`,
+      `“${to}” in place of “${tag}”`,
+      `“${tag}” there, “${to}” not there`,
+    ]);
+    const recolor = { type: "tag.recolor", tag, to, color: "#D92D20", to_base: null };
+    expect(line(recolor, { server: here("#D92D20"), second: here(null) })).toEqual([
+      `Colours of the tags “${tag}” and “${to}”`,
+      `Red, moved from “${tag}” to “${to}”`,
+      `“${tag}” Red, “${to}” no colour`,
+    ]);
+  });
+
+  test("names apart both tags of a rename that differ only in their spaces", () => {
+    const [tag, to, shown] = ["field  notes‮", "field notes", "field  notes"];
+    const retag = { type: "item.retag", item, tag, to, to_base: null };
+    expect(line(retag, { server: here(true), second: here(false) })).toEqual([
+      `Tags “${shown}” and “${to}” on “A paper”`,
+      `“${to}” in place of “${shown}”`,
+      `“${shown}” there, “${to}” not there`,
+    ]);
+    const recolor = { type: "tag.recolor", tag, to, color: "#D92D20", to_base: null };
+    expect(line(recolor, { server: here("#D92D20"), second: here(null) })).toEqual([
+      `Colours of the tags “${shown}” and “${to}”`,
+      `Red, moved from “${shown}” to “${to}”`,
+      `“${shown}” Red, “${to}” no colour`,
+    ]);
+  });
+
   test("names a new entry by what the user gave it", () => {
     expect(
       line(
@@ -326,6 +431,29 @@ describe("the version of the user is sent again", () => {
     expect(again(kept(set, { server: { text: "on its way" } }), true)).toBeNull();
     const made = { type: "item.create", item, values: {} };
     expect(again(kept(made, { server: here(null) }), true)).toBeNull();
+  });
+
+  test("as a new rename on both versions that are shown", () => {
+    const retag = { type: "item.retag", item, tag: "ice", to: "snow", to_base: null };
+    const both = { server: here(true), second: { ...here(false), base: { version: "then" } } };
+    expect(again(kept(retag, both as Partial<KeptEdit>), true)).toEqual({
+      ...retag,
+      base: { version: "now" },
+      to_base: { version: "then" },
+    });
+    expect(again(kept(retag, { server: here(true) }), true)).toBeNull();
+    const recolor = {
+      type: "tag.recolor",
+      tag: "ice",
+      to: "snow",
+      color: "#112233",
+      to_base: null,
+    };
+    expect(again(kept(recolor, { server: here(null), second: here(null) }), true)).toEqual({
+      ...recolor,
+      base: { version: "now" },
+      to_base: { version: "now" },
+    });
   });
 
   test("but not a file, which the place saves to the disk", () => {

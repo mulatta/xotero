@@ -10,13 +10,14 @@ import {
   type RefreshToken,
   type UserId,
 } from "../api/generated.ts";
+import { again } from "../frame/kept.ts";
 import type { Cell } from "./cells.ts";
 import type { Build } from "./aside.ts";
 import type { Base, Draft, Drafted, Many } from "./command.ts";
 import { begin } from "./copy.ts";
 import { type Look, openDb } from "./db.ts";
 import { type LocalLibrary, localLibrary, rankOf } from "./ids.ts";
-import { add, type Fate, serverBuild } from "./log.ts";
+import { add, dismiss, type Fate, serverBuild } from "./log.ts";
 import type { RecordAnswer } from "./read/record.ts";
 import { answer, concerns, type Question } from "./read.ts";
 import { keepSession } from "./session.ts";
@@ -142,6 +143,7 @@ function world() {
       save,
       load,
       one: (draft: Draft) => save([draft])[0],
+      giveUp: (id: CommandId) => db.change((tx) => dismiss(tx, [id])),
       record: (record: RecordId) => ask({ ask: "record", library: groupId, record }),
       whys: () => ask({ ask: "kept" }).edits.map(({ command, why }) => `${command.type} ${why}`),
     };
@@ -300,6 +302,506 @@ describe("after a restore", () => {
     it.sync();
     expect(here(itemOf(it.record(paper)).cells.date).value).toBe("2026");
     expect(titleOf(it.record(paper)).value).toBe("A paper");
+  });
+});
+
+describe("a tag that is renamed in the whole library", () => {
+  type Act = (it: Renamer) => void;
+  type Renamer = ReturnType<typeof renamer>;
+  const flag = (item: RecordId, tag: string, present: boolean, base: Base): Draft => ({
+    ...{ type: "item.tag", item, tag },
+    ...{ present, base },
+  });
+
+  function renamer() {
+    const { server, device } = world();
+    const [it, other] = [device(alice), device(bob)];
+    const paper = made();
+    it.save([item(paper, "A paper")]);
+    it.sync();
+    const bobs = (commands: readonly object[]) =>
+      server.answer(bob, "commands", {
+        params: { library: groupId },
+        body: { epoch: server.epoch, commands },
+      } as never);
+    const tagged = (tag: string) => it.ask({ ask: "tagged", library: groupId, tag });
+    const colourOf = (copy: ReturnType<typeof device>, tag: string) => {
+      const cell = copy.ask({ ask: "tagged", library: groupId, tag }).colors.get(tag);
+      return cell?.text === "here" ? cell : { value: null, base: none };
+    };
+    const sent: string[][] = [];
+    const wrote = (command: object) => {
+      const { type, tag, to, present, color } = command as Record<string, unknown>;
+      if (type === "item.retag") {
+        return `${tag}>${to}`;
+      }
+      if (type === "tag.recolor") {
+        return `${tag}>${to} is ${color}`;
+      }
+      return type === "tag.color" ? `${tag} is ${color}` : `${present ? "+" : "-"}${tag}`;
+    };
+    const refuse = (tag: string, ...values: boolean[]) => {
+      for (const present of values.length === 0 ? [false, true] : values) {
+        const base = server.held(groupId, paper, `tag:${tag}`)?.version ?? null;
+        bobs([{ ...flag(paper, tag, present, none), id: idAt<CommandId>(server.clock), base }]);
+      }
+    };
+    const open = (tag: string, next: string) => {
+      const drafts: Draft[] = tagged(tag).items.map(({ record, tags }) => ({
+        ...{ type: "item.retag", item: record, tag, to: next },
+        ...{ base: tags.get(tag) ?? none, to_base: tags.get(next) ?? none },
+      }));
+      const { value, base } = colourOf(it, tag);
+      if (value !== null) {
+        const to_base = colourOf(it, next).base;
+        drafts.push({ type: "tag.recolor", tag, to: next, color: value as never, base, to_base });
+      }
+      return () => drafts.forEach((draft) => it.one(draft));
+    };
+    const usual = server.answer;
+    const tooLarge = new Set<string>();
+    server.answer = (account, route, request) => {
+      const { commands = [] } = (request as { body?: { commands?: object[] } }).body ?? {};
+      return commands.some((command) => tooLarge.has(wrote(command)))
+        ? ({ kind: "refused", status: 413, problem: null, retryAfter: null } as never)
+        : usual(account, route, request);
+    };
+    const offered = () => it.ask({ ask: "kept" }).edits;
+    const press = (id = offered()[0]?.id) => {
+      const edit = offered().find((each) => each.id === id);
+      const draft = edit && again(edit, true);
+      return () => {
+        if (edit && draft) {
+          it.save([draft], [edit.id]);
+        }
+      };
+    };
+    const flags = (copy: ReturnType<typeof device>) =>
+      [...itemOf(copy.record(paper)).tags]
+        .filter(([, cell]) => here(cell).value)
+        .map(([tag]) => tag)
+        .toSorted();
+    const step = () => {
+      const call = it.asks("commands");
+      if (call !== null) {
+        sent.push((call.request as { body: { commands: object[] } }).body.commands.map(wrote));
+        it.hears(call, it.serve(call));
+      }
+      return call !== null;
+    };
+    let held: ReturnType<typeof it.asks> = null;
+    return {
+      ...{ server, paper, sent, bobs, lose: it.lose, load: it.load, turn: it.turn },
+      add: (tag: string) => {
+        const cell = itemOf(it.record(paper)).tags.get(tag);
+        it.one(flag(paper, tag, true, cell === undefined ? none : here(cell).base));
+      },
+      paint: (tag: string, color: string) =>
+        it.one({ type: "tag.color", tag, color: color as never, base: none }),
+      refuse,
+      tooLarge,
+      open,
+      rename: (tag: string, next: string) => open(tag, next)(),
+      erase: (tag: string) => {
+        for (const { record, tags } of tagged(tag).items) {
+          it.one(flag(record, tag, false, tags.get(tag) ?? none));
+        }
+      },
+      reach: (write: true | null) => {
+        server.admit(groupId, alice, write);
+        it.turn("libraries");
+      },
+      decisions: () => offered().map(({ command, why }) => `${wrote(command)} ${why}`),
+      press,
+      takeMine: () => offered().forEach(({ id }) => press(id)()),
+      giveUpFirst: () => it.giveUp(known(offered()[0]).id),
+      step,
+      hold: () => {
+        held = it.asks("commands");
+      },
+      deliver: () => {
+        it.serve(known(held ?? undefined));
+      },
+      settle: (turns = 3) => {
+        for (let steps = 0; step(); steps += 1) {
+          expect(steps).toBeLessThan(20);
+        }
+        for (let turn = 0; turn < turns; turn += 1) {
+          it.sync();
+          other.sync();
+        }
+      },
+      both: () => [flags(it), flags(other)],
+      colours: () =>
+        [it, other].map((copy) => ["ice", "snow"].map((tag) => colourOf(copy, tag).value)),
+    };
+  }
+
+  const synced: Act = (it) => {
+    it.add("ice");
+    it.settle();
+    it.sent.length = 0;
+  };
+  const unsent: Act = (it) => it.add("ice");
+  const renames =
+    (tag: string, next: string): Act =>
+    (it) =>
+      it.rename(tag, next);
+  const once = renames("ice", "snow");
+  const erases =
+    (tag: string): Act =>
+    (it) =>
+      it.erase(tag);
+  const passes =
+    (days: number): Act =>
+    (it) => {
+      it.server.clock += days * DAY;
+    };
+  const tooLarge =
+    (...commands: string[]): Act =>
+    (it) =>
+      commands.forEach((command) => it.tooLarge.add(command));
+  const cured: Act = (it) => it.tooLarge.clear();
+  const settled: Act = (it) => it.settle();
+  const goes =
+    (many: number): Act =>
+    (it) => {
+      for (let n = 0; n < many; n += 1) {
+        expect(it.step()).toBe(true);
+      }
+    };
+  const shows =
+    (tags: string[]): Act =>
+    (it) =>
+      expect(it.both()[0]).toEqual(tags);
+  const sent =
+    (command: string): Act =>
+    (it) =>
+      expect(it.sent.flat()).toContain(command);
+  const isUnheard: Act = (it) => it.lose();
+  const takesMine: Act = (it) => it.takeMine();
+  const pressedLate: Act = (it) => {
+    const press = it.press();
+    it.rename("ice", "rain");
+    press();
+  };
+
+  test("is one edit for each item, which the server applies whole", () => {
+    const it = renamer();
+    [synced, once].forEach((act) => act(it));
+    expect(it.both()).toEqual([["snow"], ["ice"]]);
+    it.settle();
+    expect(it.sent).toEqual([["ice>snow"]]);
+    expect(it.both()).toEqual([["snow"], ["snow"]]);
+  });
+
+  test.each<[string, Act[], string[], string[]]>([
+    [
+      "fails until it is too old to be sent, while the user renames what the screen shows",
+      [
+        ...[tooLarge("ice>snow"), goes(1), shows(["snow"]), passes(91), cured],
+        ...[renames("snow", "ice"), settled, sent("snow>ice")],
+      ],
+      ["ice>snow expired", "snow>ice conflict"],
+      ["ice"],
+    ],
+    [
+      "is applied without an answer, and the user renames it back before the page",
+      [isUnheard, renames("snow", "ice"), settled],
+      [],
+      ["ice"],
+    ],
+    [
+      "is applied without an answer for 91 days, and the user renames it back",
+      [isUnheard, passes(91), renames("snow", "ice"), settled],
+      ["ice>snow expired"],
+      ["ice"],
+    ],
+    [
+      "is applied without an answer for 91 days, the user renames back, and takes the first again",
+      [isUnheard, passes(91), renames("snow", "ice"), settled, takesMine, settled],
+      [],
+      ["snow"],
+    ],
+    [
+      "is refused without an answer, and the user deletes the new name that the screen shows",
+      [(it) => it.refuse("ice"), isUnheard, erases("snow"), settled],
+      ["ice>snow conflict", "-snow conflict"],
+      ["ice"],
+    ],
+    [
+      "is given up while the library is out of reach and arrives late, after the rename back",
+      [
+        (it) => it.hold(),
+        renames("snow", "ice"),
+        (it) => it.reach(null),
+        (it) => it.giveUpFirst(),
+        (it) => it.reach(true),
+        settled,
+        (it) => it.deliver(),
+        settled,
+      ],
+      ["snow>ice conflict"],
+      ["snow"],
+    ],
+    [
+      "expired before it arrived, and a second tab takes it again after another rename",
+      [passes(91), settled, pressedLate, settled],
+      ["ice>snow device"],
+      ["rain"],
+    ],
+    [
+      "comes from a screen that another person changed, and the user takes it again",
+      [(it) => it.refuse("ice"), settled, takesMine, settled],
+      [],
+      ["snow"],
+    ],
+  ])("keeps a name on the item when the rename %s", (_, acts, decisions, left) => {
+    const it = renamer();
+    [synced, once, ...acts].forEach((act) => act(it));
+    it.settle(5);
+    expect({ decisions: it.decisions(), tags: it.both() }).toEqual({
+      decisions,
+      tags: [left, left],
+    });
+  });
+
+  test("from two tabs on one screen sends the first, and the second is a decision", () => {
+    const it = renamer();
+    synced(it);
+    const stores = ["rain", "snow"].map((next) => it.open("ice", next));
+    stores.forEach((store) => store());
+    it.settle();
+    expect(it.decisions()).toEqual(["ice>snow device"]);
+    expect(it.both()).toEqual([["rain"], ["rain"]]);
+    it.takeMine();
+    it.settle();
+    expect(it.both()).toEqual([
+      ["rain", "snow"],
+      ["rain", "snow"],
+    ]);
+  });
+
+  test("is sent after the unsent edit that it builds on, and the edit after it waits for it", () => {
+    const it = renamer();
+    unsent(it);
+    once(it);
+    it.add("ice");
+    it.settle();
+    expect(it.sent).toEqual([["+ice", "ice>snow", "+ice"]]);
+    expect(it.both()).toEqual([
+      ["ice", "snow"],
+      ["ice", "snow"],
+    ]);
+  });
+
+  test("whose answer was lost is decided anew after a restore that lost it", () => {
+    const it = renamer();
+    synced(it);
+    const restore = it.server.save();
+    [once, isUnheard].forEach((act) => act(it));
+    expect(it.server.held(groupId, it.paper, "tag:snow")?.value).toBe("true");
+    restore();
+    it.reach(true);
+    it.settle(5);
+    expect({ decisions: it.decisions(), tags: it.both() }).toEqual({
+      decisions: [],
+      tags: [["snow"], ["snow"]],
+    });
+  });
+
+  test("keeps its colour when the server refuses the one of the new name", () => {
+    const it = renamer();
+    it.bobs([{ id: idAt(T), type: "tag.color", tag: "snow", color: "#112233", base: null }]);
+    unsent(it);
+    it.paint("ice", "#445566");
+    once(it);
+    it.settle();
+    expect(it.sent).toEqual([["+ice", "ice is #445566", "ice>snow", "ice>snow is #445566"]]);
+    expect(it.both()).toEqual([["snow"], ["snow"]]);
+    expect(it.colours()).toEqual([
+      ["#445566", "#112233"],
+      ["#445566", "#112233"],
+    ]);
+    expect(it.decisions()).toEqual(["ice>snow is #445566 conflict"]);
+  });
+
+  test("stays on an item that has no room for the new one", { timeout: 60_000 }, () => {
+    const it = renamer();
+    const tags = Array.from({ length: limits.purgedCells - 4 }, (_, n) => `t${n}`);
+    const cells = ["ice", ...tags].map((tag) => ({
+      ...flag(it.paper, tag, false, none),
+      id: idAt<CommandId>(it.server.clock),
+      base: null,
+    }));
+    it.bobs([{ id: idAt(T), type: "record.trash", record: it.paper, trashed: false, base: null }]);
+    for (let from = 0; from < cells.length; from += limits.commands) {
+      it.bobs(cells.slice(from, from + limits.commands));
+    }
+    it.settle();
+    unsent(it);
+    once(it);
+    it.settle(15);
+    expect(it.decisions()).toEqual(["ice>snow invalid:cells"]);
+    expect(it.both()).toEqual([["ice"], ["ice"]]);
+  });
+});
+
+describe("a rename whose answer was lost", () => {
+  const flag = (item: RecordId, tag: string, present: boolean, base: Base): Draft => ({
+    ...{ type: "item.tag", item, tag },
+    ...{ present, base },
+  });
+
+  function lost() {
+    const { server, device } = world();
+    const it = device(alice);
+    server.admit(groupId, bob, true);
+    const paper = made();
+    it.save([item(paper, "A paper")]);
+    it.sync();
+    const on = it.one(flag(paper, "ice", true, none)).id;
+    it.sync();
+    const shown = (tag: string) => {
+      const cell = itemOf(it.record(paper)).tags.get(tag);
+      const isHere = cell?.text === "here" && cell.base.version !== null;
+      return isHere ? [cell.base.version, cell.value] : undefined;
+    };
+    const baseOf = (tag: string) => ({ version: shown(tag)?.[0] ?? null }) as Base;
+    const renamed = { type: "item.retag", item: paper, tag: "ice", to: "snow" } as const;
+    const a1 = it.one({ ...renamed, base: baseOf("ice"), to_base: baseOf("snow") }).id;
+    it.lose();
+    const bobs = (commands: readonly object[]) =>
+      server.answer(bob, "commands", {
+        params: { library: groupId },
+        body: { epoch: server.epoch, commands },
+      } as never);
+    const others = (requests: number) => {
+      for (let request = 0; request < requests; request += 1) {
+        const tags = Array.from({ length: limits.commands }, (_, n) => ({
+          ...flag(paper, `other${request}-${n}`, true, none),
+          id: idAt<CommandId>(server.clock),
+          base: null,
+        }));
+        bobs(tags);
+      }
+    };
+    const pull = (after: number, through: number) => {
+      if (after === 2) {
+        it.turn("libraries");
+      }
+      const call = known(it.asks("changes") ?? undefined);
+      expect(Object(call.request).query.after).toBe(after);
+      const reply = it.serve(call);
+      expect(Object(reply).answer.through).toBe(through);
+      it.hears(call, reply);
+      return Object(reply).answer.changes as { command: CommandId; cells: object }[];
+    };
+    const own = (changes: { command: CommandId; cells: object }[], id: CommandId) =>
+      changes.filter(({ command }) => command === id).map(({ cells }) => cells);
+    return { server, it, paper, on, a1, bobs, others, pull, own, shown, baseOf };
+  }
+
+  test("and that a page of the new name proves shows the old name of the copy", () => {
+    const { server, it, paper, on, a1, bobs, others, pull, own, shown, baseOf } = lost();
+    others(20);
+    const b1 = { ...flag(paper, "ice", true, none), id: idAt<CommandId>(server.clock), base: a1 };
+    bobs([b1]);
+    expect(server.library(groupId).head).toBe(2004);
+    for (const [after, through] of [
+      [2, 1002],
+      [1002, 2002],
+    ] as const) {
+      const changes = pull(after, through);
+      expect(own(changes, a1)).toEqual(after === 2 ? [{ "tag:snow": true }] : []);
+      expect(it.ask({ ask: "state" }).waiting).toBe(0);
+      expect([shown("ice"), shown("snow")]).toEqual([
+        [on, true],
+        [a1, true],
+      ]);
+    }
+    it.one(flag(paper, "ice", false, baseOf("ice")));
+    it.turn("commands");
+    expect(it.whys()).toEqual(["item.tag conflict"]);
+    pull(2002, 2004);
+    expect([shown("ice"), shown("snow")]).toEqual([
+      [b1.id, true],
+      [a1, true],
+    ]);
+  });
+
+  test("and that a page of the old name proves after it expired shows no new name", () => {
+    const { server, it, paper, on, a1, bobs, others, pull, own, shown, baseOf } = lost();
+    others(10);
+    const b1 = { ...flag(paper, "snow", true, none), id: idAt<CommandId>(server.clock), base: a1 };
+    bobs([b1]);
+    server.clock += 60 * DAY;
+    it.one(flag(paper, "snow", false, baseOf("snow")));
+    server.clock += 31 * DAY;
+    it.turn("commands");
+    expect(it.whys()).toEqual(["item.retag expired", "item.tag conflict"]);
+    expect([shown("ice"), shown("snow")]).toEqual([[on, true], undefined]);
+    expect(server.library(groupId).head).toBe(1004);
+    const first = pull(2, 1002);
+    expect(own(first, a1)).toEqual([{ "tag:ice": false }]);
+    expect(it.whys()).toEqual(["item.tag conflict"]);
+    expect([shown("ice"), shown("snow")]).toEqual([[a1, false], undefined]);
+    pull(1002, 1004);
+    expect([shown("ice"), shown("snow")]).toEqual([
+      [a1, false],
+      [b1.id, true],
+    ]);
+  });
+
+  test("and that a page of the old name proves lists the item under the tags it shows", () => {
+    const { server, it, paper, a1, bobs, others, pull, shown } = lost();
+    others(10);
+    const b1 = { ...flag(paper, "snow", false, none), id: idAt<CommandId>(server.clock), base: a1 };
+    bobs([b1]);
+    const listed = () =>
+      it
+        .ask({ ask: "tags", library: groupId, scope: "all" })
+        .map(({ tag }) => tag)
+        .filter((tag) => tag === "ice" || tag === "snow");
+    expect([listed(), shown("snow")]).toEqual([["snow"], [a1, true]]);
+    pull(2, 1002);
+    expect(it.ask({ ask: "state" }).waiting).toBe(0);
+    expect([shown("ice"), shown("snow")]).toEqual([[a1, false], undefined]);
+    expect(listed()).toEqual([]);
+    pull(1002, 1004);
+    expect([shown("ice"), shown("snow")]).toEqual([
+      [a1, false],
+      [b1.id, false],
+    ]);
+    expect(listed()).toEqual([]);
+  });
+
+  test("and whose answer comes after a page that covers both cells shows the page", () => {
+    const { server, it, paper, a1, bobs, pull, shown, baseOf } = lost();
+    const b1 = { ...flag(paper, "ice", true, none), id: idAt<CommandId>(server.clock), base: a1 };
+    bobs([b1]);
+    server.clock += 60 * DAY;
+    const a2 = it.one(flag(paper, "snow", false, baseOf("snow"))).id;
+    server.clock += 31 * DAY;
+    const call = known(it.asks("commands") ?? undefined);
+    const reply = it.serve(call);
+    expect(Object(reply).answer.outcomes).toEqual([
+      { id: a1, result: "expired" },
+      { id: a2, result: "applied", number: 5, version: a2 },
+    ]);
+    const b2 = { ...flag(paper, "snow", true, none), id: idAt<CommandId>(server.clock), base: a2 };
+    bobs([b2]);
+    const changes = pull(2, 6);
+    expect(changes.map(({ command, cells }) => [command, cells])).toEqual([
+      [b1.id, { "tag:ice": true }],
+      [b2.id, { "tag:snow": true }],
+    ]);
+    it.hears(call, reply);
+    expect([it.whys(), it.ask({ ask: "state" }).waiting]).toEqual([[], 0]);
+    expect([shown("ice"), shown("snow")]).toEqual([
+      [b1.id, true],
+      [b2.id, true],
+    ]);
   });
 });
 

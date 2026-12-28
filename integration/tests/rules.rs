@@ -716,36 +716,10 @@ pub const TRACES: &[(&str, Replay)] = &[
     ("renameFromSecondTabTest", Replay::Client),
 ];
 
-const NO_RENAME_YET: &str =
-    "the model server of the client decides no rename until the client sends one";
-
-const WITHOUT_A_TWIN: &[(&str, &str)] = &[
-    (
-        "replace",
-        "the client takes the first edit back before it sends one, so the server gets a single edit",
-    ),
-    ("rename", NO_RENAME_YET),
-    ("rename_refused_whole", NO_RENAME_YET),
-    ("late_removal", NO_RENAME_YET),
-    ("rename_twice", NO_RENAME_YET),
-    ("name_taken_off", NO_RENAME_YET),
-    ("name_taken_off_after_rewrite", NO_RENAME_YET),
-    ("rename_proved_by_new_name", NO_RENAME_YET),
-    ("rename_proved_by_removal", NO_RENAME_YET),
-    ("rename_proved_through_removal", NO_RENAME_YET),
-    ("rename_proved_after_both_cells_changed", NO_RENAME_YET),
-    ("rename_unproved_when_new_name_changed", NO_RENAME_YET),
-    ("equal_edit_on_the_copy", NO_RENAME_YET),
-    ("answer_after_whole_page", NO_RENAME_YET),
-    ("later_edit_in_the_answer", NO_RENAME_YET),
-    ("rename_early_then_late", NO_RENAME_YET),
-    ("equal_edit_after_rename", NO_RENAME_YET),
-    ("half_rename_under_later_edit", NO_RENAME_YET),
-    ("rename_proves_no_base", NO_RENAME_YET),
-    ("rename_back_hides_applied", NO_RENAME_YET),
-    ("rename_is_not_replaced", NO_RENAME_YET),
-    ("rename_held_behind_new_name", NO_RENAME_YET),
-];
+const WITHOUT_A_TWIN: &[(&str, &str)] = &[(
+    "replace",
+    "the client takes the first edit back before it sends one, so the server gets a single edit",
+)];
 
 fn rules_of_the_model() -> BTreeSet<&'static str> {
     let spec = include_str!("../../spec/sync.qnt");

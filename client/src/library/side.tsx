@@ -11,11 +11,21 @@ import { stepOf } from "../ui/selection.ts";
 import { shared } from "../ui/texts.ts";
 import { ask, useLast } from "./ask.ts";
 import { useDesk } from "./desk.ts";
-import { NameDialog, PickCollection } from "./dialogs.tsx";
-import { belowOf, createCollection, store, trash, whyOf } from "./edits.ts";
+import { DeleteTagDialog, NameDialog, PickCollection, RenameTagDialog } from "./dialogs.tsx";
+import {
+  belowOf,
+  cleaned,
+  createCollection,
+  removeTag,
+  retold,
+  store,
+  told,
+  trash,
+  whyOf,
+} from "./edits.ts";
 import { useKeptFocus } from "./focus.ts";
 import { DRAGGED } from "./list.tsx";
-import { plain, whole } from "./plain.ts";
+import { plain, spaced, whole } from "./plain.ts";
 import { texts } from "./texts.ts";
 
 const SHELF = "application/x-xotero-collection";
@@ -213,9 +223,9 @@ function Collections({
     const index = nodes.findIndex(({ row }) => row.record === record);
     const gone = belowOf(rows, record);
     const next = nodes.slice(index).find(({ row }) => !gone.has(row.record)) ?? nodes[index - 1];
-    const { count, why } = await trash(at, [record], true);
-    desk.say(why ?? texts.act.done.trash(count));
-    if (why === null) {
+    const changed = await trash(at, [record], true);
+    desk.say(told(changed, texts.act.done.trash));
+    if (changed.why === null) {
       if (
         typeof scope === "object" &&
         scope !== null &&
@@ -441,6 +451,8 @@ function Tags({
   const group = useRef<HTMLDivElement>(null);
   const [words, setWords] = useState("");
   const [stop, setStop] = useState<string | null>(null);
+  const latest = useRef({ chosen, onTags });
+  latest.current = { chosen, onTags };
   const answer = useAnswer(client, { ask: "tags", library: library.library, scope });
   const rows = useLast(answer) ?? [];
   const all = shownTags(rows, chosen, words);
@@ -453,17 +465,57 @@ function Tags({
       const why = whyOf(
         await store(at, { type: "tag.color", tag, color: value, base: color.base }),
       );
-      desk.say(why ?? texts.act.done.colour(plain(tag, 60)));
+      desk.say(why ?? texts.act.done.colour(spaced(tag, 60)));
     }
   };
-  const showColours = (row: TagRow, at: Element) =>
-    desk.menu(underOf(at), side.colour(plain(row.tag, 60)), [
+  const without = (tag: string, next: readonly string[] = []) => {
+    const { chosen, onTags } = latest.current;
+    if (chosen.includes(tag)) {
+      onTags([...new Set(chosen.flatMap((one) => (one === tag ? next : one)))]);
+    }
+  };
+  const rename = ({ tag }: TagRow) =>
+    desk.dialog(
+      <RenameTagDialog
+        tag={tag}
+        onName={async (renamed, name) => {
+          const changed = await renamed.save(name);
+          const next = cleaned(name);
+          if (changed.why === null && next !== tag) {
+            desk.say(retold(changed, tag, next));
+            if (changed.count > 0) {
+              without(tag, [next]);
+            }
+          }
+          return changed.why;
+        }}
+      />,
+    );
+  const erase = ({ tag }: TagRow) =>
+    desk.dialog(
+      <DeleteTagDialog
+        tag={tag}
+        onDelete={async (found) => {
+          const at = { client, library: library.library };
+          const changed = await removeTag(at, tag, found);
+          if (changed.why === null) {
+            desk.say(retold(changed, tag, null));
+            without(tag);
+          }
+          return changed.why;
+        }}
+      />,
+    );
+  const showActions = (row: TagRow, at: Element) =>
+    desk.menu(underOf(at), side.actions(spaced(row.tag, 60)), [
+      { label: side.rename, run: () => rename(row) },
       ...Object.entries(shared.tagColours).map(([colour, label]) => ({
         label,
         mark: <Swatch colour={colour} />,
         run: () => void paint(row, colour as `#${string}`),
       })),
       { label: side.noColour, mark: <Swatch colour={null} />, run: () => void paint(row, null) },
+      { label: side.deleteTag, isDanger: true, run: () => erase(row) },
     ]);
   return (
     <section ref={place} tabIndex={-1} aria-label={side.tags} className="side-tags">
@@ -497,7 +549,7 @@ function Tags({
         {shown.map((row) => {
           const { tag, items } = row;
           const isChosen = chosen.includes(tag);
-          const name = plain(tag, 200);
+          const name = spaced(tag, 200);
           return (
             <div key={tag} className="side-row tag-row">
               <button
@@ -514,19 +566,22 @@ function Tags({
                 onKeyDown={(event) => {
                   if (library.rights.records && isMenuKey(event)) {
                     event.preventDefault();
-                    showColours(row, event.currentTarget);
+                    showActions(row, event.currentTarget);
+                  } else if (library.rights.records && event.key === "F2") {
+                    event.preventDefault();
+                    rename(row);
                   }
                 }}
                 onContextMenu={(event) => {
                   if (library.rights.records) {
                     event.preventDefault();
                     event.currentTarget.focus();
-                    showColours(row, event.currentTarget);
+                    showActions(row, event.currentTarget);
                   }
                 }}
               >
                 <Swatch colour={colourOf(row)} />
-                <bdi className="side-name" title={whole(tag)}>
+                <bdi className="side-name" title={spaced(tag)}>
                   {name}
                 </bdi>
                 <span className="about">{items.toLocaleString("en")}</span>
@@ -536,9 +591,9 @@ function Tags({
                   type="button"
                   className="icon-button side-more"
                   tabIndex={-1}
-                  aria-label={side.colour(name)}
-                  title={side.colour(whole(tag))}
-                  onClick={({ currentTarget }) => showColours(row, currentTarget)}
+                  aria-label={side.actions(name)}
+                  title={side.actions(spaced(tag))}
+                  onClick={({ currentTarget }) => showActions(row, currentTarget)}
                 >
                   ⋯
                 </button>

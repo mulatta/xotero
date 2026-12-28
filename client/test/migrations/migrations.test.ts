@@ -108,7 +108,7 @@ describe("the step after the present schema", () => {
       const now = { ...here, now: 1_797_674_460_072 as DeviceMs };
       return db.look((look) => ({
         kept: answer(look, { ask: "kept" }, new Map(), now).edits.map(
-          ({ server: _, entry: __, ...edit }) => edit,
+          ({ server: _, entry: __, known: ___, ...edit }) => edit,
         ),
         waiting: answer(look, { ask: "state" }, new Map(), now).waiting,
       }));

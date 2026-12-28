@@ -15,6 +15,8 @@ export interface KeptEdit {
   readonly command: Command;
   readonly why: Cause | "expired" | "lost";
   readonly server: Cell<unknown> | null;
+  readonly second: Cell<unknown> | null;
+  readonly known: readonly [server: Cell<unknown> | null, second: Cell<unknown> | null];
   readonly entry: {
     readonly kind: Kind;
     readonly title: string;
@@ -44,6 +46,7 @@ function kept(look: Look): KeptAnswer {
     record: Id;
     local: LocalRecord;
     cell: string | null;
+    second: string | null;
     command: string;
     why: KeptEdit["why"];
     made: ServerMs;
@@ -52,6 +55,7 @@ function kept(look: Look): KeptAnswer {
     continued: number;
   }>(
     `select d.id, d.base, ${continued} as continued, l.uid as library, r.uid as record, r.id as local, d.cell, d.command, d.time as made,
+       (select w.cell from write w where w.edit = d.seq and w.cell is not d.cell) as second,
        case when l.state = 'lost' and d.state in ('waiting', 'aside') then 'lost'
          else coalesce(d.cause, d.state) end as why,
        r.uid = l.uid or exists(select 1 from entry e where e.copy = l.shown and e.record = r.id) as here
@@ -79,11 +83,14 @@ function kept(look: Look): KeptAnswer {
   };
   const latest = edits.filter(({ continued }) => continued === 0);
   return {
-    edits: latest.map(({ local, cell, here, ...edit }) => {
+    edits: latest.map(({ local, cell, second, here, ...edit }) => {
       const before = under(edit.base);
       const library = uuid<LibraryId>(edit.library);
       const copy = here === 1 ? shownCopy(look, library) : undefined;
-      const at = cell === null ? undefined : copy;
+      const serverOf = (name: string | null, isWaitingShown = true) =>
+        copy === undefined || name === null
+          ? null
+          : cellsOf(look, copy, local, isWaitingShown).cell(name);
       const entry = look.one<{ kind: Kind; title: string; parent: Id | null }>(
         `select e.kind, coalesce(e.title, '') as title, p.uid as parent
          from entry e left join record p on p.id = e.parent where e.copy = ? and e.record = ?`,
@@ -96,7 +103,9 @@ function kept(look: Look): KeptAnswer {
         record: uuid(edit.record),
         command: JSON.parse(edit.command),
         why: before.at(-1)?.why ?? edit.why,
-        server: at === undefined || cell === null ? null : cellsOf(look, at, local).cell(cell),
+        server: serverOf(cell),
+        second: cell === null ? null : serverOf(second),
+        known: [serverOf(cell, false), cell === null ? null : serverOf(second, false)],
         entry:
           entry === undefined ? null : { ...entry, parent: entry.parent && uuid(entry.parent) },
         made: edit.made,

@@ -31,6 +31,7 @@ const high = "01a28dbe-7900-7c1a-9e44-2b7d5f8a1c0a" as RecordId;
 const id = "01a28dbf-63a8-74d9-8f1b-7a2c9e4d6b35" as CommandId;
 const version = "01a28dbe-7901-7b6e-a3d2-4c8e1f5a9b70" as CommandId;
 const base = { version } as Base;
+const none = { version: null } as Base;
 const seen = (...cells: [string, CommandId][]) => cells as unknown as Seen;
 const sha256 = "9f".repeat(32) as Sha256;
 const file = { sha256, size: 9, filename: "A file.pdf", content_type: "application/pdf" };
@@ -68,7 +69,7 @@ const table: Record<CommandType, Expected> = {
     writes: { "tag:to read": true },
   },
   "item.retag": {
-    draft: { type: "item.retag", item: low, tag: "to read", to: "read", base, to_base: null },
+    draft: { type: "item.retag", item: low, tag: "to read", to: "read", base, to_base: none },
     record: low,
     kind: "item",
     cell: "tag:to read",
@@ -191,7 +192,7 @@ const table: Record<CommandType, Expected> = {
       to: "read",
       color: "#ff8800",
       base,
-      to_base: null,
+      to_base: none,
     },
     record: library,
     kind: "library",
@@ -245,6 +246,11 @@ test("a command carries the version that its user saw", () => {
     command({ type: "note.set_text", note: low, text: "", base: { version: null } as Base }),
   ).toHaveProperty("base", null);
   expect(command(table["item.create"].draft)).not.toHaveProperty("base");
+  expect(command(table["item.retag"].draft)).toMatchObject({ base: version, to_base: null });
+  expect(command({ ...table["tag.recolor"].draft, to_base: base } as Draft)).toMatchObject({
+    base: version,
+    to_base: version,
+  });
 });
 
 describe("the digest of a purge", () => {
@@ -318,6 +324,16 @@ const tag = (name: string): Draft => ({
   present: true,
   base,
 });
+const retag = (from: string, to: string): Draft => ({
+  type: "item.retag",
+  item: low,
+  tag: from,
+  to,
+  base,
+  to_base: none,
+});
+const recolor = (from: string, to: string, color: string): Draft =>
+  ({ type: "tag.recolor", tag: from, to, color, base, to_base: none }) as Draft;
 const creators = (value: Creator[]): Draft => ({
   type: "item.set",
   item: low,
@@ -442,6 +458,28 @@ test.each<[string, Draft, Draft, string]>([
   ["half of a character in a text", set("\u{1f4d5}"), set("\ud83d"), "value"],
   ["half of a character in a note", note("\u{1f4d5}"), note("\udcd5"), "value"],
   ["half of a character in a tag", tag("\u{1f4d5}"), tag("\ud83d"), "value"],
+  ["the old name of a rename", retag("a", "b"), retag("a".repeat(1025), "b"), "limit"],
+  ["the new name of a rename", retag("a", "b"), retag("a", "b".repeat(1025)), "limit"],
+  ["an empty new name of a rename", retag("a", "b"), retag("a", ""), "field"],
+  ["a rename into the same name", retag("a", "b"), retag("a", "a"), "field"],
+  [
+    "the new name of a colour that moves",
+    recolor("a", "b", "#ff8800"),
+    recolor("a", "b".repeat(1025), "#ff8800"),
+    "limit",
+  ],
+  [
+    "the form of a colour that moves",
+    recolor("a", "b", "#ff8800"),
+    recolor("a", "b", "#FF8800"),
+    "value",
+  ],
+  [
+    "a colour that moves into the same name",
+    recolor("a", "b", "#ff8800"),
+    recolor("a", "a", "#ff8800"),
+    "field",
+  ],
 ])("%s has its rule", (_, good, bad, rule) => {
   expect(broken(good)).toBeNull();
   expect(broken(bad)).toBe(rule);
@@ -459,6 +497,8 @@ function filled(over: number): Values<"item"> {
 test("a request counts commands, values and creators", () => {
   const of = (draft: Draft) => namesAndCells(command(draft));
   expect(of(tag("a"))).toBe(1);
+  expect(of(table["item.retag"].draft)).toBe(2);
+  expect(of(table["tag.recolor"].draft)).toBe(2);
   expect(of(set("A title"))).toBe(1);
   expect(of(creators(many(3, author)))).toBe(4);
   expect(of({ type: "item.create", item: low, values: { title: "", creators: [author] } })).toBe(4);

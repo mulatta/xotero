@@ -15,7 +15,7 @@ import { useChain } from "./chain.ts";
 import { Creators } from "./creators.tsx";
 import { type Desk, useDesk } from "./desk.ts";
 import { LinkDialog, PickItem, TypeDialog } from "./dialogs.tsx";
-import { addFiles, createLink, createNote, store, trash } from "./edits.ts";
+import { addFiles, createLink, createNote, store, told, trash } from "./edits.ts";
 import { About, AboutAll, Field, hasKept } from "./field.tsx";
 import { FilePart, FileRow, paperOf, reading } from "./file.tsx";
 import { useKeptFocus } from "./focus.ts";
@@ -377,13 +377,12 @@ function Children({
   const shown = children.filter(({ trashed }) => !trashed);
   const canAdd = !isReadOnly && row.rights.files;
   const add = async (files: readonly File[]) => {
-    const { count, why } = await addFiles(at, item, files);
-    say([count > 0 ? act.done.files(count) : null, why].filter(Boolean).join(". ") || null);
+    say(told(await addFiles(at, item, files), act.done.files));
   };
   const remove = async (child: ChildRow) => {
-    const { count, why } = await trash(at, [child.record], true);
-    say(why ?? act.done.trash(count));
-    if (why === null) {
+    const changed = await trash(at, [child.record], true);
+    say(told(changed, act.done.trash));
+    if (changed.why === null) {
       document.getElementById(heading)?.focus();
     }
   };

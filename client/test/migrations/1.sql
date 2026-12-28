@@ -444,7 +444,7 @@ insert into search_docsize values(25769803777, X'20', 27);
 insert into search_docsize values(25769803778, X'09', 25);
 insert into search_docsize values(30064771077, X'20', 26);
 insert into search_config values('version', 4);
-CREATE UNIQUE INDEX edit_unsent on edit(record, cell)
+CREATE UNIQUE INDEX edit_unsent on edit(record, cell, coalesce(base, x''))
   where state = 'waiting' and sent = 0 and cell is not null;
 CREATE INDEX edit_state on edit(library, state, seq);
 CREATE INDEX write_edit on write(edit);

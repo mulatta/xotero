@@ -173,7 +173,18 @@ interface Purge {
   readonly record: RecordId;
   readonly base: PurgeDigest;
 }
-export type Work = Creation | Setting | Purge;
+interface Seat {
+  readonly cell: string;
+  readonly value: unknown;
+  readonly base: CommandId | null;
+}
+interface Renaming {
+  readonly does: "rename";
+  readonly record: Place;
+  readonly kinds: readonly (Kind | "library")[];
+  readonly seats: readonly [Seat, Seat];
+}
+export type Work = Creation | Setting | Purge | Renaming;
 
 export function workOf(command: Command, library: LibraryId): Work {
   const create = (
@@ -242,9 +253,22 @@ export function workOf(command: Command, library: LibraryId): Work {
       return { does: "purge", record: command.record, base: command.base };
     case "tag.color":
       return set(["library"], library, `color:${command.tag}`, command.color, command);
-    case "item.retag":
-    case "tag.recolor":
-      throw new Error(`the model server decides no ${command.type}`);
+    case "item.retag": {
+      const { item, tag, to, base, to_base } = command;
+      const seats = [
+        { cell: `tag:${tag}`, value: false, base },
+        { cell: `tag:${to}`, value: true, base: to_base },
+      ] as const;
+      return { does: "rename", record: item, kinds: ["item"], seats };
+    }
+    case "tag.recolor": {
+      const { tag, to, color, base, to_base } = command;
+      const seats = [
+        { cell: `color:${tag}`, value: null, base },
+        { cell: `color:${to}`, value: color, base: to_base },
+      ] as const;
+      return { does: "rename", record: library, kinds: ["library"], seats };
+    }
   }
 }
 
@@ -266,6 +290,7 @@ export function namesOf(work: Work): RecordId[] {
     case "set":
       return work.needs ? [work.needs.record] : [];
     case "purge":
+    case "rename":
       return [];
   }
 }
@@ -282,7 +307,10 @@ const refused = (status: number, problem: Problem | null = null) =>
   ({ kind: "refused", status, problem, retryAfter: null }) as const;
 
 function printOf({ id: _, ...command }: Command): string {
-  return JSON.stringify(command.type === "record.purge" ? command : { ...command, base: null });
+  if (command.type === "record.purge") {
+    return JSON.stringify(command);
+  }
+  return JSON.stringify({ ...command, base: null, ...("to_base" in command && { to_base: null }) });
 }
 
 export function modelServer(clock: number): ModelServer {
@@ -499,6 +527,27 @@ export function modelServer(clock: number): ModelServer {
     if (!work.kinds.includes(kind)) {
       return invalid("kind");
     }
+    if (work.does === "rename") {
+      const held = library.cells.get(work.record);
+      const fits = ({ cell, value, base }: Seat) => {
+        const now = held?.get(cell);
+        return (now?.version ?? null) === base || now?.value === JSON.stringify(value);
+      };
+      if (!work.seats.every(fits)) {
+        return { result: "conflict" };
+      }
+      const added = work.seats.filter(({ cell }) => !held?.has(cell)).length;
+      const forTrash = held?.has("trashed") ? 0 : 1;
+      if (
+        kind !== "library" &&
+        added > 0 &&
+        (held?.size ?? 0) + added + forTrash > limits.purgedCells
+      ) {
+        return invalid("cells");
+      }
+      const values = Object.fromEntries(work.seats.map(({ cell, value }) => [cell, value]));
+      return put(library, by, work.record, kind, values);
+    }
     const cell = library.cells.get(work.record)?.get(work.cell);
     const moves = work.cell === "parent" && cell?.value !== JSON.stringify(work.value);
     if (kind === "attachment" && isOfNote(library, work.record)) {
@@ -573,7 +622,10 @@ export function modelServer(clock: number): ModelServer {
           [...familyOf(library, [work.record], entering)].some((record) => touched.has(record))
         : namesOf(work).some((name) => unborn.has(name)) ||
           (work.does === "set" &&
-            (unborn.has(work.record) || (work.base !== null && early.has(work.base))));
+            (unborn.has(work.record) || (work.base !== null && early.has(work.base)))) ||
+          (work.does === "rename" &&
+            (unborn.has(work.record) ||
+              work.seats.some(({ base }) => base !== null && early.has(base))));
     return commands.map((command): Outcome => {
       const { id } = command;
       const print = printOf(command);
@@ -603,7 +655,11 @@ export function modelServer(clock: number): ModelServer {
         return { id, result: "expired" };
       }
       const over = new Map(library.cells.get(work.record));
-      const outcome = { id, ...decide(library, account, id, work) };
+      const isOneCell = work.does === "rename" && work.seats[0].cell === work.seats[1].cell;
+      const outcome = {
+        id,
+        ...(isOneCell ? invalid("field") : decide(library, account, id, work)),
+      };
       library.outcomes.set(id, { account, print, decided: now, outcome });
       decisions.push({
         library: library.id,
@@ -726,7 +782,11 @@ export function modelServer(clock: number): ModelServer {
         return refused(404);
       }
       const names = body.commands.flatMap((command): unknown[] =>
-        "values" in command ? [command, ...Object.values(command.values).flat()] : [command],
+        "values" in command
+          ? [command, ...Object.values(command.values).flat()]
+          : "to_base" in command
+            ? [command, command]
+            : [command],
       );
       if (
         body.commands.length > limits.commands ||

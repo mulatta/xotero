@@ -6,6 +6,13 @@ export const plain = (text: string, longest = LONGEST): string =>
 
 export const whole = (text: string): string => plain(text, text.length);
 
+export const spaced = (text: string, longest = text.length): string =>
+  text
+    .slice(0, longest)
+    .replace(turning, "")
+    .replace(/\s/g, " ")
+    .replace(/^ +| +$| {2,}/g, (run) => "\u00a0".repeat(run.length));
+
 export function addressOf(text: string): URL | null {
   const address = URL.parse(text.trim());
   return address !== null && /^https?:$/.test(address.protocol) ? address : null;

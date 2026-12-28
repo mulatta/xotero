@@ -1,6 +1,9 @@
 import type { droppedFields } from "../api/generated.ts";
 import { count, verb, type Work, work } from "../ui/format.ts";
 
+const notTaken = (n: number) =>
+  n === 1 ? "A change of yours was not taken" : `${count(n, "change")} of yours were not taken`;
+
 export const texts = {
   rights: {
     records: "You may read this library and not change it.",
@@ -77,7 +80,7 @@ export const texts = {
     clear: "Clear the tags",
     more: (n: number) => `${count(n, "more tag")}. Type a part of the name.`,
     tag: (tag: string, items: number) => `${tag}, ${count(items, "item")}`,
-    colour: (tag: string) => `Colour of ${tag}`,
+    deleteTag: "Delete the tag",
     noColour: "No colour",
   },
 
@@ -94,6 +97,8 @@ export const texts = {
     tooMany: (n: number) => `Delete at most ${n.toLocaleString("en")} entries at once.`,
     onlyItems: "A file or a note without an item cannot be in a collection.",
     actions: "Actions for the selection",
+    refused: (n: number) =>
+      `${notTaken(n)}. ${n === 1 ? "It is" : "They are"} kept under “Changes to decide”.`,
     done: {
       trash: (n: number) => `${count(n, "entry", "entries")} moved to the trash`,
       restore: (n: number) => `${count(n, "entry", "entries")} restored`,
@@ -101,6 +106,9 @@ export const texts = {
       uncollect: (n: number) => `${count(n, "item")} removed from the collection`,
       purge: (n: number) => `${count(n, "entry", "entries")} deleted permanently`,
       colour: (tag: string) => `The colour of ${tag} is changed`,
+      renamed: (n: number, tag: string) =>
+        `${count(n, "item")} now ${n === 1 ? "has" : "have"} the tag ${tag}`,
+      untagged: (n: number, tag: string) => `The tag ${tag} is taken off ${count(n, "item")}`,
       files: (n: number) => `${count(n, "file")} added`,
     },
   },
@@ -119,8 +127,7 @@ export const texts = {
     you: "you",
     waits: "waits",
     waitsLong: "This change is on this device and waits for the server",
-    kept: (n: number) =>
-      n === 1 ? "A change of yours was not taken" : `${count(n, "change")} of yours were not taken`,
+    kept: notTaken,
     decide: "Decide",
     openUrl: "Open",
     openUrlLong: (address: string) => `Open ${address} in a new tab`,
@@ -259,6 +266,42 @@ export const texts = {
       title: (type: string) => `Change the type to ${type}?`,
       text: "The new type has no place for these fields. They are hidden, and an export leaves them out. They come back when you change the type back.",
       confirm: "Change the type",
+    },
+    renameTag: {
+      items: (tag: string, n: number) =>
+        n === 0
+          ? `When this dialog opened, no item had “${tag}”.`
+          : `When this dialog opened, “${tag}” was on ${count(n, "item")}, counting the trash.`,
+      done: (n: number, refused: number, left: number) =>
+        [
+          `${n.toLocaleString("en")} of them ${n === 1 ? "was" : "were"} changed by an earlier Save`,
+          ...(refused === 0
+            ? []
+            : [
+                `${refused.toLocaleString("en")} ${refused === 1 ? "was" : "were"} not taken and ${refused === 1 ? "is" : "are"} under “Changes to decide”`,
+              ]),
+          `and ${left.toLocaleString("en")} ${left === 1 ? "is" : "are"} left.`,
+        ].join(", "),
+      used: (next: string, n: number) =>
+        `When this dialog opened, “${next}” was on ${count(n, "item")}, so the two tags become one.`,
+      takes: (tag: string, n: number) => `Save takes “${tag}” off ${count(n, "item")}.`,
+      gains: (next: string, n: number, of: number) =>
+        n === 0
+          ? `None of them gets “${next}”, which ${of === 1 ? "it has" : "they have"} already.`
+          : `${n.toLocaleString("en")} of them ${n === 1 ? "gets" : "get"} “${next}”.`,
+      colour: (tag: string, next: string, colour: string, was: string | null) =>
+        `“${tag}” loses the colour ${colour}, and “${next}” ${
+          was === null ? "gets it" : was === colour ? "keeps it" : `gets it in place of ${was}`
+        }.`,
+    },
+    mergeTags: (tag: string, next: string, n: number) =>
+      `Now “${next}” is already a tag, on ${count(n, "item")}. Press Save again and “${tag}” becomes one with it. That cannot be taken back.`,
+    tagged: (tag: string) => `Looking for the items that have “${tag}”`,
+    deleteTag: {
+      title: "Delete the tag?",
+      text: (tag: string, n: number) =>
+        `“${tag}” is taken off ${count(n, "item")}, also in the trash. Its colour goes too.`,
+      final: "Nothing remembers which items had it.",
     },
     purge: {
       title: (n: number, title: string) =>

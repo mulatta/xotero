@@ -8,7 +8,15 @@ import { extname, join } from "node:path";
 import { parseArgs } from "node:util";
 import { gzipSync } from "node:zlib";
 import { build } from "vite";
-import type { Epoch, Libraries, LibraryId, Tokens, UserId } from "../src/api/generated.ts";
+import type {
+  CommandBatch,
+  Epoch,
+  Libraries,
+  LibraryId,
+  Outcome,
+  Tokens,
+  UserId,
+} from "../src/api/generated.ts";
 import type { ListQuestion } from "../src/core/read/list.ts";
 import type { Question } from "../src/core/read.ts";
 import { figure } from "./figures.ts";
@@ -17,6 +25,7 @@ import { megabytesBelow } from "./memory.ts";
 const home = "8d4b6f0a-2c1e-4a39-b7f5-1e3c5a7d9b02" as LibraryId;
 const epoch = "3c9e1f52-7a48-4d06-9b21-5e8f0a6c4d17" as unknown as Epoch;
 const account = "01a28dbe-7900-7c1a-9e44-2b7d5f8a1c03" as UserId;
+const renamed = "to rename";
 
 const english =
   "adaptive signal network river protein model early coastal memory theory urban field measure quantum soil pattern growth climate language system analysis of the and in from with under between clinical trial cohort sequencing microbial neural inference robust estimation".split(
@@ -140,10 +149,13 @@ function* records(items: number): Generator<Made> {
   }
 }
 
-function feedOf(items: number) {
+function feedOf(items: number, tagged: number) {
   const entries: string[] = [];
   let cells = 0;
   let rare = "";
+  let left = tagged;
+  let item = 0;
+  const every = Math.max(1, Math.floor(items / Math.max(1, tagged)));
   const add = ({ record, kind }: Made, values: Record<string, unknown>, time?: string) => {
     const number = entries.length + 1;
     const command = `01a28dbf-63a8-74d9-8f1b-${number.toString(16).padStart(12, "0")}`;
@@ -159,6 +171,10 @@ function feedOf(items: number) {
     }
     for (const member of made.members) {
       add(made, { [member]: true });
+    }
+    if (made.kind === "item" && left > 0 && (item += 1) % every === 0) {
+      left -= 1;
+      add(made, { [`tag:${renamed}`]: true });
     }
   }
   const head = entries.length;
@@ -185,9 +201,18 @@ function feedOf(items: number) {
   return { head, cells, pages, rare };
 }
 
+interface Rename {
+  readonly words: string;
+  readonly from: string;
+  readonly to: string;
+  readonly items: number;
+  readonly isHeld: boolean;
+}
+
 type Task =
   | { readonly load: Tokens; readonly list?: ListQuestion }
   | { readonly screens: string }
+  | { readonly open: string; readonly rename: Rename }
   | { readonly open: string; readonly ask: Record<string, Question> };
 
 const page = `
@@ -238,7 +263,7 @@ if (load) {
 await fetch("/done", { method: "POST", body: JSON.stringify(took) });
 `;
 
-const screens = `
+const rendered = `
 import "/src/frame/frame.css";
 import "/src/library/library.css";
 import { createElement } from "react";
@@ -251,8 +276,6 @@ for (const failure of ["error", "unhandledrejection"]) {
     void fetch("/done", { method: "POST", body: JSON.stringify({ said }) });
   });
 }
-const { screens: account } = await (await fetch("/task")).json();
-const from = performance.now();
 const took = {};
 const live = (value) => ({ get: () => value, subscribe: () => () => {} });
 const frames = (many) => new Promise((done) => {
@@ -265,22 +288,127 @@ const until = async (holds) => {
     await frames(1);
   }
 };
-const client = await open({ account }, location.origin);
-const state = client.watch({ ask: "state" });
-const libraries = client.watch({ ask: "libraries" });
-state.subscribe(() => {});
-libraries.subscribe(() => {});
-await until(() => state.get() && libraries.get());
-const updates = {
-  stage: live("none"),
-  hasFiles: live(true),
-  start: () => () => {},
-  store: async () => {},
-  look: async () => {},
-  take: () => {},
+const typed = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+const typeInto = (input, text) => {
+  typed.call(input, text);
+  input.dispatchEvent(new InputEvent("input", { bubbles: true }));
 };
-const place = { at: "open", client, state, libraries };
-createRoot(document.getElementById("root")).render(createElement(Library, { place, frame: {}, updates }));
+const render = async (account, seenBy = (client) => client) => {
+  const client = seenBy(await open({ account }, location.origin));
+  const state = client.watch({ ask: "state" });
+  const libraries = client.watch({ ask: "libraries" });
+  state.subscribe(() => {});
+  libraries.subscribe(() => {});
+  await until(() => state.get() && libraries.get());
+  const updates = {
+    stage: live("none"),
+    hasFiles: live(true),
+    start: () => () => {},
+    store: async () => {},
+    look: async () => {},
+    take: () => {},
+  };
+  const place = { at: "open", client, state, libraries };
+  const root = createRoot(document.getElementById("root"));
+  root.render(createElement(Library, { place, frame: {}, updates }));
+  return { client, state, close: () => { root.unmount(); client.close(); } };
+};
+`;
+
+const renames = `${rendered}
+import Waiting from "/trial/waiting.ts?worker";
+const { open: account, rename: { words, from, to, items, isHeld } } = await (await fetch("/task")).json();
+const counted = () => new Promise((done) => {
+  const worker = new Waiting();
+  worker.onmessage = ({ data }) => { worker.terminate(); done(data); };
+  worker.postMessage(account);
+});
+const before = isHeld ? await counted() : null;
+let [opened, began] = [Number.NaN, Number.NaN];
+const noted = (name) => { took[name] ??= performance.now() - began; };
+const { client, state, close } = await render(account, (client) => ({
+  ...client,
+  watch: (question) => {
+    const live = client.watch(question);
+    return question.ask !== "tagged" || question.tag !== from ? live : {
+      get: live.get,
+      subscribe: (changed) => live.subscribe(() => {
+        if (live.get() !== undefined) {
+          took["known"] ??= performance.now() - opened;
+        }
+        changed();
+      }),
+    };
+  },
+  edit: async (...given) => {
+    const saved = await client.edit(...given);
+    noted("first stored");
+    took["stored on the device"] = performance.now() - began;
+    return saved;
+  },
+}));
+const rowOf = (tag) => all(".tag-button").find(
+  (row) => row.ariaLabel.startsWith(tag + ", ") && row.getClientRects().length > 0,
+);
+const holds = (tag, many) =>
+  rowOf(tag)?.ariaLabel === tag + ", " + many.toLocaleString("en") + (many === 1 ? " item" : " items");
+const sent = () => until(() => state.get().waiting === 0);
+const read = async () => {
+  const last = await (await fetch("/last")).json();
+  if (last !== null) {
+    const { record, cell } = last;
+    const held = client.watch({ ask: "cell", library: account, records: [record], cell });
+    const stop = held.subscribe(() => {});
+    await until(() => held.get()?.[0]?.cell.from === "server");
+    stop();
+  }
+};
+const press = (element, key) =>
+  element.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+const filter = () => document.querySelector('[aria-label="Find a tag"]');
+await until(() => filter() || rowOf(from));
+await sent();
+await read();
+if (filter()) {
+  typeInto(filter(), words);
+}
+await until(() => holds(from, items));
+rowOf(from).focus();
+await fetch("/ready", { method: "POST" });
+opened = performance.now();
+press(rowOf(from), "F2");
+const dialog = () => document.querySelector("dialog[open]");
+await until(dialog);
+await until(() => took["known"] !== undefined && !dialog().querySelector("input").readOnly);
+typeInto(dialog().querySelector("input"), to);
+await until(() => !dialog().querySelector("[type=submit]").disabled);
+await frames(2);
+began = performance.now();
+dialog().querySelector("[type=submit]").click();
+await until(() => rowOf(to));
+noted("first shown");
+await until(() => !dialog());
+noted("dialog closed");
+await until(() => holds(to, items) && !rowOf(from));
+await frames(1);
+noted("on the screen");
+if (isHeld) {
+  close();
+  const { edits, commands, pages } = await counted();
+  Object.assign(took, { edits, commands, pages: pages - before.pages });
+} else {
+  await sent();
+  noted("at the server");
+  await read();
+  noted("read back");
+}
+await fetch("/done", { method: "POST", body: JSON.stringify(took) });
+`;
+
+const screens = `${rendered}
+const { screens: account } = await (await fetch("/task")).json();
+const from = performance.now();
+await render(account);
 await until(() => all("tr[data-record]").length > 0);
 await frames(1);
 took["first rows"] = performance.now() - from;
@@ -308,11 +436,7 @@ const settled = async (work) => {
   return last - began;
 };
 const search = document.querySelector(".search input");
-const typed = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
-const type = (text) => {
-  typed.call(search, text);
-  search.dispatchEvent(new InputEvent("input", { bubbles: true }));
-};
+const type = (text) => typeInto(search, text);
 const keys = [];
 for (const word of ["protein", "river"]) {
   for (let at = 1; at <= word.length; at += 1) {
@@ -382,7 +506,7 @@ took["a jump to the middle"] = await settled(() => {
 await fetch("/done", { method: "POST", body: JSON.stringify(took) });
 `;
 
-async function buildPage(folder: string): Promise<void> {
+async function buildPage(folder: string, source: string): Promise<void> {
   const entry = "virtual:load";
   await build({
     root: join(import.meta.dirname, ".."),
@@ -392,7 +516,7 @@ async function buildPage(folder: string): Promise<void> {
       {
         name: "load",
         resolveId: (id) => (id === entry ? id : null),
-        load: (id) => (id === entry ? (given.screens ? screens : page) : null),
+        load: (id) => (id === entry ? source : null),
       },
     ],
     build: {
@@ -428,8 +552,11 @@ type Took = Record<string, number>;
 
 interface Desk {
   task(response: ServerResponse): void;
+  ready(): void;
   done(took: Took): void;
 }
+
+const sent = { requests: 0, commands: 0, pages: 0, ms: 0, isHeld: false };
 
 async function textOf(request: IncomingMessage): Promise<string> {
   const parts: Buffer[] = [];
@@ -457,16 +584,67 @@ async function serve(folder: string, { head, pages }: ReturnType<typeof feedOf>,
       },
     ],
   };
+  const applied: string[] = [];
+  const outcomes = new Map<string, Outcome>();
+  let last: { readonly record: string; readonly cell: string } | null = null;
+  const take = (text: string) => {
+    const from = performance.now();
+    const { commands }: CommandBatch = JSON.parse(text);
+    const decided = commands.map((command) => {
+      const known = outcomes.get(command.id);
+      if (known !== undefined) {
+        return known;
+      }
+      if (command.type !== "item.retag") {
+        throw new Error(`the program takes no ${command.type}`);
+      }
+      const { id, item: record, tag, to } = command;
+      const number = head + applied.length + 1;
+      const cells = { [`tag:${tag}`]: false, [`tag:${to}`]: true };
+      last = { record, cell: `tag:${to}` };
+      applied.push(JSON.stringify({ number, command: id, account, record, kind: "item", cells }));
+      const outcome = { id, result: "applied", number, version: id } as Outcome;
+      outcomes.set(id, outcome);
+      return outcome;
+    });
+    sent.requests += 1;
+    sent.commands += commands.length;
+    sent.ms += performance.now() - from;
+    return JSON.stringify({ epoch, outcomes: decided });
+  };
   const server = createServer(async (request, response) => {
     const { pathname, searchParams } = new URL(request.url ?? "/", "http://load");
-    const changes = pages.get(Number(searchParams.get("after")));
+    const after = Number(searchParams.get("after"));
+    const changes = pages.get(after);
+    const isLate = pathname === `/v1/libraries/${home}/changes` && after >= head;
     if (pathname === "/task") {
       desk.task(response);
+    } else if (pathname === "/ready") {
+      desk.ready();
+      response.end();
+    } else if (pathname === "/last") {
+      response.setHeader("Content-Type", "application/json").end(JSON.stringify(last));
+    } else if (pathname === `/v1/libraries/${home}/commands` && sent.isHeld) {
+      response.writeHead(503).end();
+    } else if (pathname === `/v1/libraries/${home}/commands`) {
+      response.setHeader("Content-Type", "application/json").end(take(await textOf(request)));
+    } else if (isLate && applied.length > 0) {
+      const late = applied.slice(after - head, after - head + 1000);
+      sent.pages += late.length > 0 ? 1 : 0;
+      response
+        .setHeader("Content-Type", "application/json")
+        .end(
+          `{"epoch":"${epoch}","after":${after},"through":${after + late.length},"head":${head + applied.length},"changes":[${late.join(",")}]}`,
+        );
     } else if (pathname === "/done") {
       desk.done(JSON.parse(await textOf(request)));
       response.end();
     } else if (pathname === "/v1/libraries") {
-      response.setHeader("Content-Type", "application/json").end(JSON.stringify(libraries));
+      const now = (head + applied.length) as Libraries["libraries"][number]["head"];
+      const listed = libraries.libraries.map((library) => ({ ...library, head: now }));
+      response
+        .setHeader("Content-Type", "application/json")
+        .end(JSON.stringify({ ...libraries, libraries: listed }));
     } else if (pathname === `/v1/libraries/${home}/changes` && changes !== undefined) {
       response
         .setHeader("Content-Type", "application/json")
@@ -543,7 +721,13 @@ const preferences = {
   "datareporting.policy.dataSubmissionEnabled": false,
 };
 
-async function visit(binary: string, options: readonly string[], origin: string, task: Task) {
+async function visit(
+  binary: string,
+  options: readonly string[],
+  origin: string,
+  task: Task,
+  sampled = 1000,
+) {
   const asked = Promise.withResolvers<ServerResponse>();
   const done = Promise.withResolvers<Took>();
   desk.task = asked.resolve;
@@ -558,11 +742,15 @@ async function visit(binary: string, options: readonly string[], origin: string,
   try {
     const response = await Promise.race([asked.promise, ended]);
     await new Promise((resolve) => setTimeout(resolve, settled));
-    const before = megabytesBelow(process.pid);
+    let before = megabytesBelow(process.pid);
     let peak = before;
+    desk.ready = () => {
+      before = megabytesBelow(process.pid);
+      peak = before;
+    };
     const watching = setInterval(() => {
       peak = Math.max(peak, megabytesBelow(process.pid));
-    }, 1000);
+    }, sampled);
     response.setHeader("Content-Type", "application/json").end(JSON.stringify(task));
     try {
       return { took: await Promise.race([done.promise, ended]), added: peak - before };
@@ -605,11 +793,8 @@ async function* screensMeasured(
   const profile = profileFor();
   const options = flags[browser](profile);
   try {
-    given.screens = false;
-    await buildPage(folder);
     await visit(binary, options, origin, { load: tokens(true) });
-    given.screens = true;
-    await buildPage(folder);
+    await buildPage(folder, screens);
     for (let left = runs; left > 0; left -= 1) {
       const { total, ...took } = (await visit(binary, options, origin, { screens: home })).took;
       if (total !== items) {
@@ -617,6 +802,66 @@ async function* screensMeasured(
       }
       yield took;
     }
+  } finally {
+    await rm(profile, { recursive: true, force: true, maxRetries: 5 });
+  }
+}
+
+async function renamesMeasured(
+  binary: string,
+  browser: Browser,
+  origin: string,
+  tagged: number,
+  runs: number,
+): Promise<Took[]> {
+  const profile = profileFor();
+  const options = flags[browser](profile);
+  try {
+    await visit(binary, options, origin, { load: tokens(true) });
+    await buildPage(folder, renames);
+    const nameOf = (run: number) => (run === 0 ? renamed : `${renamed} ${run}`);
+    const visited = (run: number, isHeld: boolean) => {
+      const names = { words: renamed, from: nameOf(run - 1), to: nameOf(run) };
+      const rename = { ...names, items: tagged, isHeld };
+      return visit(binary, options, origin, { open: home, rename }, 250);
+    };
+    const timed: Took[] = [];
+    for (let run = 1; run <= runs; run += 1) {
+      const before = { ...sent };
+      const { took, added } = await visited(run, false);
+      const commands = sent.commands - before.commands;
+      if (commands !== tagged) {
+        throw new Error(
+          `${tagged} items are renamed with ${commands} commands: ${JSON.stringify(took)}`,
+        );
+      }
+      timed.push({
+        "the dialog knows the items of the tag, ms from F2": took["known"] ?? Number.NaN,
+        "the first step is stored, ms": took["first stored"] ?? Number.NaN,
+        "the sidebar shows the new name, ms": took["first shown"] ?? Number.NaN,
+        "the edits are stored on the device, ms": took["stored on the device"] ?? Number.NaN,
+        "the dialog closes, ms": took["dialog closed"] ?? Number.NaN,
+        "the sidebar shows only the new name, ms": took["on the screen"] ?? Number.NaN,
+        "the server has every command, s": (took["at the server"] ?? Number.NaN) / 1000,
+        "the device has read its changes back, s": (took["read back"] ?? Number.NaN) / 1000,
+        "requests for commands": sent.requests - before.requests,
+        "of it in this program, ms": sent.ms - before.ms,
+        "pages of changes read back": sent.pages - before.pages,
+        "memory added from F2 until the end of the rename, MB": added,
+      });
+      console.log(JSON.stringify(timed.at(-1)));
+    }
+    sent.isHeld = true;
+    const { took } = await visited(runs + 1, true);
+    if (took["edits"] !== tagged) {
+      throw new Error(`${took["edits"]} edits wait after ${tagged} items are renamed`);
+    }
+    return timed.map((one) => ({
+      ...one,
+      "edits that wait without a connection": took["edits"] ?? Number.NaN,
+      "text of their commands, kB": (took["commands"] ?? Number.NaN) / 1000,
+      "pages that their rows take in the local database, kB": (took["pages"] ?? Number.NaN) / 1000,
+    }));
   } finally {
     await rm(profile, { recursive: true, force: true, maxRetries: 5 });
   }
@@ -669,11 +914,16 @@ const { values: given } = parseArgs({
     items: { type: "string", default: "100000" },
     "without-box": { type: "boolean", default: false },
     screens: { type: "boolean", default: false },
+    rename: { type: "string" },
     binary: { type: "string" },
   },
 });
 const browser = given.browser === "chromium" ? "chromium" : "firefox";
 const items = Number(given.items);
+const tagged = Number(given.rename ?? 0);
+if (tagged > items) {
+  throw new Error(`--rename=${tagged} names more items than --items=${items} makes`);
+}
 
 async function shipped(): Promise<string> {
   const driver = process.env["PLAYWRIGHT_DRIVER"];
@@ -686,12 +936,12 @@ async function shipped(): Promise<string> {
 }
 const binary = given.binary ?? (await shipped());
 const folder = mkdtempSync(join(tmpdir(), "load-"));
-await buildPage(folder);
-const feed = feedOf(items);
+await buildPage(folder, page);
+const feed = feedOf(items, tagged);
 console.log(
   `${items} items, ${feed.head} entries, ${feed.cells} cells, ${feed.pages.size - 1} pages`,
 );
-const desk: Desk = { task: () => {}, done: () => {} };
+const desk: Desk = { task: () => {}, ready: () => {}, done: () => {} };
 const { server, origin } = await serve(folder, feed, desk);
 const runs: Took[] = [];
 try {
@@ -702,7 +952,10 @@ try {
       runs.push(took);
     }
   }
-  for (let left = given.screens ? 0 : Number(given.runs); left > 0; left -= 1) {
+  if (tagged > 0) {
+    runs.push(...(await renamesMeasured(binary, browser, origin, tagged, Number(given.runs))));
+  }
+  for (let left = given.screens || tagged > 0 ? 0 : Number(given.runs); left > 0; left -= 1) {
     const took = await measured(binary, browser, origin, items);
     console.log(JSON.stringify(took));
     runs.push(took);

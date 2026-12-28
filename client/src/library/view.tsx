@@ -21,6 +21,7 @@ import {
   createItem,
   createLink,
   createNote,
+  told,
   trash,
 } from "./edits.ts";
 import { AddByIdentifier, AddFromFile, type Adding } from "./incoming.tsx";
@@ -187,8 +188,7 @@ export function LibraryView({
   const name = label ?? (plain(shelfName ?? "") || list.untitled);
   const wholeName = whole(label ?? shelfName ?? "") || list.untitled;
 
-  const tell = ({ count, why }: Changed, done: (n: number) => string) =>
-    say([count > 0 ? done(count) : null, why].filter((part) => part !== null).join(". ") || null);
+  const tell = (changed: Changed, done: (n: number) => string) => say(told(changed, done));
   const afterRemoval = async ({ active, records }: Selection): Promise<RecordId | null> => {
     if (active === null) {
       return null;

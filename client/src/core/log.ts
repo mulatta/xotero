@@ -85,6 +85,7 @@ export type Ended = { readonly id: CommandId } & (
 interface EditRow {
   readonly seq: Seq;
   readonly record: LocalRecord;
+  readonly cell: string | null;
   readonly base: Uint8Array | null;
   readonly state:
     | "waiting"
@@ -101,7 +102,7 @@ interface EditRow {
 
 function find(look: Look, id: CommandId): EditRow | undefined {
   return look.one<EditRow>(
-    "select seq, record, base, state, tries, epoch, number from edit where id = ?",
+    "select seq, record, cell, base, state, tries, epoch, number from edit where id = ?",
     bytes(id),
   );
 }
@@ -180,7 +181,14 @@ function sawBy(drafted: Drafted): readonly CommandId[] {
     const below = (drafted.below ?? []).flatMap(([, seen]) => seen);
     return [...drafted.seen, ...below].map(([, version]) => version);
   }
-  return "base" in drafted && drafted.base.version !== null ? [drafted.base.version] : [];
+  return basesOf(drafted).flatMap(({ version }) => (version === null ? [] : [version]));
+}
+
+function basesOf(drafted: Drafted): readonly Base[] {
+  if ("to_base" in drafted) {
+    return [drafted.base, drafted.to_base];
+  }
+  return "base" in drafted ? [drafted.base] : [];
 }
 
 interface Last {
@@ -190,15 +198,32 @@ interface Last {
   readonly free: number;
 }
 
-function lastWaiting(tx: Tx, record: LocalRecord, cell: CellName | null): Last | undefined {
+interface Seat {
+  readonly base: CommandId | null;
+  readonly last: Last | undefined;
+}
+
+function lastWaiting(tx: Tx, record: LocalRecord, cell: CellName): Last | undefined {
   return tx.one<Last>(
-    "select e.seq, e.id, e.base, e.sent = 0 and e.cell is not null as free from write w join edit e on e.seq = w.edit where w.record = ? and w.cell = ? and e.state = 'waiting' order by free desc, w.edit desc limit 1",
+    `select e.seq, e.id, e.base,
+        e.sent = 0 and e.cell is not null and (select count(*) from write o where o.edit = e.seq) = 1
+          as free
+      from write w join edit e on e.seq = w.edit
+      where w.record = ? and w.cell = ? and e.state = 'waiting'
+      order by e.sent = 0 and e.cell is not null desc, w.edit desc limit 1`,
     record,
     cell,
   );
 }
 
-function conflicts(tx: Tx, record: LocalRecord, drafted: Drafted, last: Last | undefined): boolean {
+function seatsOf(tx: Tx, record: LocalRecord, drafted: Drafted, writes: Many<Write>): Seat[] {
+  return basesOf(drafted).map(({ version }, n) => ({
+    base: version,
+    last: lastWaiting(tx, record, (writes[n] as Write).cell),
+  }));
+}
+
+function conflicts(tx: Tx, record: LocalRecord, drafted: Drafted, seats: readonly Seat[]): boolean {
   const saw = sawBy(drafted);
   const ends = ["replaced", "aside", ...(drafted.type === "note.set_text" ? ["refused"] : [])];
   const purge = tx.one(
@@ -207,7 +232,7 @@ function conflicts(tx: Tx, record: LocalRecord, drafted: Drafted, last: Last | u
   );
   return (
     purge !== undefined ||
-    (last !== undefined && uuid(last.id) !== saw[0]) ||
+    seats.some(({ base, last }) => last !== undefined && uuid(last.id) !== base) ||
     saw.some((version) => ends.includes(find(tx, version)?.state ?? ""))
   );
 }
@@ -252,15 +277,16 @@ function store(tx: Tx, library: LocalLibrary, drafted: Drafted): Cause | null {
   const cell = cellOf(asked);
   const { record, kind } = recordOf(asked, home);
   const at = localRecord(tx, library, record, kind);
-  const last = lastWaiting(tx, at, cell);
-  const refused = conflicts(tx, at, drafted, last);
-  const replaced = !refused && last?.free ? last : undefined;
+  const seats = cell === null ? [] : seatsOf(tx, at, drafted, writesOf(asked, home));
+  const refused = conflicts(tx, at, drafted, seats);
+  const [only, ...more] = seats;
+  const replaced = !refused && more.length === 0 && only?.last?.free ? only.last : undefined;
   if (replaced !== undefined) {
     dropText(tx, replaced.seq, "replaced", id);
   }
   const inherited = replaced?.base ? [uuid<CommandId>(replaced.base)] : [];
   const saw = replaced === undefined ? sawBy(drafted) : inherited;
-  const base = cell === null ? null : (saw[0] ?? null);
+  const base = replaced === undefined ? (only?.base ?? null) : (inherited[0] ?? null);
   const command = cell === null ? asked : ({ ...asked, base } as Command);
   const needs = refused ? [] : needsOf(tx, library, saw, [record, ...namesOf(command)]);
   const behind = needs.some(({ state }) => state === "aside");
@@ -405,6 +431,7 @@ function apply(
   id: CommandId,
   number: ChangeNumber | null,
   version: CommandId,
+  isProof = false,
 ): Ended[] {
   const row = find(tx, id);
   if (row?.state === "applied" && row.epoch === rank && row.number === null && version === id) {
@@ -414,6 +441,7 @@ function apply(
   if (!open(row)) {
     return [];
   }
+  const [cells = 0] = tx.numbers("select count(*) from write where edit = ?", row.seq);
   tx.run(
     "update edit set state = 'applied', cause = null, due = null, epoch = ?, number = ?, version = ? where seq = ?",
     rank,
@@ -422,7 +450,17 @@ function apply(
     row.seq,
   );
   changed(tx, row);
-  const base = version === id && row.base !== null ? [row.base] : [];
+  if (isProof && row.cell !== null && cells === 2) {
+    tx.run(
+      `delete from member where copy in (select c.id from copy c cross join edit e on c.library = e.library
+          where e.seq = ?1)
+        and name in (select cell from write where edit = ?1) and record = ?2`,
+      row.seq,
+      row.record,
+    );
+    dropText(tx, row.seq, "applied");
+  }
+  const base = version === id && row.base !== null && cells === 1 ? [row.base] : [];
   const proved = [...base, ...creationsUnder(tx, row)];
   return [
     { id, state: "applied" },
@@ -452,7 +490,7 @@ export function prove(
   id: CommandId,
   number: ChangeNumber | null,
 ): Ended[] {
-  return apply(tx, rank, id, number, id);
+  return apply(tx, rank, id, number, id, true);
 }
 
 const asideOf = "cause, coalesce(due, 0) as due, tries, out, aside_by as by, resent";

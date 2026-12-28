@@ -9,6 +9,7 @@ import {
 } from "react";
 import type { ItemType, RecordId } from "../api/generated.ts";
 import type { FamilyRow } from "../core/read/family.ts";
+import type { Tagged } from "../core/read/tagged.ts";
 import type { CollectionRow } from "../core/scope.ts";
 import { Button } from "../ui/button.tsx";
 import { Dialog, useGuard } from "../ui/dialog.tsx";
@@ -18,9 +19,18 @@ import { shared } from "../ui/texts.ts";
 import { textsOf } from "../ui/typing.ts";
 import { useLast } from "./ask.ts";
 import { useDesk } from "./desk.ts";
-import { type Changed, countOf, familyOf, goesInParts, inTrash, purge } from "./edits.ts";
+import {
+  type Changed,
+  countOf,
+  familyOf,
+  goesInParts,
+  inTrash,
+  purge,
+  type Renaming,
+  renamingOf,
+} from "./edits.ts";
 import { orderOf } from "./list.tsx";
-import { addressOf, plain } from "./plain.ts";
+import { addressOf, plain, spaced } from "./plain.ts";
 import { stepOf } from "../ui/selection.ts";
 import { texts } from "./texts.ts";
 import type { TextField } from "./types.ts";
@@ -28,7 +38,11 @@ import { useIsOpen } from "./waiting.ts";
 
 type Done = string | null | undefined;
 
-const nothing: Pick<Form<unknown>, "isOpen" | "cancel"> = { isOpen: false, cancel: () => {} };
+const nothing: Pick<Form<unknown>, "isOpen" | "cancel" | "value"> = {
+  isOpen: false,
+  cancel: () => {},
+  value: undefined,
+};
 
 const useWritten = <V,>(first: V, isTyped?: (value: V) => boolean) =>
   useForm(textsOf(useDesk().client, "dialog"), useId(), first, isTyped);
@@ -39,6 +53,7 @@ function FormDialog({
   isDanger = false,
   isReady = true,
   written = nothing,
+  topic = written.value,
   onConfirm,
   children,
 }: {
@@ -47,13 +62,14 @@ function FormDialog({
   isDanger?: boolean;
   isReady?: boolean;
   written?: typeof nothing;
+  topic?: unknown;
   onConfirm: () => Promise<Done> | Done;
   children: ReactNode | ((isBusy: boolean) => ReactNode);
 }) {
-  const { close } = useDesk();
+  const { close, say } = useDesk();
   const isOpen = useIsOpen();
   const form = useId();
-  const [why, setWhy] = useState<string | null>(null);
+  const [why, setWhy] = useState<{ readonly text: string; readonly about: unknown } | null>(null);
   const [isBusy, setIsBusy] = useState(false);
   const guard = useGuard(written, isBusy, close);
   const submit = async (event: FormEvent) => {
@@ -62,6 +78,7 @@ function FormDialog({
       return;
     }
     setIsBusy(true);
+    const about = topic;
     let answer: Done;
     try {
       answer = await onConfirm();
@@ -70,13 +87,17 @@ function FormDialog({
       answer = shared.unsaved.failed;
     }
     setIsBusy(false);
-    if (answer == null) {
-      written.cancel();
+    if (answer != null) {
       if (isOpen.current) {
-        close();
+        setWhy({ text: answer, about });
+      } else {
+        say(answer);
       }
-    } else {
-      setWhy(answer);
+      return;
+    }
+    written.cancel();
+    if (isOpen.current) {
+      close();
     }
   };
   return (
@@ -103,9 +124,9 @@ function FormDialog({
     >
       <form id={form} className="ask" onSubmit={(event) => void submit(event)}>
         {typeof children === "function" ? children(isBusy) : children}
-        {why !== null && (
+        {why !== null && why.about === topic && (
           <p className="why" role="alert">
-            {why}
+            {why.text}
           </p>
         )}
       </form>
@@ -117,37 +138,79 @@ export function NameDialog({
   title,
   confirm,
   name: first = "",
+  asking = null,
+  about,
   onName,
 }: {
   title: string;
   confirm: string;
   name?: string;
+  asking?: string | null;
+  about?: ((name: string) => readonly string[]) | undefined;
   onName: (name: string) => Promise<Done>;
 }) {
   const written = useWritten(first);
   const name = written.value;
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => input.current?.select(), []);
+  const described = useId();
+  const lines = asking === null ? (about?.(name) ?? []) : [];
   return (
     <FormDialog
       title={title}
       confirm={confirm}
-      isReady={name.trim() !== ""}
+      isReady={asking === null && name.trim() !== ""}
       written={written}
+      topic={name.trim()}
       onConfirm={() => onName(name.trim())}
     >
       {(isBusy) => (
-        <label className="ask-field">
-          {texts.ask.name}
-          <input
-            ref={input}
-            value={name}
-            readOnly={isBusy}
-            onChange={({ target }) => written.change(target.value)}
-          />
-        </label>
+        <>
+          <label className="ask-field">
+            {texts.ask.name}
+            <input
+              ref={input}
+              value={name}
+              readOnly={isBusy || asking !== null}
+              aria-describedby={lines.length > 0 ? described : undefined}
+              onChange={({ target }) => written.change(target.value)}
+            />
+          </label>
+          {asking !== null && <p>{asking}</p>}
+          {lines.length > 0 && (
+            <div id={described}>
+              {lines.map((line) => (
+                <p key={line}>{line}</p>
+              ))}
+            </div>
+          )}
+        </>
       )}
     </FormDialog>
+  );
+}
+
+export function RenameTagDialog({
+  tag,
+  onName,
+}: {
+  tag: string;
+  onName: (rename: Renaming, name: string) => Promise<Done>;
+}) {
+  const { client, row } = useDesk();
+  const [rename, setRename] = useState<Renaming>();
+  useEffect(() => {
+    void renamingOf({ client, library: row.library }, tag).then(setRename);
+  }, [client, row.library, tag]);
+  return (
+    <NameDialog
+      title={texts.side.rename}
+      confirm={texts.ask.save}
+      name={tag}
+      asking={rename === undefined ? texts.ask.tagged(spaced(tag)) : null}
+      about={rename?.shows}
+      onName={async (name) => (rename === undefined ? null : onName(rename, name))}
+    />
   );
 }
 
@@ -219,6 +282,31 @@ export function TypeDialog({
           </li>
         ))}
       </ul>
+    </FormDialog>
+  );
+}
+
+export function DeleteTagDialog({
+  tag,
+  onDelete,
+}: {
+  tag: string;
+  onDelete: (found: Tagged) => Promise<Done>;
+}) {
+  const { client, row } = useDesk();
+  const found = useAnswer(client, { ask: "tagged", library: row.library, tag });
+  const said = texts.ask.deleteTag;
+  const name = spaced(tag);
+  return (
+    <FormDialog
+      title={said.title}
+      confirm={texts.side.deleteTag}
+      isDanger
+      isReady={found !== undefined}
+      onConfirm={() => found && onDelete(found)}
+    >
+      <p>{found === undefined ? texts.ask.tagged(name) : said.text(name, found.items.length)}</p>
+      <p>{said.final}</p>
     </FormDialog>
   );
 }

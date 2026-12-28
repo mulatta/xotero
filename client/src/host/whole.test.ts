@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { earlier } from "../../test/migrations/earlier.ts";
-import { groupId, homeId } from "../../test/rows.ts";
+import { groupId, homeId, known } from "../../test/rows.ts";
 import { bobsHome, connect, online } from "../../test/online.ts";
 import { alice, bob, idAt } from "../../test/server.ts";
 import {
@@ -23,6 +23,8 @@ import type { CommandId, LibraryId, RecordId } from "../api/generated.ts";
 import type { Base, Draft, Many } from "../core/command.ts";
 import type { Answer, Question } from "../core/read.ts";
 import { DAY } from "../core/time.ts";
+import { again, lineOf } from "../frame/kept.ts";
+import { ask } from "../library/ask.ts";
 import {
   addFiles,
   addImage,
@@ -30,14 +32,18 @@ import {
   familyOf,
   inTrash,
   purge,
+  removeTag,
+  renamingOf,
   saveText,
   trash,
 } from "../library/edits.ts";
 import { noteText } from "../library/note.tsx";
 import { docOf, treeOf } from "../note/doc.ts";
 import { clean, htmlOf, plainOf } from "../note/tree.ts";
+import { SLICE } from "../ui/slices.ts";
 import { type Here, Typing } from "../ui/typing.ts";
 import type { Message } from "./owner.ts";
+import type { Client } from "./tab.ts";
 
 vi.mock("./disk.ts", async () => (await import("../../test/tabs.ts")).disk.module);
 
@@ -274,7 +280,7 @@ test("the screens delete an item permanently with what is below it, or leave all
   const note = one.client.newRecord(groupId);
   const memo: Draft = { type: "note.create", note, parent: item, values: { text: "A memo" } };
   await one.client.edit(groupId, [memo]);
-  expect(await trash(at, [item], true)).toEqual({ count: 1, why: null });
+  expect(await trash(at, [item], true)).toEqual({ count: 1, refused: 0, why: null });
   await until(() => states().every((state) => state === "applied"), 30_000);
   const held = (record: RecordId, cell: string) => online.server.held(groupId, record, cell);
   const text = () => held(note, "text")?.version ?? null;
@@ -310,7 +316,7 @@ test("the screens delete an item permanently with what is below it, or leave all
   } as never);
   const theirs = text();
   const kept = watching(one, { ask: "kept" });
-  expect(await purge(at, [item], stale)).toEqual({ count: 1, why: null });
+  expect(await purge(at, [item], stale)).toEqual({ count: 1, refused: 0, why: null });
   await until(() => kept()?.edits.length === 1, 90_000);
   expect(kept()?.edits).toMatchObject([{ command: { type: "record.purge" }, why: "conflict" }]);
   expect([item, note].map((record) => held(record, "purged")?.value)).toEqual(["false", "false"]);
@@ -321,7 +327,7 @@ test("the screens delete an item permanently with what is below it, or leave all
     });
     return JSON.stringify(shown).includes(theirs ?? "none");
   }, 90_000);
-  expect(await purge(at, [item], await family())).toEqual({ count: 1, why: null });
+  expect(await purge(at, [item], await family())).toEqual({ count: 1, refused: 0, why: null });
   await until(() => held(item, "purged")?.value === "true", 90_000);
   expect(held(note, "purged")).toMatchObject({
     value: "true",
@@ -355,12 +361,12 @@ test("a note takes its images along when it is deleted permanently, and its item
   const ofNote = watching(one, { ask: "record", library: groupId, record: note });
   await until(() => ofNote()?.children.length === 1);
 
-  expect(await trash(at, [note], true)).toEqual({ count: 1, why: null });
+  expect(await trash(at, [note], true)).toEqual({ count: 1, refused: 0, why: null });
   const family = watching(one, { ask: "family", library: groupId, records: [note] });
   const version = () => held(image, "file")?.version ?? "none";
   await until(() => JSON.stringify(family()).includes(version()), 90_000);
   await until(() => held(note, "trashed")?.value === "true", 90_000);
-  expect(await purge(at, [note], family() ?? [])).toEqual({ count: 1, why: null });
+  expect(await purge(at, [note], family() ?? [])).toEqual({ count: 1, refused: 0, why: null });
   await until(() => held(note, "purged")?.value === "true", 90_000);
   expect(held(image, "purged")).toMatchObject({
     value: "true",
@@ -370,6 +376,620 @@ test("a note takes its images along when it is deleted permanently, and its item
   expect(held(paper, "file")).toBeDefined();
   await until(() => shown()?.children.length === 1, 90_000);
 }, 60_000);
+
+describe("a tag of the whole library", () => {
+  const unset = { version: null } as Base;
+  const holders = { ask: "tagged", library: groupId, tag: "ice", next: null } as const;
+  const flag = (item: RecordId, tag: string): Draft => ({
+    ...{ type: "item.tag", item, tag },
+    ...{ present: true, base: unset },
+  });
+  const held = (record: RecordId | LibraryId, cell: string) =>
+    online.server.held(groupId, record, cell)?.value;
+  const tagsOf = (one: Tab, scope: "all" | "trash") => {
+    const tags = watching(one, { ask: "tags", library: groupId, scope });
+    return () =>
+      tags()?.map(({ tag, items, color }) => [tag, items, color.text === "here" && color.value]);
+  };
+
+  async function tagged(one: Tab) {
+    await until(() => rowsOf("select id from library").length > 0);
+    const [plain, both, trashed] = [1, 2, 3].map(() => one.client.newRecord(groupId)) as [
+      RecordId,
+      RecordId,
+      RecordId,
+    ];
+    await one.client.edit(groupId, [
+      { type: "item.create", item: plain, values: { title: "Plain" } },
+      { type: "item.create", item: both, values: { title: "Both" } },
+      { type: "item.create", item: trashed, values: { title: "Trashed" } },
+      ...[flag(plain, "ice"), flag(both, "ice"), flag(both, "snow"), flag(trashed, "ice")],
+      { type: "record.trash", record: trashed, trashed: true, base: unset },
+      { type: "tag.color", tag: "ice", color: "#d92d20", base: unset },
+    ]);
+    await until(() => states().every((state) => state === "applied"), 30_000);
+    return { plain, both, trashed, at: { client: one.client, library: groupId } };
+  }
+
+  const merged = async (at: Parameters<typeof renamingOf>[0]) => {
+    const rename = await renamingOf(at, "ice");
+    expect((await rename.save("snow")).why).toContain("“snow” is already a tag, on 1 item.");
+    return rename.save("snow");
+  };
+
+  test("gets its new name on every item at once, in the trash too, and the server has it later", async () => {
+    const one = await tab();
+    const { plain, both, trashed, at } = await tagged(one);
+    const [all, trash] = [tagsOf(one, "all"), tagsOf(one, "trash")];
+    const before = states().length;
+    online.isDown = () => true;
+    expect(await merged(at)).toEqual({ count: 3, refused: 0, why: null });
+    await until(() => all()?.length === 1);
+    expect([all(), trash()]).toEqual([[["snow", 2, "#d92d20"]], [["snow", 1, "#d92d20"]]]);
+    expect(states().length - before).toBe(4);
+    expect(held(plain, "tag:ice")).toBe("true");
+    online.isDown = () => false;
+    await until(() => states().every((state) => state === "applied"), 65_000);
+    expect(
+      [plain, both, trashed].map((item) => [held(item, "tag:ice"), held(item, "tag:snow")]),
+    ).toEqual([
+      ["false", "true"],
+      ["false", "true"],
+      ["false", "true"],
+    ]);
+    expect([held(groupId, "color:ice"), held(groupId, "color:snow")]).toEqual([
+      "null",
+      '"#d92d20"',
+    ]);
+  }, 60_000);
+
+  test("stays on an item that another device changed, and that change waits for a decision", async () => {
+    const one = await tab();
+    const { plain, both, at } = await tagged(one);
+    for (const present of [false, true]) {
+      const command = { id: idAt<CommandId>(Date.now()), type: "item.tag", item: plain };
+      const base = online.server.held(groupId, plain, "tag:ice")?.version ?? null;
+      online.server.answer(bob, "commands", {
+        params: { library: groupId },
+        body: { epoch: online.server.epoch, commands: [{ ...command, tag: "ice", present, base }] },
+      } as never);
+    }
+    const kept = watching(one, { ask: "kept" });
+    const all = tagsOf(one, "all");
+    expect(await merged(at)).toEqual({ count: 3, refused: 0, why: null });
+    await until(() => kept()?.edits.length === 1, 90_000);
+    expect(kept()?.edits).toMatchObject([
+      {
+        command: { type: "item.retag", item: plain, tag: "ice", to: "snow" },
+        why: "conflict",
+        server: { value: true },
+        second: { value: null },
+      },
+    ]);
+    expect([plain, both].map((item) => [held(item, "tag:ice"), held(item, "tag:snow")])).toEqual([
+      ["true", undefined],
+      ["false", "true"],
+    ]);
+    await until(() => all()?.length === 2, 90_000);
+    expect(all()).toEqual([
+      ["ice", 1, null],
+      ["snow", 1, "#d92d20"],
+    ]);
+  }, 60_000);
+
+  const asBob = (item: RecordId, tag: string, present: boolean) => {
+    const base = online.server.held(groupId, item, `tag:${tag}`)?.version ?? null;
+    const command = { id: idAt<CommandId>(Date.now()), type: "item.tag", item, tag, present, base };
+    online.server.answer(bob, "commands", {
+      params: { library: groupId },
+      body: { epoch: online.server.epoch, commands: [command] },
+    } as never);
+  };
+  const paint = (tag: string, color: string) => {
+    const base = online.server.held(groupId, groupId, `color:${tag}`)?.version ?? null;
+    const command = { id: idAt<CommandId>(Date.now()), type: "tag.color", tag, color, base };
+    online.server.answer(bob, "commands", {
+      params: { library: groupId },
+      body: { epoch: online.server.epoch, commands: [command] },
+    } as never);
+  };
+
+  test("stays on an item whose new tag another device took off again, and one decision ends it", async () => {
+    const one = await tab();
+    const { plain, both, trashed, at } = await tagged(one);
+    const kept = watching(one, { ask: "kept" });
+    const state = watching(one, { ask: "state" });
+    const all = tagsOf(one, "all");
+    await until(() => all()?.length === 2);
+    online.isDown = () => true;
+    expect(await merged(at)).toEqual({ count: 3, refused: 0, why: null });
+    await until(() => all()?.length === 1);
+    for (const present of [true, false]) {
+      asBob(plain, "snow", present);
+    }
+    asBob(both, "snow", false);
+    online.isDown = () => false;
+    await until(() => kept()?.edits.length === 2 && all()?.length === 1, 90_000);
+    await pass(10_000);
+    expect(kept()?.edits).toMatchObject(
+      [plain, both].map((item) => ({
+        command: { type: "item.retag", item, tag: "ice", to: "snow" },
+        why: "conflict",
+        server: { value: true },
+        second: { value: false },
+      })),
+    );
+    expect(state()).toMatchObject({ undecided: 2, waiting: 0 });
+    expect(Object(await one.client.losses()).edits).toHaveLength(2);
+    const flags = () =>
+      [plain, both, trashed].map((item) => [held(item, "tag:ice"), held(item, "tag:snow")]);
+    expect(flags()).toEqual([
+      ["true", "false"],
+      ["true", "false"],
+      ["false", "true"],
+    ]);
+    expect(all()).toEqual([["ice", 2, null]]);
+    const [mine, theirs] = kept()?.edits ?? [];
+    const draft = known(again(known(mine), true) ?? undefined);
+    await one.client.edit(groupId, [draft], [known(mine).id]);
+    await one.client.dismiss({ edits: [known(theirs).id], files: [] });
+    await until(() => held(plain, "tag:ice") === "false", 30_000);
+    await pass(10_000);
+    expect(flags()).toEqual([
+      ["false", "true"],
+      ["true", "false"],
+      ["false", "true"],
+    ]);
+    expect(kept()?.edits).toEqual([]);
+    expect(states().filter((state) => state !== "applied" && state !== "dismissed")).toEqual([]);
+  }, 60_000);
+
+  test("stays on an item that got it a moment before, when the server refuses the new one", async () => {
+    const one = await tab();
+    const { item } = await titled(one, "Alpha");
+    const at = { client: one.client, library: groupId };
+    const all = tagsOf(one, "all");
+    const kept = watching(one, { ask: "kept" });
+    online.isDown = () => true;
+    for (const present of [true, false]) {
+      asBob(item, "snow", present);
+    }
+    await one.client.edit(groupId, [flag(item, "ice")]);
+    expect(await (await renamingOf(at, "ice")).save("snow")).toEqual({
+      count: 1,
+      refused: 0,
+      why: null,
+    });
+    online.isDown = () => false;
+    await until(() => kept()?.edits.length === 1, 90_000);
+    const now = () => [all(), held(item, "tag:ice"), held(item, "tag:snow")];
+    await until(() => all()?.length === 1);
+    expect(now()).toEqual([[["ice", 1, null]], "true", "false"]);
+    await one.client.dismiss({ edits: [known(kept()?.edits[0]).id], files: [] });
+    await until(() => kept()?.edits.length === 0);
+    await pass(10_000);
+    expect(now()).toEqual([[["ice", 1, null]], "true", "false"]);
+  }, 60_000);
+
+  test("is renamed as it was when its dialog opened, when another tab writes before the save", async () => {
+    const [one, two] = [await tab(), await tab({ who: { account } })];
+    const { item: alpha } = await titled(one, "Alpha");
+    const { item: beta } = await titled(one, "Beta");
+    await one.client.edit(groupId, [flag(alpha, "ice")]);
+    await until(() => states().every((state) => state === "applied"), 30_000);
+    const opened = Promise.withResolvers<void>();
+    let [asked, isWriting] = [0, false];
+    const watch = (question: Question) => {
+      const live = one.client.watch(question);
+      asked += 1;
+      if (asked > 1) {
+        return live;
+      }
+      let first: unknown;
+      const subscribe = (changed: () => void) =>
+        live.subscribe(() => {
+          const answer = live.get();
+          if (answer === undefined || isWriting) {
+            return;
+          }
+          isWriting = true;
+          void two.client.edit(groupId, [flag(alpha, "snow"), flag(beta, "ice")]).then(() => {
+            first = answer;
+            changed();
+            opened.resolve();
+          });
+        });
+      return { get: () => first, subscribe };
+    };
+    const at = { client: { ...one.client, watch } as Client, library: groupId };
+    const rename = await renamingOf(at, "ice");
+    await opened.promise;
+    expect((await rename.save("snow")).why).toContain("“snow” is already a tag, on 1 item.");
+    expect(await rename.save("snow")).toEqual({ count: 0, refused: 1, why: null });
+    await until(() => !states().includes("waiting"), 30_000);
+    const flags = [alpha, beta].map((item) => [held(item, "tag:ice"), held(item, "tag:snow")]);
+    expect(flags).toEqual([
+      ["true", "true"],
+      ["true", undefined],
+    ]);
+  }, 60_000);
+
+  test("waits for its items when their first answer is lost, and sends what the tab showed once it could be edited", async () => {
+    const one = await tab();
+    const { item: alpha } = await titled(one, "Alpha");
+    const at = { client: one.client, library: groupId };
+    await one.client.edit(groupId, [flag(alpha, "ice"), flag(alpha, "snow")]);
+    await until(() => states().every((state) => state === "applied"), 30_000);
+    const shown = watching(one, { ask: "record", library: groupId, record: alpha });
+    const versionShown = (tag: string) => {
+      const record = shown();
+      const cell = record?.kind === "item" ? record.tags.get(tag) : undefined;
+      return cell?.text === "here" ? cell.base.version : undefined;
+    };
+    const versionHeld = (tag: string) =>
+      online.server.held(groupId, alpha, `tag:${tag}`)?.version ?? null;
+    await until(() => versionShown("snow") === versionHeld("snow"), 90_000);
+    air.drops = (message) =>
+      message.is === "answered" && "colors" in Object(Object(message.reply).answer);
+    let editable: unknown[] | undefined;
+    const opening = renamingOf(at, "ice").then((rename) => {
+      editable = [versionShown("ice"), versionShown("snow")];
+      return rename;
+    });
+    await pass(1_000);
+    asBob(alpha, "snow", false);
+    await until(() => versionShown("snow") === versionHeld("snow"), 90_000);
+    expect(editable).toBeUndefined();
+    air.drops = () => false;
+    await until(() => editable !== undefined, 90_000);
+    const rename = await opening;
+    const sent: { type: string; base?: CommandId; to_base?: CommandId }[] = [];
+    const usual = online.server.answer;
+    online.server.answer = (account, route, request) => {
+      sent.push(...(Object(request).body?.commands ?? []));
+      return usual(account, route, request);
+    };
+    const renamed = rename.save("snow");
+    await until(() => sent.length > 0 && !states().includes("waiting"), 90_000);
+    expect(await renamed).toEqual({ count: 1, refused: 0, why: null });
+    const renames = sent.filter(({ type }) => type === "item.retag");
+    expect(renames.map(({ base, to_base }) => [base, to_base])).toEqual([editable]);
+  }, 60_000);
+
+  test("shows from its own answer the items and colours that a tab missed, and sends that answer", async () => {
+    const one = await tab();
+    const { item: alpha } = await titled(one, "Alpha");
+    const { item: beta } = await titled(one, "Beta");
+    const at = { client: one.client, library: groupId };
+    await one.client.edit(groupId, [
+      flag(alpha, "ice"),
+      flag(alpha, "snow"),
+      { type: "tag.color", tag: "ice", color: "#d92d20", base: unset },
+    ]);
+    await until(() => states().every((state) => state === "applied"), 30_000);
+    const shown = watching(one, { ask: "record", library: groupId, record: alpha });
+    const all = tagsOf(one, "all");
+    const versionShown = (tag: string) => {
+      const record = shown();
+      const cell = record?.kind === "item" ? record.tags.get(tag) : undefined;
+      return cell?.text === "here" && cell.value === true ? cell.base.version : undefined;
+    };
+    const versionOf = (record: RecordId | LibraryId, cell: string) =>
+      online.server.held(groupId, record, cell)?.version ?? null;
+    await until(
+      () => all()?.length === 2 && versionShown("snow") === versionOf(alpha, "tag:snow"),
+      90_000,
+    );
+    const unchanged = (await renamingOf(at, "ice")).shows("snow");
+    air.drops = ({ is }) => is === "owner";
+    asBob(alpha, "snow", false);
+    asBob(beta, "snow", true);
+    paint("snow", "#2563eb");
+    const stored = (name: string) =>
+      rowsOf<{ value: string }>(`select value from cell where name = '${name}'`).map(
+        ({ value }) => value,
+      );
+    await until(
+      () =>
+        stored("tag:snow").length === 2 &&
+        stored("tag:snow").includes("false") &&
+        stored("color:snow").includes('"#2563eb"'),
+      90_000,
+    );
+    await pass(1_000);
+    expect(all()).toEqual([
+      ["ice", 1, "#d92d20"],
+      ["snow", 1, null],
+    ]);
+    expect(versionShown("snow")).toBeDefined();
+    expect(versionShown("snow")).not.toBe(versionOf(alpha, "tag:snow"));
+    const opened = [
+      ["item.retag", versionOf(alpha, "tag:ice"), versionOf(alpha, "tag:snow")],
+      ["tag.recolor", versionOf(groupId, "color:ice"), versionOf(groupId, "color:snow")],
+    ];
+    const rename = await renamingOf(at, "ice");
+    const ofItems = (lines: readonly string[]) => lines.filter((line) => !line.includes("colour"));
+    expect(ofItems(rename.shows("snow"))).not.toEqual(ofItems(unchanged));
+    expect(unchanged).toEqual([
+      "When this dialog opened, “ice” was on 1 item, counting the trash.",
+      "When this dialog opened, “snow” was on 1 item, so the two tags become one.",
+      "Save takes “ice” off 1 item.",
+      "None of them gets “snow”, which it has already.",
+      "“ice” loses the colour Red, and “snow” gets it.",
+    ]);
+    expect(rename.shows("snow")).toEqual([
+      "When this dialog opened, “ice” was on 1 item, counting the trash.",
+      "When this dialog opened, “snow” was on 1 item, so the two tags become one.",
+      "Save takes “ice” off 1 item.",
+      "1 of them gets “snow”.",
+      "“ice” loses the colour Red, and “snow” gets it in place of Blue.",
+    ]);
+    paint("snow", "#16a34a");
+    await until(() => stored("color:snow").includes('"#16a34a"'), 90_000);
+    const sent: { type: string; base?: CommandId; to_base?: CommandId }[] = [];
+    const usual = online.server.answer;
+    online.server.answer = (account, route, request) => {
+      sent.push(...(Object(request).body?.commands ?? []));
+      return usual(account, route, request);
+    };
+    expect((await rename.save("snow")).why).toContain("Now “snow” is already a tag, on 1 item.");
+    expect(await rename.save("snow")).toEqual({ count: 1, refused: 0, why: null });
+    await until(() => sent.length > 0 && !states().includes("waiting"), 90_000);
+    expect(sent.map(({ type, base, to_base }) => [type, base, to_base])).toEqual(opened);
+    expect([held(alpha, "tag:snow"), held(beta, "tag:snow")]).toEqual(["true", "true"]);
+    expect(held(groupId, "color:snow")).toBe('"#16a34a"');
+  }, 60_000);
+
+  test("is not on an item where another tab took the new one off right before the save", async () => {
+    const [one, two] = [await tab(), await tab({ who: { account } })];
+    const { both, at } = await tagged(one);
+    const kept = watching(one, { ask: "kept" });
+    const base = { version: online.server.held(groupId, both, "tag:snow")?.version } as Base;
+    online.isDown = () => true;
+    const edit: Client["edit"] = async (...given) => {
+      const off = { type: "item.tag", item: both, tag: "snow", present: false, base } as const;
+      await two.client.edit(groupId, [off]);
+      return one.client.edit(...given);
+    };
+    const client = { ...one.client, edit };
+    expect(await merged({ ...at, client })).toEqual({ count: 2, refused: 1, why: null });
+    await until(() => kept()?.edits.length === 1);
+    expect(kept()?.edits).toMatchObject([
+      { command: { item: both, tag: "ice", to: "snow" }, why: "device" },
+    ]);
+  }, 60_000);
+
+  test("is refused beside what the server has, with the removal that waits marked, and goes when the user wants it", async () => {
+    const [one, two] = [await tab(), await tab({ who: { account } })];
+    const { both, at } = await tagged(one);
+    const kept = watching(one, { ask: "kept" });
+    const base = { version: online.server.held(groupId, both, "tag:snow")?.version } as Base;
+    online.isDown = () => true;
+    const edit: Client["edit"] = async (...given) => {
+      const off = { type: "item.tag", item: both, tag: "snow", present: false, base } as const;
+      await two.client.edit(groupId, [off]);
+      return one.client.edit(...given);
+    };
+    const client = { ...one.client, edit };
+    expect(await merged({ ...at, client })).toEqual({ count: 2, refused: 1, why: null });
+    await until(() => kept()?.edits.length === 1);
+    const refused = known(kept()?.edits[0]);
+    expect(lineOf(refused, () => undefined).now).toBe(
+      "“ice” there, “snow” there (your change that waits: not there)",
+    );
+    await one.client.edit(groupId, [known(again(refused, true) ?? undefined)], [refused.id]);
+    online.isDown = () => false;
+    await until(() => !states().includes("waiting") && kept()?.edits.length === 0, 90_000);
+    expect([held(both, "tag:ice"), held(both, "tag:snow")]).toEqual(["false", "true"]);
+  }, 60_000);
+
+  test("sends the versions of the open dialog when a page brings later ones before the save", async () => {
+    const one = await tab();
+    const { plain, both, trashed, at } = await tagged(one);
+    const versionOf = (item: RecordId, tag: string) =>
+      online.server.held(groupId, item, `tag:${tag}`)?.version ?? null;
+    const opened = [plain, both].map((item) => [
+      item,
+      versionOf(item, "ice"),
+      versionOf(item, "snow"),
+    ]);
+    const rename = await renamingOf(at, "ice");
+    asBob(plain, "snow", true);
+    asBob(plain, "snow", false);
+    asBob(both, "ice", false);
+    asBob(both, "ice", true);
+    const shown = [plain, both].map((record) =>
+      watching(one, { ask: "record", library: groupId, record }),
+    );
+    const versionShown = (n: number, tag: string) => {
+      const record = shown[n]?.();
+      const cell = record?.kind === "item" ? record.tags.get(tag) : undefined;
+      return cell?.text === "here" ? cell.base.version : undefined;
+    };
+    await until(
+      () =>
+        versionShown(0, "snow") === versionOf(plain, "snow") &&
+        versionShown(1, "ice") === versionOf(both, "ice"),
+      90_000,
+    );
+    const sent: { type: string; item?: RecordId; base?: CommandId; to_base?: CommandId }[] = [];
+    const usual = online.server.answer;
+    online.server.answer = (account, route, request) => {
+      sent.push(...(Object(request).body?.commands ?? []));
+      return usual(account, route, request);
+    };
+    expect((await rename.save("snow")).why).toContain("“snow” is already a tag, on 1 item.");
+    expect(await rename.save("snow")).toEqual({ count: 3, refused: 0, why: null });
+    const kept = watching(one, { ask: "kept" });
+    await until(() => sent.length > 0 && !states().includes("waiting"), 90_000);
+    const renames = sent.filter(({ type, item }) => type === "item.retag" && item !== trashed);
+    expect(renames.map(({ item, base, to_base }) => [item, base, to_base])).toEqual(opened);
+    await until(() => kept()?.edits.length === 2, 90_000);
+    expect(kept()?.edits.map(({ command, why }) => [Object(command).item, why])).toEqual([
+      [plain, "conflict"],
+      [both, "conflict"],
+    ]);
+    expect([plain, both].map((item) => [held(item, "tag:ice"), held(item, "tag:snow")])).toEqual([
+      ["true", "false"],
+      ["true", "true"],
+    ]);
+  }, 60_000);
+
+  test("leaves a colour to decide that names both tags and the colour that goes", async () => {
+    const one = await tab();
+    const { both, plain, at } = await tagged(one);
+    const kept = watching(one, { ask: "kept" });
+    online.isDown = () => true;
+    expect(await merged(at)).toEqual({ count: 3, refused: 0, why: null });
+    paint("ice", "#16a34a");
+    paint("snow", "#2563eb");
+    online.isDown = () => false;
+    const line = () => {
+      const [edit] = kept()?.edits ?? [];
+      return edit && lineOf(edit, () => undefined);
+    };
+    await until(() => line()?.now === "“ice” Green, “snow” Blue", 90_000);
+    expect(line()).toMatchObject({
+      what: "Colours of the tags “ice” and “snow”",
+      mine: "Red, moved from “ice” to “snow”",
+    });
+    const colours = () => ["ice", "snow"].map((tag) => held(groupId, `color:${tag}`));
+    expect(colours()).toEqual(['"#16a34a"', '"#2563eb"']);
+    const edit = known(kept()?.edits[0]);
+    await one.client.edit(groupId, [known(again(edit, true) ?? undefined)], [edit.id]);
+    await until(() => held(groupId, "color:ice") === "null", 30_000);
+    expect(colours()).toEqual(["null", '"#d92d20"']);
+    expect([plain, both].map((item) => held(item, "tag:ice"))).toEqual(["false", "false"]);
+  }, 60_000);
+
+  test.each([
+    ["is too large for the server", 413],
+    ["is over a limit of the item", "limit"],
+  ] as const)(
+    "stays on an item whose new tag %s",
+    async (_, answer) => {
+      const one = await tab();
+      const { plain, both, at } = await tagged(one);
+      const { server } = online;
+      const usual = server.answer;
+      server.answer = (account, route, request) => {
+        const { body } = request as { body?: { commands?: { id: CommandId; item?: RecordId }[] } };
+        const adds = (command: object) => {
+          const { item, to } = command as { item?: RecordId; to?: string };
+          return item === plain && to === "snow";
+        };
+        const refused = body?.commands?.filter(adds) ?? [];
+        if (refused.length === 0) {
+          return usual(account, route, request);
+        }
+        if (answer === 413) {
+          return { kind: "refused", status: 413, problem: null, retryAfter: null };
+        }
+        const commands = body?.commands?.filter((command) => !adds(command)) ?? [];
+        const reply = usual(account, route, { ...request, body: { ...body, commands } } as never);
+        const outcomes = refused.map(({ id }) => ({ id, result: "invalid", rule: answer }));
+        Object(reply).answer.outcomes.push(...outcomes);
+        return reply;
+      };
+      const kept = watching(one, { ask: "kept" });
+      const all = tagsOf(one, "all");
+      expect(await merged(at)).toEqual({ count: 3, refused: 0, why: null });
+      await until(() => kept()?.edits.length === 1 && !states().includes("waiting"), 90_000);
+      await pass(10_000);
+      expect([plain, both].map((item) => [held(item, "tag:ice"), held(item, "tag:snow")])).toEqual([
+        ["true", undefined],
+        ["false", "true"],
+      ]);
+      expect(kept()?.edits).toMatchObject([
+        { command: { item: plain, to: "snow" }, why: answer === 413 ? "413" : "invalid:limit" },
+      ]);
+      expect(all()?.map(([name, items]) => [name, items])).toEqual([
+        ["ice", 1],
+        ["snow", 1],
+      ]);
+    },
+    60_000,
+  );
+
+  test("is taken off the items that had it when the user confirmed, and of no later one", async () => {
+    const [one, two] = [await tab(), await tab()];
+    await until(() => rowsOf("select id from library").length > 0);
+    const items = Array.from({ length: SLICE + 2 }, () => one.client.newRecord(groupId));
+    const later = known(items.at(-1));
+    for (let from = 0; from < items.length; from += 50) {
+      const drafts = items
+        .slice(from, from + 50)
+        .flatMap((item) => [
+          ...create(item, "One of many"),
+          ...(item === later ? [] : [flag(item, "ice")]),
+        ]);
+      await one.client.edit(groupId, drafts as Many<Draft>);
+    }
+    await until(() => states().every((state) => state === "applied"), 60_000);
+    let steps = 0;
+    const client: Client = {
+      ...one.client,
+      edit: async (...given) => {
+        const saved = await one.client.edit(...given);
+        steps += 1;
+        if (steps === 1) {
+          await two.client.edit(groupId, [flag(later, "ice")]);
+        }
+        return saved;
+      },
+    };
+    const at = { client, library: groupId };
+    const found = await ask(one.client, holders);
+    expect(await removeTag(at, "ice", found)).toEqual({ count: SLICE + 1, refused: 0, why: null });
+    await until(() => states().every((state) => state === "applied"), 65_000);
+    expect(steps).toBe(2);
+    expect(items.filter((item) => held(item, "tag:ice") === "true")).toEqual([later]);
+  }, 60_000);
+
+  test("is refused beside what the server has, with a second deletion that waits marked", async () => {
+    const one = await tab();
+    const { plain, at } = await tagged(one);
+    const kept = watching(one, { ask: "kept" });
+    const shown = watching(one, { ask: "record", library: groupId, record: plain });
+    const isShown = () => {
+      const record = shown();
+      const cell = record?.kind === "item" ? record.tags.get("ice") : undefined;
+      return cell?.text === "here" && cell.value === true;
+    };
+    online.isDown = () => true;
+    expect(await removeTag(at, "ice", await ask(one.client, holders))).toMatchObject({ count: 3 });
+    asBob(plain, "ice", false);
+    asBob(plain, "ice", true);
+    online.isDown = () => false;
+    await until(() => kept()?.edits.length === 1 && isShown(), 90_000);
+    online.isDown = () => true;
+    expect(await removeTag(at, "ice", await ask(one.client, holders))).toMatchObject({ count: 1 });
+    await until(() => !isShown());
+    const [first] = kept()?.edits ?? [];
+    expect(first?.command).toMatchObject({ type: "item.tag", item: plain, present: false });
+    expect(held(plain, "tag:ice")).toBe("true");
+    expect(lineOf(known(first), () => undefined).now).toBe(
+      "there (your change that waits: not there)",
+    );
+  }, 60_000);
+
+  test("is taken off every item, and its colour goes", async () => {
+    const one = await tab();
+    const { plain, both, trashed, at } = await tagged(one);
+    const all = tagsOf(one, "all");
+    const found = await ask(one.client, holders);
+    expect(await removeTag(at, "ice", found)).toEqual({ count: 3, refused: 0, why: null });
+    await until(() => all()?.length === 1);
+    expect(all()).toEqual([["snow", 1, null]]);
+    await until(() => states().every((state) => state === "applied"), 65_000);
+    expect([plain, both, trashed].map((item) => held(item, "tag:ice"))).toEqual([
+      "false",
+      "false",
+      "false",
+    ]);
+    expect([held(both, "tag:snow"), held(groupId, "color:ice")]).toEqual(["true", "null"]);
+  }, 60_000);
+});
 
 test("two accounts on one device", async () => {
   const one = await tab({ who: { tokens: tokens(1) } });

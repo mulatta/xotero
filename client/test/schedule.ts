@@ -231,7 +231,9 @@ function writesOf(work: Work): [cell: string, value: string][] {
       ? { purged: false, ...(work.kind !== "item" && { parent: work.parent }), ...work.values }
       : work.does === "purge"
         ? { purged: true }
-        : { [work.cell]: work.value };
+        : work.does === "rename"
+          ? Object.fromEntries(work.seats.map(({ cell, value }) => [cell, value]))
+          : { [work.cell]: work.value };
   return Object.entries(cells).map(([cell, value]) => [cell, JSON.stringify(value)]);
 }
 

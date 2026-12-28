@@ -34,6 +34,8 @@ function placeOf(text: string, ...before: string[]): string {
       from: "server",
       kept: [id],
     },
+    second: null,
+    known: [null, null],
     entry: { kind: "note", title: "theirs", parent: null },
     made: 0 as ServerMs,
     before: before.map((text, n) => ({ id: `e${n}` as CommandId, text })),

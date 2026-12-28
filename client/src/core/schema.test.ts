@@ -121,6 +121,16 @@ const accepted: [string, Work][] = [
     (tx, home) => [edit(tx, home, 1), edit(tx, home, 2, { cell: "date" })],
   ],
   [
+    "two unsent edits of one cell on two bases, as before and after a rename",
+    (tx, home) => {
+      edit(tx, home, 1);
+      tx.run(
+        "insert into edit(id, library, time, command, record, cell, base, state) values(?, ?, 1000, '{}', ?, 'title', ?, 'waiting')",
+        ...[bytes(commandId(2)), home, record(tx, home), bytes(commandId(1))],
+      );
+    },
+  ],
+  [
     "an edit behind a sent one of its cell",
     (tx, home) => {
       send(tx, edit(tx, home, 1));
@@ -316,8 +326,8 @@ const refused: [string, RegExp, Work][] = [
     (tx, home) => [edit(tx, home, 1), edit(tx, home, 1, { cell: "date" })],
   ],
   [
-    "two unsent edits of one cell",
-    /UNIQUE.*edit\.record/,
+    "two unsent edits of one cell on one base",
+    /UNIQUE.*edit_unsent/,
     (tx, home) => [edit(tx, home, 1), edit(tx, home, 2)],
   ],
   ...(

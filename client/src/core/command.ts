@@ -42,9 +42,11 @@ export type Below = readonly (readonly [record: RecordId, seen: Seen])[];
 
 type Purge = Extract<Command, { type: "record.purge" }>;
 type Leave<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
-type OnBase<T> = T extends { base: CommandId | null }
-  ? Omit<T, "id" | "base"> & { readonly base: Base }
-  : Leave<T, "id">;
+type OnBase<T> = T extends { to_base: CommandId | null }
+  ? Omit<T, "id" | "base" | "to_base"> & { readonly base: Base; readonly to_base: Base }
+  : T extends { base: CommandId | null }
+    ? Omit<T, "id" | "base"> & { readonly base: Base }
+    : Leave<T, "id">;
 
 export type Draft =
   | OnBase<Exclude<Command, Purge>>
@@ -243,6 +245,9 @@ export function commandOf(drafted: Drafted): Command {
     const { id, type, record, seen, below } = drafted;
     return { id, type, record, base: digest(seen, below) };
   }
+  if ("to_base" in drafted) {
+    return { ...drafted, base: drafted.base.version, to_base: drafted.to_base.version };
+  }
   return ("base" in drafted ? { ...drafted, base: drafted.base.version } : drafted) as Command;
 }
 
@@ -267,8 +272,12 @@ export function namesOf(command: Command): readonly RecordId[] {
 export function namesAndCells(command: Command): number {
   const values: unknown[] = "values" in command ? Object.values(command.values) : [];
   const creators = "value" in command ? [command.value] : values;
+  const second = Number("to_base" in command);
   return (
-    1 + values.length + creators.flatMap((value) => (Array.isArray(value) ? value : [])).length
+    1 +
+    second +
+    values.length +
+    creators.flatMap((value) => (Array.isArray(value) ? value : [])).length
   );
 }
 
@@ -362,6 +371,15 @@ function size(draft: Draft): Size {
       return draft.color === null || /^#[0-9a-f]{6}$/.test(draft.color)
         ? sizeOfName(draft.tag)
         : "value";
+    case "item.retag":
+    case "tag.recolor": {
+      const names = [sizeOfName(draft.tag), sizeOfName(draft.to)];
+      const rule = names.find((size) => typeof size === "string") ?? null;
+      if (rule !== null || draft.tag === draft.to) {
+        return rule ?? "field";
+      }
+      return draft.type === "tag.recolor" && !/^#[0-9a-f]{6}$/.test(draft.color) ? "value" : 0;
+    }
     default:
       return 0;
   }

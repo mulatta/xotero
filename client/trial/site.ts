@@ -190,6 +190,7 @@ export class Way {
   readonly origin: string;
   readonly asked: string[] = [];
   readonly answers: string[] = [];
+  readonly bodies: string[] = [];
   readonly #gate = new Gate();
   readonly #upstream: string;
   #server: http.Server | null = null;
@@ -198,6 +199,7 @@ export class Way {
   lowest = 1;
   refuses: { readonly what: RegExp; readonly status: number; readonly code?: string } | null = null;
   edits: { readonly what: RegExp; readonly edit: (answer: string) => string } | null = null;
+  keeps: RegExp | null = null;
 
   constructor(address: string, upstream: string) {
     this.origin = `http://${address}`;
@@ -255,6 +257,11 @@ export class Way {
       }
     });
     passed.once("error", () => request.socket.destroy());
+    if (this.keeps?.test(what)) {
+      const parts: Buffer[] = [];
+      request.on("data", (part: Buffer) => parts.push(part));
+      request.once("end", () => this.bodies.push(Buffer.concat(parts).toString()));
+    }
     request.pipe(passed);
   }
 

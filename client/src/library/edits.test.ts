@@ -1,11 +1,12 @@
 import { describe, expect, test, vi } from "vitest";
 import { homeId, recordId } from "../../test/rows.ts";
 import { live } from "../../test/situations.ts";
-import type { CommandId, Kind, RecordId } from "../api/generated.ts";
+import { type CommandId, type Kind, type RecordId, limits } from "../api/generated.ts";
 import type { Cell } from "../core/cells.ts";
 import type { Base, Draft, Seen } from "../core/command.ts";
 import type { CellOfRecord } from "../core/read/cell.ts";
 import type { FamilyRow } from "../core/read/family.ts";
+import type { Tagged, TaggedItem } from "../core/read/tagged.ts";
 import type { Question } from "../core/read.ts";
 import type { CollectionRow } from "../core/scope.ts";
 import type { Attached, Client, Saved } from "../host/tab.ts";
@@ -22,11 +23,16 @@ import {
   goesInParts,
   inTrash,
   purge,
+  removeTag,
+  renamingOf,
   saveText,
   store,
+  told,
   trash,
   whyOf,
 } from "./edits.ts";
+import { SLICE } from "../ui/slices.ts";
+import { texts } from "./texts.ts";
 
 const none = { version: null } as Base;
 const cell = (value: unknown, base = none): Cell<unknown> => ({
@@ -88,7 +94,11 @@ describe("a change of many records", () => {
       { record: recordId(3), kind: "note" as const, cell: cell(false, base) },
     ];
     const { at, batches } = opened(cells);
-    expect(await trash(at, [1, 2, 3].map(recordId), true)).toEqual({ count: 2, why: null });
+    expect(await trash(at, [1, 2, 3].map(recordId), true)).toEqual({
+      count: 2,
+      refused: 0,
+      why: null,
+    });
     expect(batches).toEqual([
       [
         { type: "record.trash", record: recordId(1), trashed: true, base: none },
@@ -104,7 +114,11 @@ describe("a change of many records", () => {
     );
     const below = { [recordId(1)]: [2, 3].map(recordId), [recordId(4)]: [recordId(5)] };
     const { at, batches } = opened(cells, {}, below);
-    expect(await trash(at, [1, 4].map(recordId), false)).toEqual({ count: 1, why: null });
+    expect(await trash(at, [1, 4].map(recordId), false)).toEqual({
+      count: 1,
+      refused: 0,
+      why: null,
+    });
     expect(batches).toEqual([
       [
         { type: "record.trash", record: recordId(2), trashed: false, base: none },
@@ -150,6 +164,7 @@ describe("a change of many records", () => {
     );
     expect(await collect(at, [1, 2, 3].map(recordId), recordId(9), true)).toEqual({
       count: 1,
+      refused: 0,
       why: expect.stringContaining("cannot be in a collection"),
     });
     expect(await collect(at, [recordId(1)], recordId(9), true)).toMatchObject({ why: null });
@@ -200,27 +215,35 @@ describe("a change of many records", () => {
   test("deletes a record permanently with all below it in one command", async () => {
     const rows = [row(3, 2), row(2, 1), row(4, 1), row(1), row(6, 5), row(5)];
     const { at, batches } = opened();
-    expect(await purge(at, [1, 5].map(recordId), rows)).toEqual({ count: 2, why: null });
+    expect(await purge(at, [1, 5].map(recordId), rows)).toEqual({
+      count: 2,
+      refused: 0,
+      why: null,
+    });
     expect(batches).toEqual([[whole(5, 6), whole(1, 2, 4, 3)]]);
   });
 
   test("deletes a record alone when the user chose nothing above it", async () => {
     const { at, batches } = opened();
-    expect(await purge(at, [recordId(3)], [row(3)])).toEqual({ count: 1, why: null });
+    expect(await purge(at, [recordId(3)], [row(3)])).toEqual({ count: 1, refused: 0, why: null });
     expect(batches).toEqual([[whole(3)]]);
   });
 
   test("counts each chosen record, also one that goes with a chosen record above it", async () => {
     const rows = [row(3, 2), row(2, 1), row(1)];
     const { at, batches } = opened();
-    expect(await purge(at, [3, 1].map(recordId), rows)).toEqual({ count: 2, why: null });
+    expect(await purge(at, [3, 1].map(recordId), rows)).toEqual({
+      count: 2,
+      refused: 0,
+      why: null,
+    });
     expect(batches).toEqual([[whole(1, 2, 3)]]);
   });
 
   test("deletes two records that the device has below each other in a circle with one command", async () => {
     const { at, batches } = opened();
     const circle = [row(1, 2), row(2, 1)];
-    expect(await purge(at, [recordId(1)], circle)).toEqual({ count: 1, why: null });
+    expect(await purge(at, [recordId(1)], circle)).toEqual({ count: 1, refused: 0, why: null });
     expect(batches).toEqual([[whole(1, 2)]]);
   });
 
@@ -229,7 +252,11 @@ describe("a change of many records", () => {
     const notes = Array.from({ length: 3_333 }, (_, n) => row(n + 10, 1, three));
     const fits = opened();
     const one = [recordId(1)];
-    expect(await purge(fits.at, one, [...notes, row(1)])).toEqual({ count: 1, why: null });
+    expect(await purge(fits.at, one, [...notes, row(1)])).toEqual({
+      count: 1,
+      refused: 0,
+      why: null,
+    });
     expect(fits.batches.flat()).toMatchObject([{ record: recordId(1) }]);
     expect(fits.batches.flat()[0]).toHaveProperty("below.length", 3_333);
 
@@ -239,7 +266,11 @@ describe("a change of many records", () => {
     expect(goesInParts(one, [mark, ...notes, row(1)])).toBe(true);
     expect(goesInParts([1, 2].map(recordId), [...notes, row(1), mark, row(2)])).toBe(true);
     expect(goesInParts([1, 2].map(recordId), [...notes, row(1), row(2)])).toBe(false);
-    expect(await purge(at, one, [mark, ...notes, row(1)])).toEqual({ count: 1, why: null });
+    expect(await purge(at, one, [mark, ...notes, row(1)])).toEqual({
+      count: 1,
+      refused: 0,
+      why: null,
+    });
     expect(batches.map(({ length }) => length)).toEqual([...Array(16).fill(200), 135]);
     expect(batches.flat()).toEqual(
       [mark, ...notes.toReversed(), row(1)].map(({ record, seen }) => ({
@@ -258,7 +289,7 @@ describe("a change of many records", () => {
     const rows = [1_000, 2_000, 3_000].flatMap(family);
     const tops = [1_000, 2_000, 3_000].map(recordId);
     const { at, batches } = opened();
-    expect(await purge(at, tops, rows)).toEqual({ count: 3, why: null });
+    expect(await purge(at, tops, rows)).toEqual({ count: 3, refused: 0, why: null });
     expect(batches.map(({ length }) => length)).toEqual([1, 1, 1]);
 
     const singles = Array.from({ length: 450 }, (_, n) => row(n + 1));
@@ -277,6 +308,439 @@ describe("a change of many records", () => {
     expect([count, why]).toEqual([1, expect.stringContaining("disk")]);
   });
 });
+
+describe("a tag of the whole library", () => {
+  const [a, b, c, d] = ["a", "b", "c", "d"].map((version) => ({ version }) as never as Base) as [
+    Base,
+    Base,
+    Base,
+    Base,
+  ];
+  const colour = (value: string | null, base = none) => cell(value, base) as Cell<string>;
+  const colours = (of: Record<string, Cell<string>>) => new Map(Object.entries(of));
+  const item = (
+    n: number,
+    tags: Record<string, Base> = { ice: a },
+    held = Object.keys(tags),
+  ): TaggedItem => ({
+    record: recordId(n),
+    tags: new Map(Object.entries(tags)),
+    held: new Set(held),
+  });
+  const items = (many: number) => Array.from({ length: many }, (_, n) => item(n + 1));
+  const found = (more: Partial<Tagged> = {}): Tagged => ({
+    ...{ items: [], holders: new Map(), colors: new Map() },
+    ...more,
+  });
+  const holding = (first: Tagged, answers: Partial<Client> = {}) => {
+    const asked: Question[] = [];
+    let now = first;
+    const watch = (question: Question) => {
+      asked.push(question);
+      return live(question.ask === "holders" ? 0 : now);
+    };
+    const becomes = (next: Tagged) => {
+      now = next;
+    };
+    return { ...opened([], { watch: watch as never, ...answers }), asked, becomes };
+  };
+  const on = (n: number, tag: string, present: boolean, base: Base) =>
+    ({ type: "item.tag", item: recordId(n), tag, present, base }) as const;
+  const retag = (n: number, base: Base, to_base: Base) =>
+    ({ type: "item.retag", item: recordId(n), tag: "ice", to: "snow", base, to_base }) as const;
+
+  test("gets its new name in place of the old one on each item that has it, in one edit", async () => {
+    const { at, batches, asked } = holding(
+      found({ items: [item(1), item(2, { ice: b, snow: c, rain: d })] }),
+    );
+    expect(await (await renamingOf(at, "ice")).save("snow")).toEqual({
+      count: 2,
+      refused: 0,
+      why: null,
+    });
+    expect(asked).toEqual([
+      { ask: "tagged", library: homeId, tag: "ice" },
+      { ask: "holders", library: homeId, tag: "snow" },
+    ]);
+    expect(batches).toEqual([[retag(1, a, none), retag(2, b, c)]]);
+  });
+
+  test("counts the items that the device changed, and apart from them what it refused", async () => {
+    const all = found({ items: items(3) });
+    const answering = (...fates: ("saved" | "refused")[]) =>
+      holding(all, {
+        edit: async () => ({ saved: true, fates: fates.map((fate) => ({ fate })) }) as never,
+      }).at;
+    const renamed = answering("refused", "saved", "refused");
+    expect(await (await renamingOf(renamed, "ice")).save("snow")).toEqual({
+      count: 1,
+      refused: 2,
+      why: null,
+    });
+    const untagged = answering("refused", "saved", "refused");
+    expect(await removeTag(untagged, "ice", all)).toEqual({ count: 1, refused: 2, why: null });
+  });
+
+  test("takes its colour along to the new name, and leaves a name without colour as it is", async () => {
+    const both = colours({ ice: colour("#112233", a), snow: colour("#445566", b) });
+    const coloured = holding(found({ colors: both }));
+    expect(await (await renamingOf(coloured.at, "ice")).save("snow")).toEqual({
+      count: 0,
+      refused: 0,
+      why: null,
+    });
+    expect(coloured.batches).toEqual([
+      [{ type: "tag.recolor", tag: "ice", to: "snow", color: "#112233", base: a, to_base: b }],
+    ]);
+    const plain = holding(
+      found({ items: items(1), colors: colours({ snow: colour("#445566", b) }) }),
+    );
+    await (await renamingOf(plain.at, "ice")).save("snow");
+    expect(plain.batches.flat().map(({ type }) => type)).toEqual(["item.retag"]);
+  });
+
+  test("says before Save that the old name loses its colour, also when the new name has the same one and no item has either", async () => {
+    const same = colours({ ice: colour("#d92d20", a), snow: colour("#d92d20", b) });
+    const { at, batches } = holding(found({ colors: same }));
+    const rename = await renamingOf(at, "ice");
+    expect(rename.shows("snow")).toEqual([
+      "When this dialog opened, no item had “ice”.",
+      "When this dialog opened, no item had “snow”.",
+      "“ice” loses the colour Red, and “snow” keeps it.",
+    ]);
+    expect(await rename.save("snow")).toEqual({ count: 0, refused: 0, why: null });
+    expect(batches).toEqual([
+      [{ type: "tag.recolor", tag: "ice", to: "snow", color: "#d92d20", base: a, to_base: b }],
+    ]);
+  });
+
+  const libraryOf = (
+    holders: Record<string, number>,
+    edit?: (_: unknown, drafts: Draft[]) => Promise<Saved>,
+  ) => {
+    const watch = ({ ask, tag }: { ask: string; tag: string }) =>
+      live(
+        ask === "holders"
+          ? (holders[tag] ?? 0)
+          : found({ items: items(holders[tag] ?? 0), holders: new Map(Object.entries(holders)) }),
+      );
+    return opened([], { watch: watch as never, ...(edit && { edit }) });
+  };
+  const asks = (tag: string, many: string) => ({
+    count: 0,
+    refused: 0,
+    why: expect.stringMatching(`“${tag}” is already a tag, on ${many}.*cannot be taken back`),
+  });
+  const full = { count: 0, refused: 0, why: expect.stringContaining("disk is full") };
+  const noRoom = async (): Promise<Saved> => ({ saved: false, why: "disk full" });
+
+  test("becomes one with a tag that exists only when the user confirms the same name again", async () => {
+    const { at, batches } = libraryOf({ ice: 1, snow: 3, rain: 0, "x y": 2 });
+    const rename = await renamingOf(at, "ice");
+    expect(await rename.save("snow")).toEqual(asks("snow", "3 items"));
+    expect(await rename.save(" x y ")).toEqual(asks("x y", "2 items"));
+    expect(await rename.save("snow")).toEqual(asks("snow", "3 items"));
+    expect(await rename.save(" ice")).toEqual({ count: 0, refused: 0, why: null });
+    expect(await rename.save("snow")).toEqual(asks("snow", "3 items"));
+    expect(batches).toEqual([]);
+    expect(await rename.save("snow ")).toEqual({ count: 1, refused: 0, why: null });
+    expect(batches).toMatchObject([[{ tag: "ice", to: "snow" }]]);
+    expect(await (await renamingOf(at, "ice")).save("rain")).toEqual({
+      count: 1,
+      refused: 0,
+      why: null,
+    });
+  });
+
+  test("is named whole in the question, also when two names differ at the end", async () => {
+    const [tag, next] = ["a".repeat(limits.nameBytes), `${"a".repeat(limits.nameBytes - 1)}b`];
+    const { at } = libraryOf({ [tag]: 1, [next]: 3 });
+    const { why } = await (await renamingOf(at, tag)).save(next);
+    expect(why).toContain(`“${next}” is already a tag, on 3 items.`);
+    expect(why).toContain(`“${tag}” becomes one with it.`);
+  });
+
+  test("names apart two tags that differ only in their spaces, in the question and under the name", async () => {
+    const { at } = libraryOf({ "field  notes\u202e": 1, "field notes": 2 });
+    const rename = await renamingOf(at, "field  notes\u202e");
+    expect(rename.shows("field notes")).toEqual([
+      "When this dialog opened, “field\u00a0\u00a0notes” was on 1 item, counting the trash.",
+      "When this dialog opened, “field notes” was on 2 items, so the two tags become one.",
+      "Save takes “field\u00a0\u00a0notes” off 1 item.",
+      "1 of them gets “field notes”.",
+    ]);
+    expect((await rename.save("field notes")).why).toContain(
+      "Now “field notes” is already a tag, on 2 items. Press Save again and “field\u00a0\u00a0notes” becomes one with it.",
+    );
+  });
+
+  test("is asked about once for a name, also when it has more items by the next press", async () => {
+    const holders = { ice: 1, snow: 3 };
+    const rename = await renamingOf(libraryOf(holders, noRoom).at, "ice");
+    expect(await rename.save("snow")).toEqual(asks("snow", "3 items"));
+    holders.snow = 5;
+    expect(await rename.save("snow")).toEqual(full);
+    expect(await rename.save("snow")).toEqual(full);
+    expect(await rename.save("rain")).toEqual(full);
+    expect(await rename.save("snow")).toEqual(asks("snow", "5 items"));
+  });
+
+  test("is asked about when the name got its first items after a press that stored nothing", async () => {
+    const holders = { ice: 1, snow: 0 };
+    const rename = await renamingOf(libraryOf(holders, noRoom).at, "ice");
+    expect(await rename.save("snow")).toEqual(full);
+    holders.snow = 1;
+    expect(await rename.save("snow")).toEqual(asks("snow", "1 item"));
+    expect(await rename.save("snow")).toEqual(full);
+  });
+
+  test("is asked about once after a rename that ended in part, whoever gave the items the name", async () => {
+    const holders = { ice: SLICE + 1, snow: 0 };
+    let room = 1;
+    const sent: Draft[][] = [];
+    const { at } = libraryOf(holders, async (_: unknown, drafts: Draft[]) => {
+      sent.push(drafts);
+      room -= 1;
+      return room < 0 ? noRoom() : { saved: true, fates: [] };
+    });
+    const rename = await renamingOf(at, "ice");
+    expect(await rename.save("snow")).toEqual({ ...full, count: SLICE });
+    Object.assign(holders, { ice: 1, snow: SLICE });
+    expect(await rename.save("snow")).toEqual(asks("snow", `${SLICE} items`));
+    holders.snow += 1;
+    expect(await rename.save("snow")).toEqual(full);
+    expect(await rename.save("snow")).toEqual(full);
+    expect(sent.map(({ length }) => length)).toEqual([SLICE, 1, 1, 1]);
+    expect(sent.slice(1).flat()).toEqual(
+      Array.from({ length: 3 }, () => retag(SLICE + 1, a, none)),
+    );
+  });
+
+  test("says after a rename that ended in part how many items are left, beside the counts of the opening", async () => {
+    const holders = { ice: SLICE + 1, snow: 0, rain: 0 };
+    let room = 1;
+    const sent: Draft[][] = [];
+    const { at } = libraryOf(holders, async (_: unknown, drafts: Draft[]) => {
+      sent.push(drafts);
+      room -= 1;
+      return room < 0 ? noRoom() : { saved: true, fates: [] };
+    });
+    const rename = await renamingOf(at, "ice");
+    const opening = `When this dialog opened, “ice” was on ${SLICE + 1} items, counting the trash.`;
+    expect(rename.shows("snow")).toEqual([
+      opening,
+      "When this dialog opened, no item had “snow”.",
+      `Save takes “ice” off ${SLICE + 1} items.`,
+      `${SLICE + 1} of them get “snow”.`,
+    ]);
+    expect(await rename.save("snow")).toEqual({ ...full, count: SLICE });
+    Object.assign(holders, { ice: 1, snow: SLICE });
+    const left = `${SLICE} of them were changed by an earlier Save, and 1 is left.`;
+    expect(rename.shows("")).toEqual([opening, left]);
+    expect(rename.shows("rain")).toEqual([
+      opening,
+      left,
+      "When this dialog opened, no item had “rain”.",
+      "Save takes “ice” off 1 item.",
+      "1 of them gets “rain”.",
+    ]);
+    room = 1;
+    expect(await rename.save("rain")).toEqual({ count: 1, refused: 0, why: null });
+    expect(sent.at(-1)).toEqual([{ ...retag(SLICE + 1, a, none), to: "rain" }]);
+    expect(rename.shows("rain")).toEqual([
+      opening,
+      `${SLICE + 1} of them were changed by an earlier Save, and 0 are left.`,
+      "When this dialog opened, no item had “rain”.",
+    ]);
+  });
+
+  test("is renamed by the answer of the opening of its dialog, whatever comes later", async () => {
+    const later = found({
+      items: [item(1, { ice: b, snow: c }), item(2)],
+      colors: colours({ ice: colour("#112233") }),
+    });
+    let asked = 0;
+    const { at, batches } = opened([], {
+      watch: (({ ask }: { ask: string }) => {
+        const now = asked === 0 ? found({ items: [item(1)] }) : ask === "holders" ? 0 : later;
+        asked += 1;
+        return live(now);
+      }) as never,
+    });
+    const rename = await renamingOf(at, "ice");
+    expect(await rename.save("snow")).toEqual({ count: 1, refused: 0, why: null });
+    expect(batches).toEqual([[retag(1, a, none)]]);
+    expect(asked).toBe(2);
+  });
+
+  test("is taken off the items that the user confirmed, with its colour", async () => {
+    const { at, batches, asked } = holding(found({ items: items(3) }));
+    const confirmed = found({
+      items: [item(1), item(2, { ice: b, snow: d })],
+      colors: colours({ ice: colour("#112233", c), snow: colour("#445566", d) }),
+    });
+    expect(await removeTag(at, "ice", confirmed)).toEqual({ count: 2, refused: 0, why: null });
+    expect(asked).toEqual([]);
+    expect(batches).toEqual([
+      [
+        on(1, "ice", false, a),
+        on(2, "ice", false, b),
+        { type: "tag.color", tag: "ice", color: null, base: c },
+      ],
+    ]);
+  });
+
+  test("gets the name without the spaces around it", async () => {
+    const { at, batches, asked } = holding(found({ items: items(1) }));
+    expect(await (await renamingOf(at, "ice")).save("  snow ")).toEqual({
+      count: 1,
+      refused: 0,
+      why: null,
+    });
+    expect(asked).toMatchObject([{ tag: "ice" }, { tag: "snow" }]);
+    expect(batches).toMatchObject([[{ tag: "ice", to: "snow" }]]);
+  });
+
+  test("that keeps its name, or that nothing has, stores nothing", async () => {
+    const same = holding(found({ items: items(2) }));
+    for (const name of ["ice", " ice ", "  "]) {
+      expect(await (await renamingOf(same.at, "ice")).save(name)).toEqual({
+        count: 0,
+        refused: 0,
+        why: null,
+      });
+    }
+    const unused = holding(found());
+    expect(await (await renamingOf(unused.at, "ice")).save("snow")).toEqual({
+      count: 0,
+      refused: 0,
+      why: null,
+    });
+    expect(await removeTag(unused.at, "ice", found())).toEqual({ count: 0, refused: 0, why: null });
+    expect([same.batches, unused.batches]).toEqual([[], []]);
+    expect(same.asked).toEqual(
+      Array.from({ length: 3 }, () => ({ ask: "tagged", library: homeId, tag: "ice" })),
+    );
+  });
+
+  test("works on the items and versions of the opening, whatever comes between two steps", async () => {
+    const all = items(SLICE + 1);
+    const batches: Draft[][] = [];
+    const edit = async (_: unknown, drafts: Draft[]): Promise<Saved> => {
+      batches.push(drafts);
+      const later = all.map(({ record, held }) => ({ record, tags: new Map([["ice", d]]), held }));
+      world.becomes(found({ items: [...later, item(SLICE + 2)] }));
+      return { saved: true, fates: [] };
+    };
+    const world = holding(found({ items: all }), { edit: edit as never });
+    expect((await (await renamingOf(world.at, "ice")).save("snow")).count).toBe(SLICE + 1);
+    expect(batches).toHaveLength(2);
+    expect(batches.flat().map((draft) => [Object(draft).item, Object(draft).base])).toEqual(
+      all.map(({ record }) => [record, a]),
+    );
+  });
+
+  test.each([
+    [SLICE, false, [SLICE]],
+    [SLICE, true, [SLICE - 1, 2]],
+    [SLICE + 1, true, [SLICE, 2]],
+    [1, true, [2]],
+  ])(
+    "of %i items, with a colour: %s, never has more than a slice in one edit, the colour with the last item",
+    async (many, isColoured, lengths) => {
+      const colors = colours({ ice: colour(isColoured ? "#112233" : null) });
+      const { at, batches } = holding(found({ items: items(many), colors }));
+      expect((await (await renamingOf(at, "ice")).save("snow")).count).toBe(many);
+      expect(batches.map(({ length }) => length)).toEqual(lengths);
+      expect(batches.at(-1)?.map(({ type }) => type)).toEqual([
+        ...Array.from({ length: isColoured ? 1 : many }, () => "item.retag"),
+        ...(isColoured ? ["tag.recolor"] : []),
+      ]);
+    },
+  );
+
+  test("says beside a full disk what the steps before it changed and what the device refused", async () => {
+    const stopped = (drafts: number) => {
+      const fates = Array.from({ length: drafts }, (_, n) => ({
+        fate: n === 0 ? "refused" : "saved",
+      }));
+      const answers = [{ saved: true, fates } as unknown as Saved];
+      const edit = async () => answers.shift() ?? noRoom();
+      return holding(found({ items: items(SLICE + 1) }), { edit }).at;
+    };
+    const rest =
+      "A change of yours was not taken. It is kept under “Changes to decide”. The disk is full, so this is not saved. Free some space on this device.";
+    expect((await (await renamingOf(stopped(SLICE), "ice")).save("snow")).why).toBe(
+      `${SLICE - 1} items now have the tag snow. ${rest}`,
+    );
+    const all = found({ items: items(SLICE + 1) });
+    expect((await removeTag(stopped(SLICE), "ice", all)).why).toBe(
+      `The tag ice is taken off ${SLICE - 1} items. ${rest}`,
+    );
+  });
+
+  test("counts apart after a rename that ended in part the items it changed and those the device refused, and sends neither again", async () => {
+    const fates = Array.from({ length: SLICE }, (_, n) => ({
+      fate: n === 0 ? "refused" : "saved",
+    }));
+    const answers = [{ saved: true, fates } as unknown as Saved];
+    const sent: Draft[][] = [];
+    const edit = async (_: unknown, drafts: Draft[]) => {
+      sent.push(drafts);
+      return answers.shift() ?? noRoom();
+    };
+    const { at } = holding(found({ items: items(SLICE + 1) }), { edit: edit as never });
+    const rename = await renamingOf(at, "ice");
+    expect(await rename.save("snow")).toMatchObject({ count: SLICE - 1, refused: 1 });
+    expect(rename.shows("rain")).toEqual([
+      `When this dialog opened, “ice” was on ${SLICE + 1} items, counting the trash.`,
+      `${SLICE - 1} of them were changed by an earlier Save, 1 was not taken and is under “Changes to decide”, and 1 is left.`,
+      "When this dialog opened, no item had “rain”.",
+      "Save takes “ice” off 1 item.",
+      "1 of them gets “rain”.",
+    ]);
+    answers.push({ saved: true, fates: [] });
+    expect(await rename.save("rain")).toEqual({ count: 1, refused: 0, why: null });
+    expect(sent.at(-1)).toEqual([{ ...retag(SLICE + 1, a, none), to: "rain" }]);
+  });
+
+  test("says why when the device does not store it, and counts what it stored", async () => {
+    let left = 1;
+    const edit = vi.fn(async (): Promise<Saved> => {
+      left -= 1;
+      return left < 0 ? { saved: false, why: "disk full" } : { saved: true, fates: [] };
+    });
+    const { at } = holding(found(), { edit });
+    expect(await removeTag(at, "ice", found({ items: items(SLICE + 1) }))).toEqual({
+      count: SLICE,
+      refused: 0,
+      why: expect.stringContaining("disk is full"),
+    });
+    const long = holding(found({ items: items(1) }), {
+      edit: async () => ({ saved: false, why: "broken", id: "" as never, rule: "limit" }),
+    });
+    expect(await (await renamingOf(long.at, "ice")).save("x".repeat(2000))).toEqual({
+      count: 0,
+      refused: 0,
+      why: expect.stringContaining("too long"),
+    });
+  });
+});
+
+test.each([
+  [2, 0, null, "2 entries moved to the trash"],
+  [0, 1, null, "A change of yours was not taken. It is kept under “Changes to decide”."],
+  [
+    ...[1, 2, "The disk is full."],
+    "1 entry moved to the trash. 2 changes of yours were not taken. They are kept under “Changes to decide”. The disk is full.",
+  ],
+  [0, 0, null, null],
+] as [number, number, string | null, string | null][])(
+  "a change of %i records, with %i refused by the device, tells both",
+  (count, refused, why, words) => {
+    expect(told({ count, refused, why }, texts.act.done.trash)).toBe(words);
+  },
+);
 
 test("an edit that is not stored says why in words", async () => {
   const why = async (answer: Saved) => {

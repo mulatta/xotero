@@ -78,7 +78,7 @@ create table edit(
   check(number is null or epoch is not null),
   check(state <> 'applied' or number is not null or version = id)
 ) strict;
-create unique index edit_unsent on edit(record, cell)
+create unique index edit_unsent on edit(record, cell, coalesce(base, x''))
   where state = 'waiting' and sent = 0 and cell is not null;
 create index edit_state on edit(library, state, seq);
 
