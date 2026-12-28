@@ -2,6 +2,7 @@ import type { GroupChange, LibraryId, UserId } from "../api/generated.ts";
 import type { LibraryRow } from "../core/read/libraries.ts";
 import type { Team } from "../core/rights.ts";
 import type { GroupAsk, GroupDone } from "../host/tab.ts";
+import type { Target } from "../library/copying.ts";
 import { plain } from "../library/plain.ts";
 import { texts } from "./texts.ts";
 
@@ -28,10 +29,36 @@ export function nameOf({ kind, library, team }: LibraryRow): string {
   return plain(team?.name ?? "") || texts.sidebar.group(library.slice(-6));
 }
 
+const takersOf = (rows: readonly LibraryRow[], from: LibraryRow | undefined) =>
+  rows.filter((row) => row !== from && row.state === "open" && row.shown && row.rights.records);
+
+function twinOf(row: LibraryRow, takers: readonly LibraryRow[]): string | null {
+  const name = nameOf(row);
+  const isTwin =
+    row.kind === "group" &&
+    takers.some((other) => other !== row && other.kind === "group" && nameOf(other) === name);
+  return isTwin ? texts.sidebar.group(row.library.slice(-6)) : null;
+}
+
+export function targetsOf(rows: readonly LibraryRow[], from: LibraryRow | undefined): Target[] {
+  const { copied } = texts.sidebar;
+  const takers = takersOf(rows, from);
+  return takers.map((row) => ({
+    library: row.library,
+    name: nameOf(row),
+    about: row.kind === "personal" ? copied.personal : (twinOf(row, takers) ?? copied.group),
+  }));
+}
+
 export const personOf = (name: string): string =>
   plain(name, PERSON_CHARACTERS) || texts.groups.nameless;
 
-export function aboutOf({ kind, state, shown, loading, rights }: LibraryRow): string | null {
+export function aboutOf(
+  library: LibraryRow,
+  rows: readonly LibraryRow[] = [],
+  from?: LibraryRow,
+): string | null {
+  const { kind, state, shown, loading, rights } = library;
   const { halted, readOnly, roles } = texts.sidebar;
   if (state === "halted") {
     return halted;
@@ -42,7 +69,9 @@ export function aboutOf({ kind, state, shown, loading, rights }: LibraryRow): st
   }
   const role = kind === "group" && rights.role !== null ? roles[rights.role] : null;
   if (rights.records) {
-    return role;
+    const takers = takersOf(rows, from);
+    const twin = takers.includes(library) ? twinOf(library, takers) : null;
+    return twin === null ? role : role === null ? twin : `${role}, ${twin.toLowerCase()}`;
   }
   return role === null ? readOnly : `${role}, ${readOnly.toLowerCase()}`;
 }

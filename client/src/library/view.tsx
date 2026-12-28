@@ -1,6 +1,15 @@
-import { type DragEvent, type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  type DragEvent,
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { createPortal } from "react-dom";
-import { itemTypes, limits, type RecordId } from "../api/generated.ts";
+import { itemTypes, type LibraryId, limits, type RecordId } from "../api/generated.ts";
 import type { Chosen } from "../core/read/chosen.ts";
 import type { LibraryRow } from "../core/read/libraries.ts";
 import type { Spot } from "../core/scope.ts";
@@ -15,8 +24,9 @@ import { shared } from "../ui/texts.ts";
 import { textsOf } from "../ui/typing.ts";
 import { lostIn, nearest } from "./arrival.ts";
 import { ask } from "./ask.ts";
+import { copyTo, duplicate, type Target, toldCopy } from "./copying.ts";
 import { type Desk, DeskProvider, type Draft } from "./desk.ts";
-import { LinkDialog, PickCollection, PurgeDialog, SureDialog } from "./dialogs.tsx";
+import { LinkDialog, PickCollection, PickLibrary, PurgeDialog, SureDialog } from "./dialogs.tsx";
 import {
   addFiles,
   type Changed,
@@ -30,7 +40,17 @@ import {
 import { reading } from "./file.tsx";
 import { AddByIdentifier, AddFromFile, type Adding } from "./incoming.tsx";
 import { lateReader } from "../reader/dialog.tsx";
-import { chosenOf, List, type Order, orderOf, type Sort, useChosen, useOrder } from "./list.tsx";
+import {
+  chosenOf,
+  draggedFrom,
+  droppedOf,
+  List,
+  type Order,
+  orderOf,
+  type Sort,
+  useChosen,
+  useOrder,
+} from "./list.tsx";
 import { whyNot } from "./may.ts";
 import { ExportDialog } from "./outgoing.tsx";
 import { lateEditor } from "./note-part.tsx";
@@ -73,6 +93,8 @@ interface Left {
 type Act = Choice & { readonly icon?: "trash" | "restore" };
 type Work = (picked: Selection, chosen: readonly Chosen[]) => unknown;
 
+export type Copier = (to: LibraryId, dragged: string) => void;
+
 const first: Look = { tags: [], match: "", sort: "title", down: false };
 const encoder = new TextEncoder();
 
@@ -102,6 +124,8 @@ export function LibraryView({
   address,
   arrival,
   side,
+  targets,
+  copier,
   onDecide,
   onListed,
 }: {
@@ -111,6 +135,8 @@ export function LibraryView({
   address: InLibrary;
   arrival: number;
   side: Element | null;
+  targets: readonly Target[];
+  copier: RefObject<Copier | null>;
   onDecide: (file?: RecordId) => void;
   onListed: () => void;
 }) {
@@ -545,6 +571,43 @@ export function LibraryView({
         shelf={shelf === null ? null : { record: shelf, name: plain(shelfName ?? "", 80) }}
       />,
     );
+  const duplicateOf = async (picked: Selection) => {
+    const isStill = untilInput();
+    const [one, ...more] = await chosenOf(client, order, picked.records);
+    if (one === undefined || more.length > 0) {
+      return;
+    }
+    const { item, why } = await duplicate(at, one.record, shelf);
+    if (item === null) {
+      say(why);
+      return;
+    }
+    showNew(item, shelf !== null, isStill, true);
+  };
+  const copyInto = (to: Target, chosen: Promise<readonly Chosen[]>) =>
+    client.saving(
+      (async () => {
+        const records = (await chosen).map(({ record }) => record);
+        if (records.length > 0) {
+          say(toldCopy(await copyTo(client, library, to.library, records), to.name));
+        }
+      })(),
+    );
+  useEffect(() => {
+    copier.current = (to, dragged) => {
+      const target = targets.find(({ library }) => library === to);
+      if (target !== undefined && draggedFrom(dragged) === library) {
+        void copyInto(target, droppedOf(client, dragged));
+      }
+    };
+    return () => {
+      copier.current = null;
+    };
+  });
+  const askToCopy = (picked: Selection) => {
+    const chosen = chosenOf(client, order, picked.records);
+    setDialog(<PickLibrary rows={targets} onPick={(to) => copyInto(to, chosen)} />);
+  };
   const isSome = shown.records.size > 0;
   const worksOf = (): (Omit<Act, "run"> & { readonly work: Work })[] =>
     !canEdit
@@ -574,6 +637,19 @@ export function LibraryView({
   ];
 
   const choices = choicesOf(selection);
+  const menuOf = async (picked: Selection): Promise<Act[]> => {
+    if (inTrash) {
+      return choicesOf(picked);
+    }
+    const [one, ...more] = canEdit ? await chosenOf(client, order, picked.records) : [];
+    return [
+      ...(one?.kind === "item" && more.length === 0
+        ? [{ label: act.duplicate, run: () => duplicateOf(picked) }]
+        : []),
+      ...(targets.length > 0 ? [{ label: texts.copy.act, run: () => askToCopy(picked) }] : []),
+      ...choicesOf(picked),
+    ];
+  };
 
   const showNew = (record: RecordId, isItem: boolean, isStill: () => boolean, isWrite = false) => {
     if (!isStill()) {
@@ -856,10 +932,15 @@ export function LibraryView({
                   ? askToUncollect(shelf)(picked, chosen)
                   : worksOf().at(-1)?.work(picked, chosen)
               }
-              onMenu={(at, chosen) => {
-                const choices = choicesOf(chosen);
-                if (choices.length > 0 && chosen.records.size > 0) {
-                  desk.menu(at, act.actions, choices);
+              onMenu={async (menu) => {
+                const isStill = untilInput();
+                const from = here.get().arrival;
+                const shown = await menu;
+                const choices = shown === null ? [] : await menuOf(shown.chosen);
+                const isHere = here.get().arrival === from;
+                const isSome = shown !== null && shown.chosen.records.size > 0;
+                if (isSome && isStill() && isHere && choices.length > 0) {
+                  desk.menu(shown.at, act.actions, choices);
                 }
               }}
             />

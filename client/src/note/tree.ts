@@ -583,6 +583,21 @@ export function htmlOf(nodes: readonly Node[]): string {
   return parts.join("").toWellFormed();
 }
 
+export function imagesIn(html: string): ReadonlySet<string> {
+  const found = new Set<string>();
+  walk(clean(html).nodes, {
+    text: () => {},
+    open: ({ tag, attrs }) => {
+      const attachment = attrs["data-attachment"];
+      if (tag === "img" && attachment !== undefined) {
+        found.add(attachment);
+      }
+    },
+    close: () => {},
+  });
+  return found;
+}
+
 export function plainOf(nodes: readonly Node[], picture = ""): string {
   const parts: string[] = [];
   const line = () => {

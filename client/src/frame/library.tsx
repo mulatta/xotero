@@ -1,8 +1,19 @@
-import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
+import {
+  type DragEvent,
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import type { LibraryId, RecordId } from "../api/generated.ts";
 import type { LibraryRow } from "../core/read/libraries.ts";
+import type { Target } from "../library/copying.ts";
 import { useKeptFocus } from "../library/focus.ts";
 import { type Here, home, placeOf, remember } from "../ui/address.ts";
+import { DRAGGED } from "../library/dragged.ts";
+import type { Copier } from "../library/view.tsx";
 import { Alert } from "../ui/alert.tsx";
 import { Button } from "../ui/button.tsx";
 import { useAnswer, useLive } from "../ui/live.ts";
@@ -12,7 +23,7 @@ import { Content } from "./content.tsx";
 import { Decide } from "./decide.tsx";
 import { closes, Device, hidden as noDevice, opens, told } from "./device.tsx";
 import { GroupDialog, NewGroup } from "./group.tsx";
-import { aboutOf, type Gone, goneOf, nameOf } from "./groups.ts";
+import { aboutOf, type Gone, goneOf, nameOf, targetsOf } from "./groups.ts";
 import {
   type Action,
   expectsList,
@@ -111,6 +122,8 @@ export function Library({
     setFrom(file);
     here.go({ at: "decide" });
   };
+  const copier = useRef<Copier | null>(null);
+  const [dropOn, setDropOn] = useState<LibraryId | null>(null);
   const [hidden, setHidden] = useState<readonly string[]>([]);
   const [side, setSide] = useState<Element | null>(null);
   const [isLeaving, setIsLeaving] = useState(false);
@@ -161,6 +174,7 @@ export function Library({
   const { sidebar, content, sync, notices, name, groups } = texts;
   const managed = rows.find(({ library, kind }) => library === group && kind === "group");
   const heading = isDeciding ? sidebar.decide : row === undefined ? name : nameOf(row);
+  const targets: Target[] = isDeciding ? [] : targetsOf(rows, row);
 
   return (
     <div className="frame" ref={whole}>
@@ -171,12 +185,15 @@ export function Library({
             <h2>{sidebar.libraries}</h2>
             <ul>
               {rows.map((each) => {
-                const about = aboutOf(each);
+                const about = aboutOf(each, isDeciding ? [] : rows, row);
+                const isTarget = targets.some(({ library }) => library === each.library);
+                const takes = (event: DragEvent) =>
+                  isTarget && event.dataTransfer.types.includes(DRAGGED);
                 return (
                   <li key={each.library}>
                     <button
                       type="button"
-                      className="entry-button"
+                      className={dropOn === each.library ? "entry-button drop-now" : "entry-button"}
                       aria-current={!isDeciding && each === row ? "page" : undefined}
                       onClick={() =>
                         here.go({
@@ -184,6 +201,21 @@ export function Library({
                           library: each.kind === "personal" ? null : each.library,
                         })
                       }
+                      onDragOver={(event) => {
+                        if (takes(event)) {
+                          event.preventDefault();
+                          event.dataTransfer.dropEffect = "copy";
+                          setDropOn(each.library);
+                        }
+                      }}
+                      onDragLeave={() => setDropOn(null)}
+                      onDrop={(event) => {
+                        setDropOn(null);
+                        if (takes(event)) {
+                          event.preventDefault();
+                          copier.current?.(each.library, event.dataTransfer.getData(DRAGGED));
+                        }
+                      }}
                     >
                       <span>{nameOf(each)}</span>
                       {about !== null && <span className="about">{about}</span>}
@@ -358,6 +390,8 @@ export function Library({
             address={address}
             arrival={arrival}
             side={side}
+            targets={targets}
+            copier={copier}
             onDecide={(file) => decide(file ?? null)}
             onListed={onListed}
           />

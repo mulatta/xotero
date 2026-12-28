@@ -1,7 +1,10 @@
+import type { RefObject } from "react";
 import type { RecordId } from "../api/generated.ts";
 import type { LibraryRow } from "../core/read/libraries.ts";
 import { late } from "../host/late.ts";
 import type { Client } from "../host/tab.ts";
+import type { Target } from "../library/copying.ts";
+import type { Copier } from "../library/view.tsx";
 import { NotLoaded, useLate } from "../ui/late.tsx";
 import type { Here, InLibrary } from "../ui/address.ts";
 import { texts } from "./texts.ts";
@@ -15,6 +18,8 @@ export interface ContentProps {
   readonly address: InLibrary;
   readonly arrival: number;
   readonly side: Element | null;
+  readonly targets: readonly Target[];
+  readonly copier: RefObject<Copier | null>;
   readonly onDecide: (file?: RecordId) => void;
   readonly onListed: () => void;
 }

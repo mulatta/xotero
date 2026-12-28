@@ -3,6 +3,7 @@ import { parseArgs } from "node:util";
 import { call, type Result, type Server } from "../src/api/call.ts";
 import type {
   ChangeNumber,
+  Command,
   CommandId,
   Epoch,
   FileEditing,
@@ -29,6 +30,7 @@ import {
   press,
   ScreenTrial as Trial,
 } from "./devices.ts";
+import { line, pdf } from "../test/pdf.ts";
 import { limits, until } from "./limits.ts";
 import { options, report, say, Stage, synced } from "./stage.ts";
 
@@ -53,6 +55,7 @@ const names = [
   "a removed member",
   "a deleted group",
   "without a connection",
+  "a copy into another library",
 ] as const;
 type Name = (typeof names)[number];
 const stage = await Stage.open(given, { name: "groups", names, sites: 4, isOpen });
@@ -720,6 +723,103 @@ async function withItem(
   await lineOf(tab, "A shared title").click();
   await paneOf(tab).getByLabel("Title", { exact: true }).waitFor();
   return { made, member, tab, device, item };
+}
+
+async function copied(at: Trial): Promise<void> {
+  const made = await makeGroup(at.user, "Shores", {
+    libraryEditing: "members",
+    fileEditing: "members",
+  });
+  const item = await write(made, "Slow tides");
+  const commands: Command[] = [
+    { id: newId<CommandId>(), type: "item.tag", item, tag: "river", present: true, base: null },
+    {
+      id: newId<CommandId>(),
+      type: "note.create",
+      note: newId<RecordId>(),
+      parent: item,
+      values: { text: "<p>Below the tide</p>" },
+    },
+  ];
+  const body = { epoch: await epochOf(made.owner), commands };
+  await settled(call(made.owner, "commands", { params: { library: made.library }, body }));
+  const tab = await at.device(0).open(at.user);
+  await entryOf(tab, "Shores").click();
+  await lineOf(tab, "Slow tides").waitFor();
+  const paper = Buffer.from(pdf([line("A river")]));
+  await tab
+    .locator(".library > input[type=file]")
+    .setInputFiles([{ name: "Rivers.pdf", mimeType: "application/pdf", buffer: paper }]);
+  await lineOf(tab, "Rivers.pdf").waitFor();
+  await synced(tab);
+
+  await lineOf(tab, "Slow tides").click();
+  await lineOf(tab, "Rivers.pdf").click({ modifiers: ["Shift"] });
+  await lineOf(tab, "Rivers.pdf").click({ button: "right" });
+  await tab.getByRole("menuitem", { name: "Copy to library", exact: true }).click();
+  const dialog = dialogOf(tab);
+  at.equal(
+    await dialog.getByRole("option").allInnerTexts(),
+    ["My library\nYour own library"],
+    "the copy offers each other library that the user may change, and says which is the own one",
+  );
+  await at.picture(tab, "copy-dialog");
+  await dialog.getByRole("button", { name: "Copy", exact: true }).click();
+  await tab.getByText("2 entries copied to My library.").waitFor();
+  await at.picture(tab, "copy-done");
+  await synced(tab);
+  await lineOf(tab, "Slow tides").click({ button: "right" });
+  await tab.getByRole("menuitem", { name: "Copy to library", exact: true }).click();
+  await dialog.getByRole("button", { name: "Copy", exact: true }).click();
+  await tab.getByText("2 entries were there already.").waitFor();
+  await lineOf(tab, "Rivers.pdf").click();
+  await lineOf(tab, "Rivers.pdf").dragTo(entryOf(tab, "My library"));
+  await tab.getByText("1 entry was there already.").waitFor();
+
+  await entryOf(tab, "My library").click();
+  await lineOf(tab, "Rivers.pdf").waitFor();
+  await lineOf(tab, "Slow tides").click();
+  const pane = paneOf(tab);
+  await pane.getByText("Below the tide").waitFor();
+  await pane.getByRole("button", { name: "Remove the tag river" }).waitFor();
+  await synced(tab);
+  const home = await server.sql(
+    `select library_id from cells where field = 'title' and value = '"Slow tides"'
+     and library_id <> '${made.library}'`,
+  );
+  at.equal(
+    await server.sql(
+      `select count(distinct sha256) || ' ' || count(*) from files
+       where library_id in ('${home}', '${made.library}')`,
+    ),
+    "1 2",
+    "the copy has a file of its own, with the bytes of the original",
+  );
+  await until("the text of the copied PDF in My library", async () => {
+    const texts = `select count(*) from file_text where library_id = '${home}'`;
+    return (await server.sql(texts)) === "1";
+  });
+
+  await entryOf(tab, "Shores").click();
+  await lineOf(tab, "Slow tides").click();
+  await lineOf(tab, "Slow tides").dragTo(entryOf(tab, "My library"));
+  await tab.getByText("1 entry was there already.").waitFor();
+  await at.named(tab, "the dialog and the message of a copy");
+
+  const params = { id: made.group };
+  await settled(call(made.owner, "deleteGroup", { params, version: await versionOf(made.group) }));
+  const copied = await server.sql(`select attachment_id from files where library_id = '${home}'`);
+  const download = await call(made.owner, "download", {
+    params: { library: home as LibraryId, attachment: copied as RecordId },
+  });
+  const bytes = download.ok
+    ? Buffer.from(await (await fetch(download.answer.url)).arrayBuffer())
+    : null;
+  at.equal(
+    bytes?.equals(paper),
+    true,
+    "the copy keeps its file after the group of the original is deleted",
+  );
 }
 
 const valueOf = (item: RecordId, field: string) =>
@@ -1948,6 +2048,7 @@ const scenarios: Record<Name, (at: Trial) => Promise<void>> = {
   "a removed member": removed,
   "a deleted group": deleted,
   "without a connection": offline,
+  "a copy into another library": copied,
 };
 
 await stage.run(scenarios, (name) => new Trial(stage, name));

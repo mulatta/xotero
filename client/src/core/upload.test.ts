@@ -331,6 +331,9 @@ describe("a chosen file", () => {
     ["half a character", "a\ud800.pdf", "a�.pdf"],
     ["nothing", "", "file"],
     ["more bytes than the server takes", "\u{1f600}".repeat(300), "\u{1f600}".repeat(256)],
+    ["more bytes than the server takes in two-byte characters", "é".repeat(600), "é".repeat(512)],
+    ["more bytes than the server takes in three-byte characters", "€".repeat(400), "€".repeat(341)],
+    ["as many bytes as the server takes", `${"n".repeat(1_020)}.pdf`, `${"n".repeat(1_020)}.pdf`],
   ])("with %s in its name gets a name that the server takes", (_, name, filename) => {
     expect(commanded(device(), 1, { name }).outbox()).toEqual([
       expect.objectContaining({ filename }),

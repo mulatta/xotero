@@ -51,10 +51,14 @@ export const whyOf = (stored: Stored): string | null => ("why" in stored ? store
 
 const lastOf = new WeakMap<Client, Promise<unknown>>();
 
-function queued<T>(at: At, work: () => Promise<T>): Promise<T> {
-  const changing = (lastOf.get(at.client) ?? Promise.resolve()).then(work, work);
-  lastOf.set(at.client, changing);
+export function inTurn<T>(client: Client, work: () => Promise<T>): Promise<T> {
+  const changing = (lastOf.get(client) ?? Promise.resolve()).then(work, work);
+  lastOf.set(client, changing);
   return changing;
+}
+
+function queued<T>(at: At, work: () => Promise<T>): Promise<T> {
+  return inTurn(at.client, work);
 }
 
 async function sliced<T, D extends Draft>(

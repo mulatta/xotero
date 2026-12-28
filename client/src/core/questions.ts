@@ -1,5 +1,6 @@
 export { query as account } from "./read/account.ts";
 export { query as annotations } from "./read/annotations.ts";
+export { query as branches } from "./read/branches.ts";
 export { query as cell } from "./read/cell.ts";
 export { query as chosen } from "./read/chosen.ts";
 export { query as collections } from "./read/collections.ts";
@@ -8,6 +9,7 @@ export { query as family } from "./read/family.ts";
 export { query as ids } from "./read/ids.ts";
 export { query as kept } from "./read/kept.ts";
 export { query as libraries } from "./read/libraries.ts";
+export { query as life } from "./read/life.ts";
 export { query as list } from "./read/list.ts";
 export { query as losses } from "./read/losses.ts";
 export { query as place } from "./read/place.ts";

@@ -58,7 +58,7 @@ interface Kept {
 const accounts = new Map<AccountDir, Kept>();
 let inMemory = 0;
 
-const { take, OtherBytes } =
+const { take, OtherBytes, isWhole } =
   await vi.importActual<typeof import("../src/host/disk.ts")>("../src/host/disk.ts");
 
 async function room(): Promise<Bytes> {
@@ -118,6 +118,7 @@ export const disk = {
   },
   module: {
     OtherBytes,
+    isWhole,
     isFull: (failure: unknown) => failure instanceof Error && failure.message === "disk full",
     take: async (name: AccountDir | null, make = false): Promise<Place | null> => {
       if (disk.locked > 0) {

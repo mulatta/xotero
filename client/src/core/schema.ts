@@ -223,6 +223,7 @@ create table copy(
   cursor int not null default 0 check(cursor >= 0),
   goal int check(goal >= 0),
   bulk int not null check(bulk in (0, 1)),
+  cut int not null default 0 check(cut in (0, 1)),
   check(cursor = 0 or goal is not null)
 ) strict;
 create index copy_library on copy(library, id);
@@ -312,10 +313,11 @@ ${loaded}`;
 
 // Until a schema is released the first step changes in place, so a copy with its number can hold the tables of an earlier build.
 function isOfThisBuild(driver: Driver): boolean {
-  const search = driver.prepare(
-    "select 1 from sqlite_schema where name = 'search' and sql like 'create virtual table%'",
+  const tables = driver.prepare(
+    `select 1 from sqlite_schema where name = 'search' and sql like 'create virtual table%'
+       and exists(select 1 from pragma_table_info('copy') where name = 'cut')`,
   );
-  return search.all([]).length > 0;
+  return tables.all([]).length > 0;
 }
 
 export function migrate(driver: Driver, to = steps): void {

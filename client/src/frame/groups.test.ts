@@ -14,6 +14,7 @@ import {
   personOf,
   type Settings,
   saidOf,
+  targetsOf,
   theirs,
   typedIn,
   userOf,
@@ -71,6 +72,33 @@ describe("the name of a library", () => {
   });
 });
 
+describe("the libraries that a copy can go to", () => {
+  const named = (library: string, name: string, more: Partial<LibraryRow> = {}) =>
+    row(team({ name, library: library as LibraryId }), { library: library as LibraryId, ...more });
+  const twin = named("0c1d2e3f-4a5b-4c6d-8e7f-90a1b2c3d4e5", "My library");
+  const rivers = named("1b2c3d4e-5f60-4718-9a2b-3c4d5e6f7a81", "Rivers");
+  const others = named("2c3d4e5f-6071-4829-ab3c-4d5e6f7a8b92", "Rivers");
+  const lakes = named("3d4e5f60-7182-493a-bc4d-5e6f7a8b9ca3", "Lakes");
+
+  test("are the open libraries that the user may change, besides the one on the screen", () => {
+    const library = "4e5f6071-8293-4a4b-8d5e-6f7a8b9cadb4" as LibraryId;
+    const reader = row(team({ name: "Read", library }), { library }, { write: false });
+    const lost = named("5f607182-93a4-4b5c-9e6f-7a8b9cadbec5", "Shut", { state: "lost" });
+    const loading = named("60718293-a4b5-4c6d-af70-8b9cadbecfd6", "Slow", { shown: false });
+    const libraries = targetsOf([own, lakes, reader, lost, loading], lakes);
+    expect(libraries.map(({ library }) => library)).toEqual([home]);
+  });
+
+  test("tell the own library from a group of the same name, and groups of one name apart", () => {
+    expect(targetsOf([own, twin, rivers, others, lakes], lakes)).toEqual([
+      { library: home, name: "My library", about: "Your own library" },
+      { library: twin.library, name: "My library", about: "Group" },
+      { library: rivers.library, name: "Rivers", about: "Group 6f7a81" },
+      { library: others.library, name: "Rivers", about: "Group 7a8b92" },
+    ]);
+  });
+});
+
 describe("what the list says about a library", () => {
   test("is the role in a group and what the user may not do", () => {
     expect(aboutOf(row(team()))).toBe("Owner");
@@ -79,6 +107,20 @@ describe("what the list says about a library", () => {
     const reader = row(team(), {}, { role: "member", write: false });
     expect(aboutOf(reader)).toBe("Member, read only");
     expect(aboutOf(own)).toBeNull();
+  });
+
+  test("tells groups of one name apart where a copy can go, as the dialog does", () => {
+    const named = (library: string, name: string) =>
+      row(team({ name, library: library as LibraryId }), { library: library as LibraryId });
+    const rivers = named("1b2c3d4e-5f60-4718-9a2b-3c4d5e6f7a81", "Rivers");
+    const others = named("2c3d4e5f-6071-4829-ab3c-4d5e6f7a8b92", "Rivers");
+    const lakes = named("3d4e5f60-7182-493a-bc4d-5e6f7a8b9ca3", "Lakes");
+    const rows = [own, rivers, others, lakes];
+    expect(aboutOf(rivers, rows, lakes)).toBe("Owner, group 6f7a81");
+    expect(aboutOf(others, rows, lakes)).toBe("Owner, group 7a8b92");
+    expect(aboutOf(lakes, rows, lakes)).toBe("Owner");
+    expect(aboutOf(rivers, rows, others)).toBe("Owner");
+    expect(aboutOf(own, rows, lakes)).toBeNull();
   });
 
   test("is the state of a library that is stopped or loads", () => {

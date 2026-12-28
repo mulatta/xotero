@@ -111,6 +111,11 @@ async function digestOf(body: Body, each: (piece: Piece) => void = () => {}): Pr
   return { sha256: hex(hash.digest()), size } as StoredBytes;
 }
 
+export async function isWhole(bytes: Bytes, sha256: Sha256): Promise<boolean> {
+  const file = await bytes.get(sha256);
+  return file !== null && (await digestOf(file.stream())).sha256 === sha256;
+}
+
 function memoryBytes(): Bytes {
   const files = new Map<Sha256, Blob>();
   const keep = async (body: Body, expected?: Sha256) => {

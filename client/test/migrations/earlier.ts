@@ -10,3 +10,7 @@ insert into search select copy, record, coalesce(title_key, '') from entry;
 drop index entry_parent;
 create index entry_parent on entry(copy, parent) where parent is not null;
 `;
+
+export const beforeCut = `
+alter table copy drop column cut;
+`;

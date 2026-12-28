@@ -79,6 +79,7 @@ export const texts = {
     libraries: "Libraries",
     personal: "My library",
     group: (id: string) => `Group ${id}`,
+    copied: { personal: "Your own library", group: "Group" },
     loading: (share: number | null) =>
       share === null ? "Loading" : `Loading, ${Math.floor(share * 100)}%`,
     halted: "Stopped",

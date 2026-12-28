@@ -10,6 +10,7 @@ export function openRoom({ db, isDone, tell, tellState }: Store, bytes: Bytes) {
   let writers = 0;
   let cleaning: Promise<void> | null = null;
   let hasStrays = true;
+  const held = new Map<Sha256, number>();
 
   const noteFull = (failure: unknown) => {
     if (!isFull(failure)) {
@@ -101,13 +102,27 @@ export function openRoom({ db, isDone, tell, tellState }: Store, bytes: Bytes) {
     } catch (failure) {
       const opened =
         writers === 1 && isFull(failure) && !isDone()
-          ? db.look((look) => oldestOpened(look, size))
+          ? db.look((look) => oldestOpened(look, size, [...held.keys()]))
           : [];
       if (opened.length === 0) {
         throw failure;
       }
       await holdingWriters(() => dropOpened(opened));
       return work();
+    }
+  };
+
+  const hold = (sha256: Sha256) => {
+    held.set(sha256, (held.get(sha256) ?? 0) + 1);
+  };
+  const letGo = (files: readonly Sha256[]) => {
+    for (const sha256 of files) {
+      const left = (held.get(sha256) ?? 1) - 1;
+      if (left === 0) {
+        held.delete(sha256);
+      } else {
+        held.set(sha256, left);
+      }
     }
   };
 
@@ -124,6 +139,8 @@ export function openRoom({ db, isDone, tell, tellState }: Store, bytes: Bytes) {
     clean,
     writing,
     withRoom,
+    hold,
+    letGo,
     noteStrays: () => {
       hasStrays = true;
     },

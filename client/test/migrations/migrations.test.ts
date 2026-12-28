@@ -9,7 +9,7 @@ import type { DeviceMs } from "../../src/core/time.ts";
 import { project } from "../../src/core/view.ts";
 import { Killed, type TestDriver, testDriver } from "../driver.ts";
 import { commandId, known, record, states } from "../rows.ts";
-import { earlier as tablesBefore } from "./earlier.ts";
+import { beforeCut, earlier as beforeSearch } from "./earlier.ts";
 import { next } from "./next.ts";
 
 const stored = import.meta.glob<string>("./*.sql", {
@@ -118,7 +118,10 @@ describe("the step after the present schema", () => {
   });
 });
 
-describe("a copy that an earlier build of the first schema made", () => {
+describe.each([
+  ["before the index of the search", beforeSearch],
+  ["before a copy knew that its last page ended before the head", beforeCut],
+])("a copy that an earlier build of the first schema made %s", (_, tablesBefore) => {
   const earlier = () => {
     const driver = restored(known(versions.find(({ version }) => version === 1)).sql);
     driver.exec(tablesBefore);

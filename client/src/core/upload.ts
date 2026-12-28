@@ -105,7 +105,6 @@ const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const SHOWN_AFTER = 3;
 const READS = 8;
-const LONGEST_NAME = limits.nameBytes / 4;
 const PDF = "application/pdf";
 
 const goesOn: Heard = { then: "go on", held: null };
@@ -151,8 +150,24 @@ function putOff(tx: Tx, row: Row, cause: string, now: ServerMs): Heard {
   return goesOn;
 }
 
-const name = (given: string) =>
-  [...given.toWellFormed().replace(/\p{Cc}/gu, "_")].slice(0, LONGEST_NAME).join("") || "file";
+const utf8Bytes = (char: string) => {
+  const point = char.codePointAt(0) ?? 0;
+  return point < 0x80 ? 1 : point < 0x800 ? 2 : point < 0x10000 ? 3 : 4;
+};
+
+function name(given: string): string {
+  const kept: string[] = [];
+  let used = 0;
+  for (const char of given.toWellFormed().replace(/\p{Cc}/gu, "_")) {
+    used += utf8Bytes(char);
+    if (used > limits.nameBytes) {
+      break;
+    }
+    kept.push(char);
+  }
+  return kept.join("") || "file";
+}
+
 const type = (given: string) =>
   /^[!-~]+$/.test(given) && given.length <= limits.contentTypeBytes
     ? given

@@ -1,6 +1,6 @@
 import type { Group, GroupId, LibraryId, LibraryKind, Role } from "../../api/generated.ts";
 import type { Look } from "../db.ts";
-import { type CopyId, keptJson, uuid } from "../ids.ts";
+import { bytes, type CopyId, keptJson, uuid } from "../ids.ts";
 import { type Id, type Query } from "../question.ts";
 import { type Rights, rightsOf, type Team } from "../rights.ts";
 import type { Skew } from "../time.ts";
@@ -32,27 +32,53 @@ function teams(look: Look): Team[] {
   }));
 }
 
+interface RightsRow {
+  readonly kind: LibraryKind;
+  readonly state: LibraryRow["state"];
+  readonly role: Role | null;
+  readonly write: number;
+  readonly files: number;
+  readonly writeFiles: number;
+}
+
+const rightsColumns = `l.kind, l.state, l.role, l.can_write as write, l.can_read_files as files,
+  l.can_write_files as writeFiles`;
+
+const rightsOfRow = (row: RightsRow): Rights =>
+  rightsOf({
+    kind: row.kind,
+    state: row.state,
+    role: row.role,
+    write: row.write === 1,
+    files: row.files === 1,
+    writeFiles: row.writeFiles === 1,
+  });
+
+export function rightsIn(look: Look, library: LibraryId): Rights | undefined {
+  const row = look.one<RightsRow>(
+    `select ${rightsColumns} from library l where l.uid = ?`,
+    bytes(library),
+  );
+  return row && rightsOfRow(row);
+}
+
 function libraries(look: Look, isListed: boolean): LibraryRow[] {
   const known = teams(look);
   return look
     .all<
-      Pick<LibraryRow, "kind" | "state" | "skew"> & {
-        uid: Id;
-        team: Id | null;
-        role: Role | null;
-        write: number;
-        files: number;
-        writeFiles: number;
-        shown: CopyId | null;
-        lacking: number;
-        current: number;
-        newest: CopyId | null;
-        cursor: number;
-        goal: number | null;
-      }
+      RightsRow &
+        Pick<LibraryRow, "skew"> & {
+          uid: Id;
+          team: Id | null;
+          shown: CopyId | null;
+          lacking: number;
+          current: number;
+          newest: CopyId | null;
+          cursor: number;
+          goal: number | null;
+        }
     >(
-      `select l.uid, l.kind, l.team, l.state, l.skew, l.shown, l.role, l.can_write as write,
-         l.can_read_files as files, l.can_write_files as writeFiles, c.id as newest, c.cursor, c.goal,
+      `select l.uid, l.team, l.skew, l.shown, ${rightsColumns}, c.id as newest, c.cursor, c.goal,
          c.id is l.shown and c.cursor >= l.head as current,
          exists(select 1 from cell t indexed by cell_missing
            where t.copy = l.shown and t.value is null and t.name = 'text') as lacking
@@ -62,21 +88,13 @@ function libraries(look: Look, isListed: boolean): LibraryRow[] {
     .map((row) => {
       const library = uuid<LibraryId>(row.uid);
       const team = known.find((each) => each.library === library) ?? null;
-      const listed = {
-        kind: row.kind,
-        state: row.state,
-        role: row.role,
-        write: row.write === 1,
-        files: row.files === 1,
-        writeFiles: row.writeFiles === 1,
-      };
       return {
         library,
         kind: row.kind,
         group: row.team && uuid<GroupId>(row.team),
         state: row.state,
         team,
-        rights: rightsOf(listed),
+        rights: rightsOfRow(row),
         skew: row.skew,
         shown: row.shown !== null,
         whole: row.shown !== null && row.lacking === 0,

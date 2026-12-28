@@ -15,6 +15,7 @@ import type { Quote } from "../core/quote.ts";
 import type { LibraryRow } from "../core/read/libraries.ts";
 import type { StateAnswer } from "../core/read/state.ts";
 import type { Answer, Question } from "../core/read.ts";
+import { uuid } from "../core/ids.ts";
 import type { Going } from "../core/session.ts";
 import { type DeviceMs, mint, type Skew, serverTime } from "../core/time.ts";
 import { firstMet } from "./builds.ts";
@@ -26,12 +27,14 @@ import type {
   At,
   Attached,
   Build,
+  Carry,
   Found,
   GroupAsk,
   GroupDone,
   Kept,
   Linked,
   Message,
+  Moved,
   Opened,
   Order,
   Quoted,
@@ -55,10 +58,12 @@ import type { Translated, Translation } from "./translation.ts";
 
 export type {
   Attached,
+  Carry,
   Found,
   GroupAsk,
   GroupDone,
   Linked,
+  Moved,
   Opened,
   Quoted,
   Saved,
@@ -78,9 +83,23 @@ export type NotDone = Refused | "failed";
 export interface Client {
   watch<Q extends Question>(question: Q, isCurrent?: boolean): Live<Answer<Q>>;
   newRecord(library: LibraryId): RecordId;
+  copyRecord(
+    from: LibraryId,
+    to: LibraryId,
+    root: RecordId,
+    source: RecordId,
+    generation: number,
+  ): Promise<RecordId>;
   edit(library: LibraryId, drafts: Many<Draft>, settles?: readonly CommandId[]): Promise<Saved>;
   quote(library: LibraryId, quote: Quote): Promise<Quoted>;
   attach(library: LibraryId, attachment: RecordId, base: Base, file: File): Promise<Attached>;
+  copy(
+    from: LibraryId,
+    to: LibraryId,
+    drafts: Many<Draft>,
+    files: readonly Omit<Carry, "upload">[],
+  ): Promise<Moved>;
+  saving<T>(work: Promise<T>): Promise<T>;
   file(which: Which, pin?: boolean): Promise<Opened>;
   link(library: LibraryId, attachment: RecordId, sha256: Sha256): Promise<Linked>;
   unpin(library: LibraryId, attachment: RecordId): Promise<NotDone | null>;
@@ -229,7 +248,7 @@ export async function open(
     if (why === "signing out" || why === "deleted by order") {
       failAll(over, "leave");
     } else if (why === "another build") {
-      failAll(over, "edit", "quote", "attach");
+      failAll(over, "edit", "quote", "attach", "copy", "confirm");
     } else {
       close(over);
     }
@@ -585,6 +604,15 @@ export async function open(
   return {
     watch,
     newRecord: (library) => mintFor<RecordId>(library),
+    copyRecord: async (from, to, root, source, generation) => {
+      const named = new TextEncoder().encode(
+        `xotero copy\0${from}\0${to}\0${root}\0${source}\0${generation}`,
+      );
+      const id = new Uint8Array(await crypto.subtle.digest("SHA-256", named)).slice(0, 16);
+      id[6] = ((id[6] ?? 0) & 0x0f) | 0x80;
+      id[8] = ((id[8] ?? 0) & 0x3f) | 0x80;
+      return uuid<RecordId>(id);
+    },
     edit: (library, drafts, settles = []) => {
       const given = structuredClone({ drafts, settles });
       const saving = (lastEdits.get(library) ?? Promise.resolve()).then(async () => {
@@ -620,6 +648,32 @@ export async function open(
       );
       return counted(attaching.catch(whyOver));
     },
+    copy: (from, to, drafts, files) => {
+      const given = structuredClone({ drafts, files });
+      const copying = (lastEdits.get(to) ?? Promise.resolve()).then(async () => {
+        await untilTimed(to);
+        const named = given.drafts.map((draft) => ({ ...draft, id: mintFor<CommandId>(to) }));
+        const carried = given.files.map((one) => ({ ...one, upload: crypto.randomUUID() }));
+        const asked = { library: to, from, drafts: named as Many<Drafted>, files: carried };
+        const commands = named.map(({ id }) => id);
+        for (;;) {
+          const prepared = await request("copy", asked);
+          if (prepared !== "prepared") {
+            return prepared;
+          }
+          const confirmed = await request("confirm", { library: to, commands });
+          if (confirmed !== "not prepared") {
+            return confirmed;
+          }
+        }
+      });
+      lastEdits.set(
+        to,
+        copying.catch(() => {}),
+      );
+      return counted(copying.catch(whyOver));
+    },
+    saving: counted,
     file: (which, pin = false) =>
       request("file", { which, pin }).catch((failure) => ({ file: null, why: whyNot(failure) })),
     link: (library, attachment, sha256) =>

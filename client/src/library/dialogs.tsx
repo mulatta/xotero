@@ -18,6 +18,7 @@ import { useAnswer } from "../ui/live.ts";
 import { shared } from "../ui/texts.ts";
 import { textsOf } from "../ui/typing.ts";
 import { useLast } from "./ask.ts";
+import type { Target } from "./copying.ts";
 import { useDesk } from "./desk.ts";
 import {
   type Changed,
@@ -521,6 +522,48 @@ export function PickCollection({
     >
       <Options
         label={texts.ask.filter}
+        options={options}
+        chosen={chosen}
+        onChoose={setChosen}
+        words={words}
+        onWords={(next) => {
+          setWords(next);
+          setChosen(0);
+        }}
+      />
+    </FormDialog>
+  );
+}
+
+export function PickLibrary({
+  rows,
+  onPick,
+}: {
+  rows: readonly Target[];
+  onPick: (target: Target) => Promise<unknown>;
+}) {
+  const { copy } = texts;
+  const [words, setWords] = useState("");
+  const [chosen, setChosen] = useState(0);
+  const wanted = words.toLocaleLowerCase();
+  const options = rows
+    .filter(({ name }) => name.toLocaleLowerCase().includes(wanted))
+    .map((row) => ({ value: row, text: row.name, about: row.about }));
+  const option = options[chosen];
+  return (
+    <FormDialog
+      title={copy.act}
+      confirm={copy.confirm}
+      isReady={option !== undefined}
+      onConfirm={async () => {
+        if (option !== undefined) {
+          await onPick(option.value);
+        }
+        return null;
+      }}
+    >
+      <Options
+        label={copy.filter}
         options={options}
         chosen={chosen}
         onChoose={setChosen}

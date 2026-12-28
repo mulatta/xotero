@@ -111,6 +111,10 @@ const names = [
   "a tag that reads once",
   "a filing that is refused",
   "the one picked row that is left",
+  "a duplicate of an item",
+  "a copy without the box",
+  "a copy of the rows that the list shows",
+  "a menu and a copy that wait for the list",
 
   "parts that were never opened",
   "files that a device does not keep",
@@ -9185,6 +9189,566 @@ async function nameNotTaken(at: Trial): Promise<void> {
   );
 }
 
+async function copiedWithoutTheBox(at: Trial): Promise<void> {
+  const owner = `${at.user}owner`;
+  await server.addUser(owner);
+  await group(owner, at.user, { libraryEditing: "members", fileEditing: "members" });
+  const { send } = await program(at.user);
+  await send({ type: "item.create", item: newId(), values: { type: "book", title: "Plain" } });
+  const [device] = at.devices as [Device];
+  await device.launch();
+  const tab = await device.newTab();
+  await device.signIn(tab, at.user, false);
+  await lineOf(tab, "Plain").waitFor();
+  await tab.locator(".library > input[type=file]").setInputFiles([
+    {
+      name: "Rivers.pdf",
+      mimeType: "application/pdf",
+      buffer: Buffer.from(pdf([line("A river")])),
+    },
+  ]);
+  await lineOf(tab, "Rivers.pdf").waitFor();
+  await synced(tab);
+  const copy = async (title: string) => {
+    await lineOf(tab, title).click({ button: "right" });
+    await choose(tab, "Copy to library");
+    await tab.getByRole("dialog").getByRole("button", { name: "Copy", exact: true }).click();
+  };
+  const plain = `select count(*) from cells where field = 'title' and value = '"Plain"'`;
+  await lineOf(tab, "Plain").click();
+  await lineOf(tab, "Rivers.pdf").click({ modifiers: ["Shift"] });
+  await copy("Rivers.pdf");
+  await tab
+    .getByText(
+      "This tab keeps files only while it is open, so it copies none. Sign in with “Remember this device” to copy files.",
+    )
+    .waitFor();
+  await at.picture(tab, "copy-without-the-box");
+  at.equal(
+    await server.sql(plain),
+    "1",
+    "a tab without the box copies nothing of a selection with a file",
+  );
+  await select(tab, "Plain");
+  await copy("Plain");
+  await tab.getByText("1 entry copied to Group of the trial.").waitFor();
+  await synced(tab);
+  at.equal(await server.sql(plain), "2", "a tab without the box copies an entry without a file");
+}
+
+async function copiedAsShown(at: Trial): Promise<void> {
+  const owner = `${at.user}owner`;
+  await server.addUser(owner);
+  await group(owner, at.user, { libraryEditing: "members", fileEditing: "members" });
+  const theirs = await server.sql(
+    `select g.library_id from groups g cross join users u
+     where u.id = g.owner_user_id and u.username = '${owner}'`,
+  );
+  const { send, library } = await program(at.user);
+  const shelf = newId<RecordId>();
+  const [gamma, yew] = [newId<RecordId>(), newId<RecordId>()];
+  await send(
+    { type: "collection.create", collection: shelf, parent: null, values: { name: "Shelf" } },
+    { type: "item.create", item: gamma, values: { type: "book", title: "Gamma" } },
+    { type: "item.create", item: yew, values: { type: "book", title: "Yew" } },
+  );
+  await (await program(at.user, "group")).send({
+    type: "item.create",
+    item: gamma,
+    values: { type: "book", title: "Gamma" },
+  });
+  const tab = await at.device(0).open(at.user);
+  await synced(tab);
+  await select(tab, "Gamma");
+  await paneOf(tab)
+    .locator("input[type=file]")
+    .setInputFiles([paper("Private.pdf", "The word is private")]);
+  await synced(tab);
+  const pane = paneOf(tab);
+  const status = () =>
+    tab.locator('.status [role="status"]').evaluate((element) => element.textContent);
+  const menu = async () => {
+    await tab.getByRole("menu").waitFor();
+    return tab.getByRole("menuitem").allInnerTexts();
+  };
+  const actions = ["Duplicate", "Copy to library", "Add to collection", "Move to the trash"];
+  const target = tab
+    .getByRole("navigation", { name: "Libraries" })
+    .getByRole("button", { name: /^Group of the trial/ });
+  const titlesThere = () =>
+    server.sql(
+      `select string_agg(value, ' ' order by value collate "C") from cells
+       where library_id = '${theirs}' and field = 'title'`,
+    );
+
+  const filed = async (present: boolean) =>
+    send({
+      ...{ type: "item.collect", item: gamma, collection: shelf, present },
+      base: await cellOf(gamma, `collection:${shelf}`),
+    });
+  const hidden = async () => {
+    await shows(tab, "Gamma", "Yew");
+    await lineOf(tab, "Gamma").click();
+    await lineOf(tab, "Yew").click({ modifiers: ["Control"] });
+    await pane.getByText("2 entries selected").waitFor();
+    await filed(true);
+    await shows(tab, "Yew");
+    await at.becomesEqual(
+      async () => [
+        await selectedOf(tab),
+        await pane.getByLabel("Title", { exact: true }).inputValue(),
+      ],
+      [["Yew"], "Yew"],
+      "a picked row that leaves the list leaves the entry beside it",
+      "look",
+    );
+  };
+  const again = async () => {
+    await filed(false);
+    await hidden();
+  };
+
+  await press(tab, "Unfiled");
+  await hidden();
+  const elsewhere = {
+    library: theirs,
+    scope: "all",
+    tags: [],
+    match: "",
+    sort: "title",
+    down: false,
+  };
+  await target.evaluate(
+    (element, data) => {
+      const moved = new DataTransfer();
+      moved.setData("application/x-xotero-records", data);
+      for (const type of ["dragenter", "dragover", "drop"]) {
+        element.dispatchEvent(
+          new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: moved }),
+        );
+      }
+    },
+    JSON.stringify({ records: [gamma], order: elsewhere }),
+  );
+  await sleep(2_000);
+  at.equal(
+    /copied|there already/.test((await status()) ?? ""),
+    false,
+    "a drop of rows that the list of another library holds copies nothing",
+  );
+  await synced(tab);
+  at.equal(
+    await titlesThere(),
+    '"Gamma"',
+    "a drop of the group's row with the id of a personal entry adds nothing to the group",
+  );
+  at.equal(
+    await server.sql(`select count(*) from files where library_id = '${theirs}'`),
+    "0",
+    "a drop of the group's row with the id of a personal entry sends no file of that entry",
+  );
+
+  await gridOf(tab).focus();
+  await tab.keyboard.press("Shift+F10");
+  at.equal(
+    await menu(),
+    actions,
+    "the key Menu offers Duplicate for the one item that the list shows",
+  );
+  await tab.keyboard.press("Escape");
+  await tab.getByRole("menu").waitFor({ state: "detached" });
+  await lineOf(tab, "Yew").click({ button: "right" });
+  at.equal(await menu(), actions, "the menu of the one item that the list shows offers Duplicate");
+  await choose(tab, "Copy to library");
+  await tab.getByRole("dialog").getByRole("button", { name: "Copy", exact: true }).click();
+  await at.becomesEqual(
+    status,
+    "1 entry copied to Group of the trial.",
+    "the menu copies the row that the list shows",
+  );
+  await synced(tab);
+  at.equal(await titlesThere(), '"Gamma" "Yew"', "the group gets no entry that left the list");
+  at.equal(
+    await server.sql(`select count(*) from files where library_id = '${theirs}'`),
+    "0",
+    "the file of an entry that left the list stays behind",
+  );
+
+  await again();
+  await lineOf(tab, "Yew").dragTo(target);
+  await at.becomesEqual(
+    status,
+    "1 entry was there already.",
+    "a drop copies the rows that the list showed when the drag began",
+  );
+  await synced(tab);
+  at.equal(await titlesThere(), '"Gamma" "Yew"', "a drop brings no entry that left the list");
+
+  await again();
+  await gridOf(tab).focus();
+  await tab.keyboard.press("Shift+F10");
+  await choose(tab, "Duplicate");
+  await until("the title of the duplicate in edit", () => focusIsAt(tab, "Title"));
+  at.equal(
+    await pane.getByLabel("Title", { exact: true }).first().inputValue(),
+    "Yew",
+    "Duplicate copies the one item that the list shows",
+  );
+  await write(tab, "Title", "Yew 2");
+  await shows(tab, "Yew", "Yew 2");
+  await synced(tab);
+  at.equal(
+    await server.sql(
+      `select string_agg(value, ' ' order by value collate "C") from cells
+       where library_id = '${library}' and field = 'title' and value <> '"Private.pdf"'`,
+    ),
+    '"Gamma" "Yew 2" "Yew"',
+    "Duplicate makes one item and none of the row that left the list",
+  );
+}
+
+const holdAsked = (tab: Tab, ask: "chosen" | "place", record: RecordId | null) =>
+  tab.evaluate(
+    ([ask, record]) => {
+      type Held = { ask: string; record: string | null; asked: number; sends: (() => void)[] };
+      const at = window as unknown as { held?: Held };
+      if (at.held === undefined) {
+        const held: Held = { ask, record: null, asked: 0, sends: [] };
+        at.held = held;
+        const real = BroadcastChannel.prototype.postMessage;
+        BroadcastChannel.prototype.postMessage = function (this: BroadcastChannel, message) {
+          const question =
+            message?.is === "asked" && message.ask?.do === "ask" && message.ask.question;
+          const isHeld =
+            question?.ask === held.ask &&
+            held.record !== null &&
+            (question.record === held.record || question.records?.includes(held.record));
+          if (isHeld) {
+            held.asked += 1;
+            held.sends.push(() => Reflect.apply(real, this, [message]));
+            return;
+          }
+          Reflect.apply(real, this, [message]);
+        };
+      }
+      at.held.ask = ask;
+      at.held.record = record;
+      if (record === null) {
+        for (const send of at.held.sends.splice(0)) {
+          send();
+        }
+      }
+    },
+    [ask, record] as const,
+  );
+
+const askedHeld = (tab: Tab) =>
+  tab.evaluate(() => (window as unknown as { held?: { asked: number } }).held?.asked ?? 0);
+
+async function copiedLate(at: Trial): Promise<void> {
+  const owner = `${at.user}owner`;
+  await server.addUser(owner);
+  await group(owner, at.user, { libraryEditing: "members", fileEditing: "members" });
+  const theirs = await server.sql(
+    `select g.library_id from groups g cross join users u
+     where u.id = g.owner_user_id and u.username = '${owner}'`,
+  );
+  const { send } = await program(at.user);
+  const [first, second, alpha, two] = [
+    newId<RecordId>(),
+    newId<RecordId>(),
+    newId<RecordId>(),
+    newId<RecordId>(),
+  ];
+  await send(
+    { type: "collection.create", collection: first, parent: null, values: { name: "First" } },
+    { type: "collection.create", collection: second, parent: null, values: { name: "Second" } },
+    { type: "item.create", item: alpha, values: { type: "book", title: "Alpha" } },
+    { type: "item.collect", item: alpha, collection: first, present: true, base: null },
+    { type: "item.create", item: two, values: { type: "book", title: "Beta Two" } },
+    { type: "item.collect", item: two, collection: second, present: true, base: null },
+  );
+  const tab = await at.device(0).open(at.user);
+  await synced(tab);
+  await shelfOf(tab, "Second").click();
+  await select(tab, "Beta Two");
+  await paneOf(tab)
+    .locator("input[type=file]")
+    .setInputFiles([paper("Two.pdf", "The word is weir")]);
+  await synced(tab);
+  const status = () =>
+    tab.locator('.status [role="status"]').evaluate((element) => element.textContent);
+  const target = tab
+    .getByRole("navigation", { name: "Libraries" })
+    .getByRole("button", { name: /^Group of the trial/ });
+  const there = async () => [
+    await server.sql(
+      `select string_agg(value, ' ' order by value collate "C") from cells
+       where library_id = '${theirs}' and field = 'title'`,
+    ),
+    await server.sql(`select count(*) from files where library_id = '${theirs}'`),
+  ];
+
+  await shelfOf(tab, "First").click();
+  await select(tab, "Alpha");
+  await shelfOf(tab, "Second").click();
+  await shows(tab, "Beta Two");
+  await holdAsked(tab, "chosen", two);
+  await lineOf(tab, "Beta Two").click({ button: "right" });
+  await until("the menu asks which rows it acts on", async () => (await askedHeld(tab)) > 0);
+  const backToAlpha = async (about: string) => {
+    await tab.goBack();
+    await isShown(at, tab, about, { list: "First", selected: ["Alpha"] });
+  };
+  await backToAlpha("Back while the menu waits shows Alpha in First");
+  await holdAsked(tab, "chosen", null);
+  await sleep(1_000);
+  at.equal(
+    await tab.getByRole("menu").count(),
+    0,
+    "a menu whose answer comes after Back does not open",
+  );
+  const byKey = async (meanwhile: () => Promise<void>, about: string) => {
+    await shelfOf(tab, "Second").click();
+    await shows(tab, "Beta Two");
+    await select(tab, "Beta Two");
+    await gridOf(tab).focus();
+    const asked = await askedHeld(tab);
+    await holdAsked(tab, "place", two);
+    await tab.keyboard.press("Shift+F10");
+    await until(
+      "the key Menu asks whether the list holds its row",
+      async () => (await askedHeld(tab)) > asked,
+    );
+    await meanwhile();
+    await holdAsked(tab, "place", null);
+    await sleep(1_000);
+    at.equal(await tab.getByRole("menu").count(), 0, about);
+  };
+  await byKey(
+    () => backToAlpha("Back while the key Menu waits shows Alpha in First"),
+    "a menu of the key Menu whose answer comes after Back does not open",
+  );
+  await byKey(
+    () => lineOf(tab, "Beta Two").click(),
+    "a menu of the key Menu whose answer comes after a click does not open",
+  );
+  await sleep(2_000);
+  at.equal(
+    await there(),
+    ["", "0"],
+    "Back or a click before the menu copies nothing into the group",
+  );
+
+  await shelfOf(tab, "Second").click();
+  await shows(tab, "Beta Two");
+  await select(tab, "Beta Two");
+  const before = await askedHeld(tab);
+  await holdAsked(tab, "chosen", two);
+  await lineOf(tab, "Beta Two").dragTo(target);
+  await until("the drop asks which rows it copies", async () => (await askedHeld(tab)) > before);
+  at.equal(
+    await mayClose(tab),
+    false,
+    "the tab warns before it closes while a drop reads its rows",
+  );
+  await holdAsked(tab, "chosen", null);
+  await at.becomesEqual(status, "1 entry copied to Group of the trial.", "the drop copies");
+  await synced(tab);
+  at.equal(await there(), ['"Beta Two" "Two.pdf"', "1"], "the drop brings Beta Two and its file");
+
+  await at.becomes(
+    () => mayClose(tab),
+    (is) => is,
+    "the tab closes freely after the copy",
+  );
+  await lineOf(tab, "Beta Two").click({ button: "right" });
+  await tab.getByRole("menu").waitFor();
+  const asked = await askedHeld(tab);
+  await holdAsked(tab, "chosen", two);
+  await choose(tab, "Copy to library");
+  await until("the choice asks which rows it copies", async () => (await askedHeld(tab)) > asked);
+  await tab.getByRole("dialog").getByRole("button", { name: "Copy", exact: true }).click();
+  await sleep(500);
+  at.equal(
+    await mayClose(tab),
+    false,
+    "the tab warns before it closes from the confirmation of a copy while it reads its rows",
+  );
+  await holdAsked(tab, "chosen", null);
+  await at.becomesEqual(status, "1 entry was there already.", "the confirmed copy finds its copy");
+  await tab.getByRole("dialog").waitFor({ state: "detached" });
+}
+
+async function duplicated(at: Trial): Promise<void> {
+  const { send, library } = await program(at.user);
+  const [alpha, other, shelf] = [newId<RecordId>(), newId<RecordId>(), newId<RecordId>()];
+  const creators = [{ role: "author" as const, family: "Verrin", given: "Ada" }];
+  await send(
+    { type: "collection.create", collection: shelf, parent: null, values: { name: "Shelf" } },
+    { type: "item.create", item: alpha, values: { type: "book", title: "Alpha", creators } },
+    { type: "item.create", item: other, values: { type: "book", title: "Other" } },
+    { type: "item.tag", item: alpha, tag: "river", present: true, base: null },
+    { type: "item.collect", item: alpha, collection: shelf, present: true, base: null },
+    { type: "item.link", item: alpha, other, present: true, base: null },
+    { type: "note.create", note: newId(), parent: alpha, values: { text: "<p>Below</p>" } },
+    { type: "note.create", note: newId(), parent: null, values: { text: "<p>Loose</p>" } },
+  );
+  const tab = await at.device(0).open(at.user);
+  await synced(tab);
+  await shows(tab, "Alpha", "Loose", "Other");
+  const menuAt = async (title: string) => {
+    await lineOf(tab, title).click({ button: "right" });
+    await tab.getByRole("menu").waitFor();
+    const said = await tab.getByRole("menuitem").allInnerTexts();
+    await tab.keyboard.press("Escape");
+    await tab.getByRole("menu").waitFor({ state: "detached" });
+    return said;
+  };
+  at.equal(
+    await menuAt("Loose"),
+    ["Add to collection", "Move to the trash"],
+    "the menu of a note has no Duplicate",
+  );
+  await lineOf(tab, "Other").click();
+  await lineOf(tab, "Alpha").click({ modifiers: ["Shift"] });
+  at.equal(
+    await menuAt("Alpha"),
+    ["Add to collection", "Move to the trash"],
+    "the menu of two items has no Duplicate",
+  );
+  at.equal(
+    await tab
+      .getByRole("toolbar", { name: "Actions for the selection", exact: true })
+      .getByRole("button")
+      .allInnerTexts(),
+    ["Add to collection", ""],
+    "the bar above the list keeps its actions",
+  );
+  await select(tab, "Alpha");
+  await lineOf(tab, "Alpha").click({ button: "right" });
+  await choose(tab, "Duplicate");
+  await until("the title of the duplicate in edit", () => focusIsAt(tab, "Title"));
+  at.equal(
+    await paneOf(tab).getByLabel("Title", { exact: true }).first().inputValue(),
+    "Alpha",
+    "the duplicate opens with the title of the original in edit",
+  );
+  await at.picture(tab, "duplicate-title");
+  await write(tab, "Title", "Alpha 2");
+  await shows(tab, "Alpha", "Alpha 2", "Loose", "Other");
+  await synced(tab);
+  const idOf = (title: string) =>
+    server.sql(`select record_id from cells where field = 'title' and value = '"${title}"'`);
+  const second = await idOf("Alpha 2");
+  const cellsOf = async (record: string) =>
+    (
+      await server.sql(
+        `select field || '=' || value from cells where record_id = '${record}'
+         and field not in ('purged', 'trashed', 'title') order by field`,
+      )
+    ).split("\n");
+  at.equal(
+    await cellsOf(second),
+    [`creators=${JSON.stringify(creators)}`, "tag:river=true", 'type="book"'],
+    "the duplicate has the fields, creators and tags, and no collection outside one",
+  );
+  at.equal(
+    await server.sql(`select count(*) from cells where field = 'parent' and value = '"${second}"'`),
+    "0",
+    "the duplicate has no notes",
+  );
+  at.equal(
+    await server.sql(
+      `select count(*) from cells where value = 'true' and (
+         (record_id = '${second}' and field = 'link:${other}')
+         or (record_id = '${other}' and field = 'link:${second}'))`,
+    ),
+    "1",
+    "the duplicate is related to the items of the original",
+  );
+
+  await shelfOf(tab, "Shelf").click();
+  await shows(tab, "Alpha");
+  await gridOf(tab).focus();
+  await tab.keyboard.press("Home");
+  await tab.keyboard.press("Shift+F10");
+  await choose(tab, "Duplicate");
+  await until("the title of the second duplicate in edit", () => focusIsAt(tab, "Title"));
+  await write(tab, "Title", "Alpha 3");
+  await shows(tab, "Alpha", "Alpha 3");
+  await synced(tab);
+  const third = await idOf("Alpha 3");
+  at.equal(
+    await server.sql(
+      `select count(*) from cells where record_id = '${third}' and field = 'collection:${shelf}'`,
+    ),
+    "1",
+    "a duplicate in a collection is in that collection",
+  );
+
+  await select(tab, "Alpha");
+  await paneOf(tab)
+    .locator("input[type=file]")
+    .setInputFiles([paper("Paper.pdf", "The word is estuary")]);
+  await synced(tab);
+  const to = await programOf(at.user);
+  await until(
+    "the text of the file at the server",
+    async () => {
+      const found = await call(to, "search", { params: { library }, query: { q: "estuary" } });
+      return found.ok && found.answer.attachments.length === 1;
+    },
+    "sync",
+  );
+  await searchOf(tab).fill("estuary");
+  await press(tab, "Search in files");
+  await tab.getByRole("heading", { name: "1 entry with “estuary” in a file" }).waitFor();
+  await lineOf(tab, "Alpha").click({ button: "right" });
+  await choose(tab, "Duplicate");
+  await until("the title of the duplicate of a found entry in edit", () => focusIsAt(tab, "Title"));
+  await write(tab, "Title", "Alpha 4");
+  await tab.getByRole("heading", { name: "All entries" }).waitFor();
+  await shows(tab, "Alpha", "Alpha 2", "Alpha 3", "Alpha 4", "Loose", "Other");
+  at.equal(
+    await selectedOf(tab),
+    ["Alpha 4"],
+    "a duplicate made among the results of a search in files is shown among all entries",
+  );
+
+  await select(tab, "Other");
+  await paneOf(tab)
+    .locator("input[type=file]")
+    .setInputFiles([paper("Other.pdf", "The word is lagoon")]);
+  await synced(tab);
+  await until(
+    "the text of the second file at the server",
+    async () => {
+      const found = await call(to, "search", { params: { library }, query: { q: "lagoon" } });
+      return found.ok && found.answer.attachments.length === 1;
+    },
+    "sync",
+  );
+  await press(tab, "Unfiled");
+  await tab.getByRole("heading", { name: "Unfiled" }).waitFor();
+  await searchOf(tab).fill("lagoon");
+  await press(tab, "Search in files");
+  await tab.getByRole("heading", { name: "1 entry with “lagoon” in a file" }).waitFor();
+  await lineOf(tab, "Other").click({ button: "right" });
+  await choose(tab, "Duplicate");
+  await until("the title of the duplicate of an unfiled entry in edit", () =>
+    focusIsAt(tab, "Title"),
+  );
+  await write(tab, "Title", "Other 2");
+  await tab.getByRole("heading", { name: "Unfiled" }).waitFor();
+  await lineOf(tab, "Other 2").waitFor();
+  at.equal(
+    await selectedOf(tab),
+    ["Other 2"],
+    "a duplicate made in a search in files of Unfiled is shown in Unfiled",
+  );
+}
+
 const scenarios: Partial<Record<Name, (at: Trial) => Promise<void>>> = {
   "the scope, online": scope(true),
   "the scope, offline": scope(false),
@@ -9244,6 +9808,10 @@ const scenarios: Partial<Record<Name, (at: Trial) => Promise<void>>> = {
   "a tag that reads once": tagReadOnce,
   "a filing that is refused": refusedFiling,
   "the one picked row that is left": soleRowLeft,
+  "a duplicate of an item": duplicated,
+  "a copy without the box": copiedWithoutTheBox,
+  "a copy of the rows that the list shows": copiedAsShown,
+  "a menu and a copy that wait for the list": copiedLate,
   "parts that were never opened": neverOpened,
   "files that a device does not keep": notKept,
   // Only Chromium lets a trial set the space of a site.

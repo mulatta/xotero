@@ -10,11 +10,13 @@ import {
   type RecordId,
   type Rule,
   type Sha256,
+  type StoredFile,
   type Tokens,
   type UserId,
 } from "../api/generated.ts";
 import type { Base, Drafted, Many } from "../core/command.ts";
 import type { Creation } from "../core/copy.ts";
+import { copyInto, type Refusal } from "../core/copying.ts";
 import {
   type Committed,
   type Db,
@@ -26,8 +28,16 @@ import {
   type Tx,
 } from "../core/db.ts";
 import type { Keeping } from "../core/file.ts";
-import { bytes, type LocalUpload } from "../core/ids.ts";
-import { add, BrokenDraft, dismiss, type Fate, retryAside, serverBuild } from "../core/log.ts";
+import { bytes, type LocalLibrary, type LocalUpload } from "../core/ids.ts";
+import {
+  add,
+  BrokenDraft,
+  dismiss,
+  type Fate,
+  fatesOf,
+  retryAside,
+  serverBuild,
+} from "../core/log.ts";
 import type { Orders } from "../core/question.ts";
 import { type Quote, quote, type Unmet } from "../core/quote.ts";
 import { type Answer, answer, concerns, type Question } from "../core/read.ts";
@@ -120,6 +130,21 @@ export type Opened =
         | Refused;
     };
 
+type Unopened = Extract<Opened, { file: null }>["why"];
+
+export interface Carry {
+  readonly upload: string;
+  readonly attachment: RecordId;
+  readonly source: RecordId;
+  readonly file: StoredFile;
+}
+
+export type Moved =
+  | Saved
+  | { readonly saved: false; readonly why: "not stored" }
+  | ({ readonly saved: false } & Refusal)
+  | { readonly saved: false; readonly why: Unopened; readonly source: RecordId };
+
 export type Linked =
   | { readonly url: string }
   | {
@@ -185,7 +210,6 @@ export interface Asks {
   file: { which: Which; pin: boolean };
   link: { library: LibraryId; attachment: RecordId; sha256: Sha256 };
   unpin: { library: LibraryId; attachment: RecordId };
-  keep: Keeping;
   search: { library: LibraryId; words: string };
   translate: { [R in Translation]: { route: R; request: Calls[R]["request"] } }[Translation];
   group: { change: GroupAsk };
@@ -194,6 +218,9 @@ export interface Asks {
   losses: Record<never, never>;
   leave: { accepted: Parting };
   login: { tokens: Tokens; at: DeviceMs; isChecked: boolean };
+  copy: { library: LibraryId; from: LibraryId; drafts: Many<Drafted>; files: readonly Carry[] };
+  confirm: { library: LibraryId; commands: readonly CommandId[] };
+  keep: Keeping;
 }
 
 export interface Replies {
@@ -201,6 +228,8 @@ export interface Replies {
   edit: Saved;
   quote: Quoted;
   attach: Attached;
+  copy: Moved | "prepared";
+  confirm: Moved | "not prepared";
   file: Opened;
   link: Linked;
   unpin: null;
@@ -493,6 +522,38 @@ function own(place: Place, setting: Setting): Owner {
     storing: () => files.storing,
     stopBeat: () => clearInterval(beats),
   });
+  const stored = <T>(work: (tx: Tx) => T & Now<T>): Committed<T> | Unsaved => {
+    try {
+      return kept(db.change(work));
+    } catch (failure) {
+      if (failure instanceof BrokenDraft) {
+        return { saved: false, why: "broken", id: failure.id, rule: failure.rule };
+      }
+      if (noteFull(failure)) {
+        return { saved: false, why: "disk full" };
+      }
+      throw failure;
+    }
+  };
+  const copied = (
+    library: LibraryId,
+    drafts: Many<Drafted>,
+    filed: readonly RecordId[],
+    also: (tx: Tx, local: LocalLibrary) => void,
+  ): Moved => {
+    const outcome = stored((tx) => {
+      const landed = copyInto(tx, library, drafts, filed);
+      if ("fates" in landed) {
+        also(tx, localOf(tx, library));
+      }
+      return landed;
+    });
+    if ("saved" in outcome) {
+      return outcome;
+    }
+    const { value } = outcome;
+    return "fates" in value ? { saved: true, fates: value.fates } : { saved: false, ...value };
+  };
   const files = openFiles(store, {
     isStored,
     bytes: place.bytes,
@@ -501,6 +562,7 @@ function own(place: Place, setting: Setting): Owner {
     sessions,
     exit,
     answerTo,
+    save: copied,
   });
   const remote = openRemote(store, {
     stop: stop.signal,
@@ -537,6 +599,12 @@ function own(place: Place, setting: Setting): Owner {
         return quoted(stored((tx) => quote(tx, ask.library, ask.id, ask.made, ask.quote)));
       case "attach":
         return files.attached(id, ask);
+      case "copy":
+        return files.copied(ask);
+      case "confirm": {
+        const fates = db.look((look) => fatesOf(look, ask.commands));
+        return fates === null ? files.confirmed(ask) : { saved: true, fates };
+      }
       case "file":
         return files.opened(ask);
       case "link":
@@ -569,20 +637,6 @@ function own(place: Place, setting: Setting): Owner {
         return sessions.loggedIn(ask);
     }
   };
-  const stored = <T>(work: (tx: Tx) => T & Now<T>): Committed<T> | Unsaved => {
-    try {
-      return kept(db.change(work));
-    } catch (failure) {
-      if (failure instanceof BrokenDraft) {
-        return { saved: false, why: "broken", id: failure.id, rule: failure.rule };
-      }
-      if (noteFull(failure)) {
-        return { saved: false, why: "disk full" };
-      }
-      throw failure;
-    }
-  };
-
   const busy = new Set<string>();
   const given = new Map<string, Body>();
   const isKnown = (id: string, ask: Ask) =>
@@ -591,7 +645,9 @@ function own(place: Place, setting: Setting): Owner {
         ? (ask.do === "edit" ? ask.drafts.map(({ id }) => id) : [ask.id]).every(
             (edit) => look.one("select 1 from edit where id = ?", bytes(edit)) !== undefined,
           )
-        : ask.do === "attach" && isChosen(look, id),
+        : ask.do === "attach"
+          ? isChosen(look, id)
+          : ask.do === "confirm" && fatesOf(look, ask.commands) !== null,
     );
   const hear = async ({ id, life, ask, tab, build: from }: Extract<Message, { is: "asked" }>) => {
     if (exit.released && exit.leaving === null) {
@@ -688,7 +744,7 @@ function standIn(post: Post, build: Build): Owner {
       if (from.name !== build.name) {
         return;
       }
-      if (life !== null && (ask.do === "edit" || ask.do === "quote" || ask.do === "attach")) {
+      if (life !== null && ["edit", "quote", "attach", "copy", "confirm"].includes(ask.do)) {
         post({ is: "answered", id, life, reply: { saved: false, why: "disk full" } });
       } else if (life !== null && ask.do === "file") {
         post({ is: "answered", id, life, reply: { file: null, why: "disk full" } });

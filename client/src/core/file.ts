@@ -93,15 +93,17 @@ export function findUnneeded(tx: Tx): Sha256[] {
   );
 }
 
-export function oldestOpened(look: Look, size: number): Sha256[] {
+export function oldestOpened(look: Look, size: number, held: readonly Sha256[] = []): Sha256[] {
   return digests(
     look.all<Digest>(
       `select sha256 from (
          select sha256, size, sum(size) over (order by max(opened), sha256) as freed
-         from file_use join file using(sha256) where not ${uploading}
+         from file_use join file using(sha256)
+         where not ${uploading} and sha256 not in (select unhex(value) from json_each(?2))
          group by sha256 having max(pinned) = 0)
-       where freed - size < ?`,
+       where freed - size < ?1`,
       size,
+      JSON.stringify(held),
     ),
   );
 }

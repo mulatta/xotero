@@ -138,6 +138,7 @@ CREATE TABLE copy(
   cursor int not null default 0 check(cursor >= 0),
   goal int check(goal >= 0),
   bulk int not null check(bulk in (0, 1)),
+  cut int not null default 0 check(cut in (0, 1)),
   check(cursor = 0 or goal is not null)
 ) strict;
 CREATE TABLE account(
@@ -276,15 +277,15 @@ insert into upload values(3, X'01A28DBF63A874D98F1B000000000042', 1, 22, NULL, X
 insert into upload values(4, X'01A28DBF63A874D98F1B000000000043', 1, 22, NULL, X'0404040404040404040404040404040404040404040404040404040404040404', 'stopped.pdf', 'application/pdf', NULL, 'stopped', NULL, NULL, NULL, NULL, 0, 'denied');
 insert into upload values(5, X'01A28DBF63A874D98F1B000000000044', 1, 22, NULL, NULL, 'over.pdf', 'application/pdf', NULL, 'over', NULL, NULL, NULL, NULL, 0, NULL);
 insert into upload values(6, X'01A28DBF63A874D98F1B000000000045', 2, 23, NULL, X'0101010101010101010101010101010101010101010101010101010101010101', 'posting.pdf', 'application/pdf', NULL, 'posting', X'07070707070707070707070707070707', NULL, NULL, NULL, 0, NULL);
-insert into copy values(1, 1, 1, 1, 0, 9, 9, 0);
-insert into copy values(2, 2, 1, 1, 0, 9, 9, 0);
-insert into copy values(3, 3, 1, 1, 0, 9, 9, 0);
-insert into copy values(4, 4, 1, 1, 0, 9, 9, 0);
-insert into copy values(5, 5, 1, 1, 0, 9, 9, 0);
-insert into copy values(6, 1, 2, 1, 0, 9, 9, 0);
-insert into copy values(7, 2, 2, 1, 0, 2, 9, 0);
-insert into copy values(8, 3, 2, 1, 0, 0, NULL, 0);
-insert into copy values(9, 4, 2, 1, 0, 0, NULL, 0);
+insert into copy values(1, 1, 1, 1, 0, 9, 9, 0, 0);
+insert into copy values(2, 2, 1, 1, 0, 9, 9, 0, 0);
+insert into copy values(3, 3, 1, 1, 0, 9, 9, 0, 0);
+insert into copy values(4, 4, 1, 1, 0, 9, 9, 0, 0);
+insert into copy values(5, 5, 1, 1, 0, 9, 9, 0, 0);
+insert into copy values(6, 1, 2, 1, 0, 9, 9, 0, 0);
+insert into copy values(7, 2, 2, 1, 0, 2, 9, 0, 1);
+insert into copy values(8, 3, 2, 1, 0, 0, NULL, 0, 0);
+insert into copy values(9, 4, 2, 1, 0, 0, NULL, 0, 0);
 insert into account values(1, X'E2F4A6B81C3D4E5F8A9B0C1D2E3F4A5B');
 insert into cell values(1, 1, 'purged', 'false', X'01A28DBF63A874D98F1B000000000901', 1, 1, '2027-01-15T08:00:00Z');
 insert into cell values(1, 1, 'tag:to read', 'true', X'01A28DBF63A874D98F1B000000000901', 1, 1, NULL);

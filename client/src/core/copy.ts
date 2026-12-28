@@ -390,7 +390,13 @@ export function takePages(
       older === undefined
         ? (goal ?? page.head)
         : (Math.max(goal ?? 0, page.head, older.covers) as ChangeNumber);
-    tx.run("update copy set cursor = ?, goal = ? where id = ?", cursor, goal, copy.id);
+    tx.run(
+      "update copy set cursor = ?, goal = ?, cut = ? where id = ?",
+      cursor,
+      goal,
+      Number(page.through < page.head),
+      copy.id,
+    );
     tx.run("update library set head = ? where id = ?", page.head, library);
     for (const record of store(tx, library, copy, page)) {
       records.add(record as LocalRecord);

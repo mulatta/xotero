@@ -181,6 +181,21 @@ export function add(
   });
 }
 
+export function fatesOf(look: Look, ids: readonly CommandId[]): Fate[] | null {
+  const fates: Fate[] = [];
+  for (const id of ids) {
+    const known = look.one<{ cause: Cause | null; version: Uint8Array | null }>(
+      "select cause, version from edit where id = ?",
+      bytes(id),
+    );
+    if (known === undefined) {
+      return null;
+    }
+    fates.push(fateOf(id, known.cause, known.version === null ? id : uuid(known.version)));
+  }
+  return fates;
+}
+
 function sawBy(drafted: Drafted): readonly CommandId[] {
   if ("seen" in drafted) {
     const below = (drafted.below ?? []).flatMap(([, seen]) => seen);

@@ -35,7 +35,8 @@ import {
   whyOf,
 } from "./edits.ts";
 import { useKeptFocus } from "./focus.ts";
-import { DRAGGED, droppedOf } from "./list.tsx";
+import { DRAGGED } from "./dragged.ts";
+import { droppedOf } from "./list.tsx";
 import { plain, spaced, whole } from "./plain.ts";
 import { texts } from "./texts.ts";
 

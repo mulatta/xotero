@@ -21,6 +21,7 @@ import { useAnswer } from "../ui/live.ts";
 import { belowOf, isMenuKey, type Point } from "../ui/menu.tsx";
 import { shared } from "../ui/texts.ts";
 import { ask, newest, useLast } from "./ask.ts";
+import { DRAGGED } from "./dragged.ts";
 import { plain } from "./plain.ts";
 import {
   extended,
@@ -38,7 +39,6 @@ import {
 } from "../ui/selection.ts";
 import { texts } from "./texts.ts";
 
-export const DRAGGED = "application/x-xotero-records";
 const ROW = 28;
 const HEAD = 30;
 const BLOCK = 50;
@@ -161,10 +161,17 @@ export function useChosen(
   return isSole ? sole : known;
 }
 
+export interface Menu {
+  readonly at: Point;
+  readonly chosen: Selection;
+}
+
 interface Dragged {
   readonly records: readonly RecordId[];
   readonly order: Order;
 }
+
+export const draggedFrom = (data: string): LibraryId => (JSON.parse(data) as Dragged).order.library;
 
 export function droppedOf(client: Client, data: string): Promise<readonly Chosen[]> {
   const { records, order } = JSON.parse(data) as Dragged;
@@ -306,7 +313,7 @@ export function List({
   onSort: (sort: Sort) => void;
   onOpen: (wish: Wish) => void;
   onDelete: (selection: Selection, chosen: readonly Chosen[]) => unknown;
-  onMenu: (at: Point, selection: Selection) => void;
+  onMenu: (menu: Promise<Menu | null>) => void;
 }) {
   const known = useRef(new Map<number, RecordId>());
   const latest = useRef(selection);
@@ -562,13 +569,15 @@ export function List({
         }
       });
     } else if (isMenuKey(event)) {
-      act(async ({ order, onMenu }) => {
+      const menu = Promise.withResolvers<Menu | null>();
+      shownNow.current.onMenu(menu.promise);
+      act(async ({ order }) => {
         const picked = latest.current;
         const listed = await listedOf(client, order, picked.records);
         const place = document.getElementById(idOf(picked.active?.index ?? -1)) ?? grid.current;
-        if (place !== null && listed.size > 0) {
-          onMenu(belowOf(place), picked);
-        }
+        menu.resolve(
+          place !== null && listed.size > 0 ? { at: belowOf(place), chosen: picked } : null,
+        );
       });
     } else {
       return;
@@ -612,7 +621,7 @@ export function List({
     grid.current?.focus({ preventScroll: true });
     const chosen = selection.records.has(row.record) ? selection : only(row);
     select(chosen);
-    onMenu({ x: event.clientX, y: event.clientY }, chosen);
+    onMenu(Promise.resolve({ at: { x: event.clientX, y: event.clientY }, chosen }));
   };
   const drag = (event: DragEvent) => {
     const row = rowOf(event);

@@ -97,6 +97,10 @@ export const texts = {
     tooMany: (n: number) => `Delete at most ${n.toLocaleString("en")} entries at once.`,
     onlyItems: "A file or a note without an item cannot be in a collection.",
     onlyItemsTag: "A file or a note without an item cannot have a tag.",
+    duplicate: "Duplicate",
+    onlyItemsDuplicate: "Only an item can be duplicated.",
+    partial:
+      "This device has only part of the latest changes of the library, so nothing was duplicated. Duplicate again once it has all of them.",
     actions: "Actions for the selection",
     refused: (n: number) =>
       `${notTaken(n)}. ${n === 1 ? "It is" : "They are"} kept under “Changes to decide”.`,
@@ -112,6 +116,61 @@ export const texts = {
       untagged: (n: number, tag: string) => `The tag ${tag} is taken off ${count(n, "item")}`,
       files: (n: number) => `${count(n, "file")} added`,
     },
+  },
+
+  copy: {
+    act: "Copy to library",
+    confirm: "Copy",
+    filter: "Library",
+    done: (n: number, name: string) => `${count(n, "entry", "entries")} copied to ${name}`,
+    there: (n: number) =>
+      `${count(n, "entry", "entries")} ${n === 1 ? "was" : "were"} there already`,
+    filesLeft: (n: number) =>
+      `${count(n, "file")} left out, because you may not change files there`,
+    notThere: "You may not change that library.",
+    notLoaded: "A note has not loaded yet. Copy again in a moment.",
+    partial:
+      "This device has only part of the latest changes of the library, so nothing was copied. Copy again once it has all of them.",
+    rightsChanged:
+      "Your rights in that library changed meanwhile, so nothing was copied. Copy again to copy what you may.",
+    notShown:
+      "That library is loading on this device again, so nothing was copied. Copy again once it has loaded.",
+    arrived: (name: string) =>
+      `A copy of “${name}” got there meanwhile, so nothing was copied. Copy again to add the rest.`,
+    undecided: (n: number) =>
+      `${count(n, "entry", "entries")} copied there before ${n === 1 ? "has" : "have"} not reached the server and ${n === 1 ? "waits" : "wait"} under “Changes to decide”`,
+    earlier: (name: string) =>
+      `An earlier copy of “${name}” has not reached the server and waits under “Changes to decide”, so nothing was copied. Decide on it, then copy again.`,
+    notUp: "A file has not reached the server yet. Copy again once it has.",
+    unresolved: (name: string) =>
+      `“${name}” has an address and no file yet, and its address came after it was made, so its file may still be on its way from another device. Copy again once the file is there.`,
+    notStored:
+      "This tab keeps files only while it is open, so it copies none. Sign in with “Remember this device” to copy files.",
+    fileNot: (why: string, name: string): string | undefined =>
+      (
+        ({
+          "no file": `The server has no file of “${name}” any more, so nothing was copied.`,
+          missing: `The server has lost the file of “${name}”, so nothing was copied.`,
+          denied: `“${name}” is not on this device, and you may not read the files of its library, so nothing was copied.`,
+          "too old": `“${name}” is not on this device, and this version is too old for the server to send it, so nothing was copied. Update it first.`,
+          "not reached": `“${name}” is not on this device, and the server did not answer, so nothing was copied. Copy again when you are connected.`,
+          damaged: `“${name}” arrived damaged, so nothing was copied. Copy again.`,
+          "disk full": `The disk has no room for “${name}”, so nothing was copied. Free some space on this device.`,
+          failed: `Something went wrong with “${name}” on this device, so nothing was copied. Copy again.`,
+        }) as Readonly<Record<string, string>>
+      )[why],
+    fileRefused:
+      "The server did not take a file of these entries. Decide on it first, then copy again.",
+    pictureOutside: (picture: string) =>
+      `A note shows the picture “${picture}”, but the entry that holds it is not chosen or is in the trash. Choose or restore that entry, then copy again.`,
+    pictureNotYet: (note: string) =>
+      `The note “${note}” shows a picture that has not reached this device yet, so nothing was copied. Copy again once the picture is there.`,
+    pictureGoing: (note: string) =>
+      `The note “${note}” shows a picture whose deletion has not reached the server yet, so nothing was copied. Copy again once it has.`,
+    inTrash: (name: string) =>
+      `“${name}” is in the trash now, so nothing was copied. Restore it or leave it out, then copy again.`,
+    tooOften: (n: number) =>
+      `${count(n, "entry", "entries")} ${n === 1 ? "was" : "were"} copied and deleted there too often`,
   },
 
   item: {
