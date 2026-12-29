@@ -348,7 +348,10 @@ try:
         sql("select version,checksum from _sqlx_migrations order by version")
         == baseline_checksums
     )
-    assert sql("select version from _sqlx_migrations") == [(1000,)]
+    assert sql("select version from _sqlx_migrations order by version") == [
+        (1000,),
+        (1001,),
+    ]
     assert reached(preserved_key) == [
         {
             "id": owner_library,

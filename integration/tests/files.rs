@@ -2,7 +2,7 @@ use reqwest::{Method, StatusCode};
 use serde_json::{json, Value};
 
 use crate::support::files::{
-    ask, attach, attachment, count, digest, due, file, issue, queue, set_file, set_image, uploaded,
+    attach, attachment, count, digest, due, file, issue, queue, set_file, set_image, uploaded,
     QUEUE_WAIT_SECONDS,
 };
 use crate::support::seed::{key_auth_server, personal_library, GROUP};
@@ -196,9 +196,8 @@ async fn one_object_serves_two_libraries_and_a_member_without_the_right_is_denie
 
     let own = personal_library(&shared.server, shared.server.owner());
     let elsewhere = Desk::open(&shared.server, &shared.keys.owner.token, &own).await;
-    let present = ask(&elsewhere, BYTES).await;
-    assert_eq!(present.json(), json!({"present": true}));
     let there = attachment(&elsewhere).await;
+    uploaded(&elsewhere, BYTES).await;
     let second = attach(&elsewhere, &there, BYTES, None).await;
     assert_eq!(second["result"], json!("applied"), "{second}");
     assert_eq!(count(&shared.server, "files", BYTES), "2");

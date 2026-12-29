@@ -89,6 +89,7 @@ static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
 #[derive(PartialEq, Eq)]
 pub(crate) enum DatabaseSchema {
     Empty,
+    Behind,
     Current,
 }
 
@@ -141,13 +142,19 @@ pub(crate) async fn database_schema(
                     .into());
                 }
             }
-            if applied.len() != MIGRATOR.iter().len() {
+            let known = MIGRATOR.iter().map(|migration| migration.version);
+            let versions = applied.iter().map(|entry| entry.version);
+            if !known.take(applied.len()).eq(versions) {
                 return Err(
                     "unsupported migration history: the current schema is incomplete".into(),
                 );
             }
             tx.commit().await?;
-            return Ok(DatabaseSchema::Current);
+            return Ok(if applied.len() == MIGRATOR.iter().len() {
+                DatabaseSchema::Current
+            } else {
+                DatabaseSchema::Behind
+            });
         }
     }
 
@@ -209,8 +216,18 @@ async fn index_extension(connection: &mut PgConnection) -> Result<(), SchemaErro
 }
 
 pub(crate) async fn migrate(connection: &mut PgConnection) -> Result<(), SchemaError> {
-    if database_schema(connection).await? == DatabaseSchema::Empty {
+    let schema = database_schema(connection).await?;
+    if schema == DatabaseSchema::Empty {
         index_extension(connection).await?;
+    }
+    if schema != DatabaseSchema::Current {
+        MIGRATOR.run(connection).await?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn catch_up(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    if database_schema(connection).await? == DatabaseSchema::Behind {
         MIGRATOR.run(connection).await?;
     }
     Ok(())

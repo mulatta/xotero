@@ -2,7 +2,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use reqwest::StatusCode;
-use serde_json::json;
+use serde_json::{json, Value};
 
 use crate::bucket_mark::{warned_of, MARK};
 use crate::restored::COMMAND;
@@ -226,15 +226,147 @@ pub async fn overlap() {
     let u2 = issue(&stage.desk, M1).await;
     assert_eq!(u1.post(M1).await, StatusCode::CREATED);
     assert_eq!(u2.post(M1).await, StatusCode::CREATED);
-    for upload in [&u1, &u2] {
-        let finished = finish(&stage.desk, &upload.id).await;
-        assert_eq!(finished.status, StatusCode::OK, "{finished:?}");
-    }
+    not_uploaded(&stage.desk, &u1).await;
+    let first = finished(&stage.desk, &u2).await;
+    assert_eq!(u1.post(M1).await, StatusCode::CREATED);
+    finished(&stage.desk, &u1).await;
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    assert_eq!(finished(&stage.desk, &u2).await, first);
     stage.attached(&a1).await;
     stage.attached(&a2).await;
     assert_eq!(count(&stage.server, "files", M1), "2");
     assert_eq!(count(&stage.server, "uploads", M1), "1");
     stage.files_name_stored_objects().await;
+}
+
+async fn finished(desk: &Desk, upload: &Upload) -> String {
+    let finished = finish(desk, &upload.id).await;
+    assert_eq!(finished.status, StatusCode::OK, "{finished:?}");
+    let expires = &finished.json()["expires"];
+    expires.as_str().expect("an expiry").to_owned()
+}
+
+async fn not_uploaded(desk: &Desk, upload: &Upload) {
+    let refused = finish(desk, &upload.id).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{refused:?}");
+    assert_eq!(refused.json(), json!({"code": "not_uploaded"}));
+}
+
+const M2: &[u8] = b"the bytes that the model calls m2";
+
+struct Two {
+    server: Server<'static>,
+    source: Desk,
+    target: Desk,
+    relay: Relay,
+}
+
+impl Two {
+    async fn new() -> Self {
+        let shared = crate::support::sync::shared().await;
+        let own = crate::support::seed::personal_library(&shared.server, shared.server.owner());
+        let target = Desk::open(&shared.server, &shared.keys.owner.token, &own).await;
+        Self {
+            relay: Relay::start(Services::shared().await.s3_endpoint()),
+            source: shared.alice,
+            target,
+            server: shared.server,
+        }
+    }
+
+    async fn source_holds(&self) -> (String, Value) {
+        let record = attachment(&self.source).await;
+        uploaded(&self.source, M1).await;
+        let outcome = attach(&self.source, &record, M1, None).await;
+        assert_eq!(outcome["result"], json!("applied"), "{outcome}");
+        (record, outcome)
+    }
+
+    async fn copied(&self) -> String {
+        let copy = attachment(&self.target).await;
+        let upload = issue(&self.target, M1).await;
+        assert_eq!(upload.post(M1).await, StatusCode::CREATED);
+        finished(&self.target, &upload).await;
+        copy
+    }
+
+    async fn attached(&self, copy: &str) {
+        let outcome = attach(&self.target, copy, M1, None).await;
+        assert_eq!(outcome["result"], json!("applied"), "{outcome}");
+    }
+
+    fn files(&self) -> String {
+        self.server.sql(&format!(
+            "select string_agg(library_id || ':' || sha256, ',' order by library_id) from files \
+             where library_id in ('{}', '{}')",
+            self.source.library, self.target.library
+        ))
+    }
+
+    fn file_of(&self, desk: &Desk, bytes: &[u8]) -> String {
+        format!("{}:{}", desk.library, digest(bytes))
+    }
+}
+
+#[tokio::test]
+pub async fn copy_owns_its_bytes() {
+    let two = Two::new().await;
+    let (record, _) = two.source_holds().await;
+    let copy = two.copied().await;
+    let cells = two.source.cells().await;
+    let purged = two
+        .source
+        .one(purge(&id(), &record, &record_digest(&cells, &record)))
+        .await;
+    assert_eq!(purged["result"], json!("applied"), "{purged}");
+    two.attached(&copy).await;
+    assert_eq!(two.files(), two.file_of(&two.target, M1));
+    due(&two.server, M1);
+    ended(two.server.collect(&two.relay), 0).await;
+    assert_eq!(two.relay.deletes(&digest(M1)), 0);
+    assert_eq!(
+        two.server.bucket().sha256(&digest(M1)).await,
+        Some(crate::support::files::checksum(M1))
+    );
+}
+
+#[tokio::test]
+pub async fn copy_outlives_a_replacement() {
+    let two = Two::new().await;
+    let (record, first) = two.source_holds().await;
+    let copy = two.copied().await;
+    uploaded(&two.source, M2).await;
+    let replaced = attach(&two.source, &record, M2, first["version"].as_str()).await;
+    assert_eq!(replaced["result"], json!("applied"), "{replaced}");
+    two.attached(&copy).await;
+    let mut files = [two.file_of(&two.source, M2), two.file_of(&two.target, M1)];
+    files.sort_unstable();
+    assert_eq!(two.files(), files.join(","));
+    assert_eq!(queue(&two.server, M1), "queued");
+}
+
+#[tokio::test]
+pub async fn known_digest_is_not_enough() {
+    let two = Two::new().await;
+    two.source_holds().await;
+    let copy = attachment(&two.target).await;
+    let upload = issue(&two.target, M1).await;
+    not_uploaded(&two.target, &upload).await;
+    let outcome = attach(&two.target, &copy, M1, None).await;
+    assert_eq!(outcome["result"], json!("file_missing"), "{outcome}");
+    assert_eq!(two.files(), two.file_of(&two.source, M1));
+}
+
+#[tokio::test]
+pub async fn other_upload_is_not_enough() {
+    let two = Two::new().await;
+    two.source_holds().await;
+    let copy = attachment(&two.target).await;
+    uploaded(&two.target, M2).await;
+    let outcome = attach(&two.target, &copy, M1, None).await;
+    assert_eq!(outcome["result"], json!("file_missing"), "{outcome}");
+    assert_eq!(two.files(), two.file_of(&two.source, M1));
+    assert_eq!(count(&two.server, "uploads", M2), "1");
 }
 
 #[tokio::test]
@@ -502,9 +634,9 @@ pub async fn a_finished_upload_keeps_its_object_from_the_collector() {
     let a1 = attachment(&stage.desk).await;
     let u1 = issue(&stage.desk, M1).await;
     let u2 = issue(&stage.desk, M1).await;
-    assert_eq!(u1.post(M1).await, StatusCode::CREATED);
     for upload in [&u1, &u2] {
-        assert_eq!(finish(&stage.desk, &upload.id).await.status, StatusCode::OK);
+        assert_eq!(upload.post(M1).await, StatusCode::CREATED);
+        finished(&stage.desk, upload).await;
     }
     stage.attached(&a1).await;
     stage.remove_file(&a1).await;
@@ -560,9 +692,7 @@ pub async fn one_object_goes_only_when_no_library_names_it() {
     let mut records = Vec::new();
     for desk in [&shared.alice, &there] {
         let record = attachment(desk).await;
-        if records.is_empty() {
-            uploaded(desk, M1).await;
-        }
+        uploaded(desk, M1).await;
         let outcome = attach(desk, &record, M1, None).await;
         assert_eq!(outcome["result"], json!("applied"), "{outcome}");
         records.push(record);

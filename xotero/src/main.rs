@@ -448,17 +448,19 @@ async fn collect_garbage() {
 
 async fn serve() {
     let mut startup = startup_connection(&config::database_url()).await;
+    if let Err(error) = store::catch_up(&mut startup).await {
+        tracing::error!(%error, "apply migrations");
+        std::process::exit(1);
+    }
     let initialized = match check_database_schema(&mut startup).await {
         store::DatabaseSchema::Empty => false,
-        store::DatabaseSchema::Current => {
-            match store::administrator_initialized(&mut startup).await {
-                Ok(initialized) => initialized,
-                Err(_) => {
-                    tracing::error!("check administrator registration");
-                    std::process::exit(1);
-                }
+        _ => match store::administrator_initialized(&mut startup).await {
+            Ok(initialized) => initialized,
+            Err(_) => {
+                tracing::error!("check administrator registration");
+                std::process::exit(1);
             }
-        }
+        },
     };
     if !initialized {
         eprintln!("No administrator has been registered. Run xotero init first.");
@@ -663,6 +665,10 @@ async fn command_connection() -> sqlx::PgConnection {
 
 async fn check_database_schema(connection: &mut sqlx::PgConnection) -> store::DatabaseSchema {
     match store::database_schema(connection).await {
+        Ok(store::DatabaseSchema::Behind) => {
+            tracing::error!("the database lacks a migration of this version; run xotero migrate");
+            std::process::exit(1);
+        }
         Ok(schema) => schema,
         Err(error) => {
             tracing::error!(%error, "check database schema");

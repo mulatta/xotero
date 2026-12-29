@@ -97,11 +97,14 @@ pub async fn ask_upload(
         return Ok(Asked::Denied);
     }
     lock_blob_keys(&mut tx, &[digest.key()]).await?;
-    let present: bool =
-        sqlx::query_scalar("select exists (select 1 from files where sha256 = $1 and not missing)")
-            .bind(digest.key())
-            .fetch_one(&mut *tx)
-            .await?;
+    let present: bool = sqlx::query_scalar(
+        "select exists (select 1 from files \
+         where library_id = $1 and sha256 = $2 and not missing)",
+    )
+    .bind(library)
+    .bind(digest.key())
+    .fetch_one(&mut *tx)
+    .await?;
     if present {
         return Ok(Asked::Present);
     }

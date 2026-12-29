@@ -17,6 +17,7 @@ const BODY_SHA256: &str = "iPATGQF/+YLDmpcSwN1nzZ94zNC8dLSVfZVSFHQjzKs=";
 const OTHER_SHA256: &str = "CbyHhPx0jC67jAa+bO3wbj0KrhgZrQEDJnwDEaMlsaY=";
 const EMPTY_SHA256: &str = "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=";
 const SHA256_FIELD: &str = "x-amz-checksum-sha256";
+const WRITER: &str = "x-amz-meta-xotero-upload";
 const KEY: &str = "object";
 const BOUNDARY: &str = "bucket-contract";
 
@@ -48,17 +49,30 @@ impl Upload {
     }
 
     async fn sized(case: &str, ttl: u64, field: &str, digest: &str, size: usize) -> Self {
+        let bucket = conditional(case).await;
+        Self::signed(bucket, ttl, &[(field, digest)], size)
+    }
+
+    async fn written_by(case: &str, writer: &str) -> Self {
+        let bucket = conditional(case).await;
+        Self::by(bucket, writer, 300)
+    }
+
+    async fn next(&self, writer: &str, ttl: u64) -> Self {
         let endpoint = Services::shared().await.s3_endpoint();
-        let name = bucket_name(&format!("bucket-contract-{case}"));
-        let bucket = Bucket::new(endpoint, &name);
-        bucket.create().await;
+        Self::by(Bucket::new(endpoint, self.bucket.name()), writer, ttl)
+    }
+
+    fn by(bucket: Bucket, writer: &str, ttl: u64) -> Self {
+        let fields = [(SHA256_FIELD, BODY_SHA256), (WRITER, writer)];
+        Self::signed(bucket, ttl, &fields, BODY.len())
+    }
+
+    fn signed(bucket: Bucket, ttl: u64, named: &[(&str, &str)], size: usize) -> Self {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
         let expires = UNIX_EPOCH + Duration::from_secs(now.as_secs() + ttl);
-        let fields = [
-            ("key", KEY),
-            (field, digest),
-            ("success_action_status", "201"),
-        ];
+        let mut fields = vec![("key", KEY), ("success_action_status", "201")];
+        fields.extend_from_slice(named);
         let post = bucket.sign_form(&fields, size, expires);
         Self {
             bucket,
@@ -321,6 +335,70 @@ async fn an_empty_body_is_answered_as_unexpected_content_without_storing() {
         "{answer}"
     );
     assert!(!upload.bucket.contains(KEY).await);
+}
+
+const FIRST: &str = "00000000-0000-4000-8000-000000000001";
+const SECOND: &str = "00000000-0000-4000-8000-000000000002";
+const THIRD: &str = "00000000-0000-4000-8000-000000000003";
+
+#[tokio::test]
+async fn writer_field_different_from_policy_is_rejected_without_storing() {
+    let mut upload = Upload::written_by("writer-wrong-field", FIRST).await;
+    upload.post.fields.insert(WRITER.into(), SECOND.into());
+    let status = upload.send(BODY).await;
+    assert!(status.is_client_error(), "{status}");
+    assert!(!upload.bucket.contains(KEY).await);
+}
+
+#[tokio::test]
+async fn missing_writer_field_is_rejected_without_storing() {
+    let mut upload = Upload::written_by("writer-missing-field", FIRST).await;
+    upload.post.fields.remove(WRITER).unwrap();
+    let status = upload.send(BODY).await;
+    assert!(status.is_client_error(), "{status}");
+    assert!(!upload.bucket.contains(KEY).await);
+}
+
+#[tokio::test]
+async fn head_names_the_writer_with_the_size_and_sha256_of_its_post() {
+    let upload = Upload::written_by("writer-head", FIRST).await;
+    assert_eq!(upload.send(BODY).await, StatusCode::CREATED);
+    let head = upload.bucket.head(KEY).await;
+    let header = |name: &str| head[name].to_str().unwrap().to_owned();
+    assert_eq!(header("content-length"), BODY.len().to_string());
+    assert_eq!(header(SHA256_FIELD), BODY_SHA256);
+    assert_eq!(header(WRITER), FIRST);
+}
+
+#[tokio::test]
+async fn a_second_writer_over_a_held_key_is_stored_and_named() {
+    let first = Upload::written_by("writer-second", FIRST).await;
+    assert_eq!(first.send(BODY).await, StatusCode::CREATED);
+    let second = first.next(SECOND, 300).await;
+    assert_eq!(second.send(BODY).await, StatusCode::CREATED);
+    second.assert_stored().await;
+    assert_eq!(second.head(WRITER).await, SECOND);
+}
+
+#[tokio::test]
+async fn a_refused_writer_over_a_held_key_leaves_the_earlier_post() {
+    let first = Upload::written_by("writer-refused", FIRST).await;
+    assert_eq!(first.send(BODY).await, StatusCode::CREATED);
+    let late = first.next(SECOND, 3).await;
+    let other = first.next(SECOND, 300).await;
+    let mut changed = first.next(SECOND, 300).await;
+    changed.post.fields.insert(WRITER.into(), THIRD.into());
+    late.wait_for_expiry().await;
+    for (refusal, upload, body) in [
+        ("other bytes", &other, &OTHER[..]),
+        ("a changed writer", &changed, BODY),
+        ("an expired policy", &late, BODY),
+    ] {
+        let status = upload.send(body).await;
+        assert!(status.is_client_error(), "{refusal}: {status}");
+        first.assert_stored().await;
+        assert_eq!(first.head(WRITER).await, FIRST, "{refusal}");
+    }
 }
 
 const RACES: usize = 25;

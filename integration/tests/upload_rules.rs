@@ -28,6 +28,11 @@ pub const RULES: &[(&str, Tests)] = &[
         &[traces::a_finished_upload_keeps_its_object_from_the_collector],
     ),
     ("looksAtAttach", &[traces::present_reserves_nothing]),
+    ("looksInLibrary", &[traces::known_digest_is_not_enough]),
+    (
+        "provesPost",
+        &[traces::known_digest_is_not_enough, traces::overlap],
+    ),
     ("waitsForDeletes", &[traces::restore_waits_for_deletes]),
     ("dropsUploads", &[traces::restore_drops_uploads]),
     ("marksMissing", &[traces::restore_marks_missing]),
@@ -60,6 +65,21 @@ pub const TRACES: &[(&str, Tests)] = &[
         "presentReservesNothingTest",
         &[traces::present_reserves_nothing],
     ),
+    ("copyOwnsItsBytesTest", &[traces::copy_owns_its_bytes]),
+    (
+        "copyOutlivesAReplacementTest",
+        &[traces::copy_outlives_a_replacement],
+    ),
+    (
+        "knownDigestIsNotEnoughTest",
+        &[traces::known_digest_is_not_enough],
+    ),
+    (
+        "otherUploadIsNotEnoughTest",
+        &[traces::other_upload_is_not_enough],
+    ),
+    ("secondPostWinsTest", &[traces::overlap]),
+    ("firstPostsAgainTest", &[traces::overlap]),
     ("restoreMarksMissingTest", &[traces::restore_marks_missing]),
     ("postAfterDeletionTest", &[traces::post_after_deletion]),
     ("postAfterRestoreTest", &[traces::post_after_restore]),

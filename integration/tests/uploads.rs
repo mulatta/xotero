@@ -2,10 +2,11 @@ use reqwest::{Method, StatusCode};
 use serde_json::json;
 
 use crate::support::files::{
-    ask, digest, finish, issue, Upload, BODY_SECONDS, FORM_SECONDS, KEPT_SECONDS,
+    ask, attach, attachment, digest, finish, issue, queue, uploaded, Upload, BODY_SECONDS,
+    FORM_SECONDS, KEPT_SECONDS,
 };
 use crate::support::seed::personal_library;
-use crate::support::server::Server;
+use crate::support::server::{Server, ServerConfig};
 use crate::support::sync::{alone, shared, Desk};
 
 const BYTES: &[u8] = b"the bytes of one file";
@@ -186,4 +187,71 @@ async fn an_upload_can_be_finished_after_its_form_and_not_after_its_body_time() 
     back(BODY_SECONDS - 5);
     let in_time = finish(&desk, &upload.id).await;
     assert_eq!(in_time.status, StatusCode::OK, "{in_time:?}");
+}
+
+#[tokio::test]
+async fn the_update_ends_the_uploads_of_a_baseline_database_and_keeps_its_files() {
+    const UNPOSTED: &[u8] = b"the bytes of an upload that never posted";
+    const MARKED: &[u8] = b"the bytes of a key that the collector marked";
+    let (server, desk) = alone().await;
+    let kept = attachment(&desk).await;
+    uploaded(&desk, BYTES).await;
+    uploaded(&desk, BYTES).await;
+    let applied = attach(&desk, &kept, BYTES, None).await;
+    assert_eq!(applied["result"], json!("applied"), "{applied}");
+    let waiting = uploaded(&desk, OTHER).await;
+    issue(&desk, UNPOSTED).await;
+    issue(&desk, UNPOSTED).await;
+    issue(&desk, MARKED).await;
+    assert_eq!(server.sql("select count(*) from uploads"), "5");
+    let stopped = server.stop().await;
+    stopped.sql(&format!(
+        "delete from _sqlx_migrations where version = 1001; \
+         insert into blob_retirements (blob_key, not_before) \
+         values ('{}', clock_timestamp() - interval '1 second'); \
+         insert into blob_retirements (blob_key, mark, quiet_until) \
+         values ('{}', 7, clock_timestamp() + interval '1 minute')",
+        digest(OTHER),
+        digest(MARKED)
+    ));
+
+    let server = stopped
+        .start(ServerConfig::new())
+        .await
+        .expect("the server");
+    let desk = desk.on(&server);
+    assert_eq!(
+        server.sql("select string_agg(version::text, ',' order by version) from _sqlx_migrations"),
+        "1000,1001"
+    );
+    assert_eq!(server.sql("select count(*) from uploads"), "0");
+    let mut queued = [digest(OTHER), digest(UNPOSTED)];
+    queued.sort_unstable();
+    assert_eq!(
+        server.sql(&format!(
+            "select string_agg(blob_key, ',' order by blob_key) from blob_retirements \
+             where mark is null and not_before >= clock_timestamp() + interval '{} seconds'",
+            FORM_SECONDS + BODY_SECONDS
+        )),
+        queued.join(",")
+    );
+    assert_eq!(queue(&server, BYTES), "");
+    assert_eq!(
+        server.sql(&format!(
+            "select mark from blob_retirements where blob_key = '{}'",
+            digest(MARKED)
+        )),
+        "7"
+    );
+    assert_eq!(
+        desk.get(&format!("files/{kept}")).await.status,
+        StatusCode::OK
+    );
+    assert!(server.bucket().contains(&digest(BYTES)).await);
+
+    let ended = finish(&desk, &waiting.id).await;
+    assert_eq!(ended.status, StatusCode::NOT_FOUND, "{ended:?}");
+    let later = attachment(&desk).await;
+    let missing = attach(&desk, &later, OTHER, None).await;
+    assert_eq!(missing["result"], json!("file_missing"), "{missing}");
 }

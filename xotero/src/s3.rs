@@ -5,7 +5,7 @@ use std::time::Duration;
 use reqwest::{Client, Method, Response, Url};
 use time::OffsetDateTime;
 
-use crate::domain::Digest;
+use crate::domain::{Digest, UploadId};
 use sign::Signer;
 
 pub const UPLOAD_POLICY_SECONDS: u32 = 300;
@@ -22,6 +22,7 @@ pub const DELETE_MARGIN_SECONDS: u32 =
 const ERROR_DOCUMENT_BYTES: usize = 8192;
 const CHECKSUM: &str = "x-amz-checksum-sha256";
 const DATABASE: &str = "x-amz-meta-xotero-database";
+const UPLOAD: &str = "x-amz-meta-xotero-upload";
 const BUCKET_MARK: &str = "xotero-mark";
 const BUCKET_MARK_WAIT: Duration = Duration::from_secs(5);
 const READ_STALL: Duration = Duration::from_secs(60);
@@ -283,17 +284,20 @@ impl Storage {
     pub fn sign_upload(
         &self,
         database: &str,
+        upload: UploadId,
         digest: &Digest,
         size: u32,
         expires: OffsetDateTime,
     ) -> Form {
         let checksum = digest.base64();
+        let upload = upload.to_string();
         let fields = [
             ("bucket", self.name.as_str()),
             ("key", digest.key()),
             ("success_action_status", "201"),
             (CHECKSUM, &checksum),
             (DATABASE, database),
+            (UPLOAD, &upload),
         ];
         let now = OffsetDateTime::now_utc();
         Form {
@@ -302,8 +306,13 @@ impl Storage {
         }
     }
 
-    pub async fn holds(&self, digest: &Digest, size: u64) -> Result<bool, S3Error> {
-        Ok(self.head(digest, size).await? == Head::Same)
+    pub async fn holds(
+        &self,
+        digest: &Digest,
+        size: u64,
+        upload: UploadId,
+    ) -> Result<bool, S3Error> {
+        Ok(self.head(digest, size, Some(upload)).await? == Head::Same)
     }
 
     pub async fn holds_from(&self, database: &str, digest: &Digest) -> Result<bool, S3Error> {
@@ -319,14 +328,19 @@ impl Storage {
     }
 
     pub async fn holds_after_a_restore(&self, digest: &Digest, size: u64) -> Result<bool, S3Error> {
-        match self.head(digest, size).await? {
+        match self.head(digest, size, None).await? {
             Head::Same => Ok(true),
             Head::Different => Ok(false),
             Head::Unstated => self.reads_as(digest).await,
         }
     }
 
-    async fn head(&self, digest: &Digest, size: u64) -> Result<Head, S3Error> {
+    async fn head(
+        &self,
+        digest: &Digest,
+        size: u64,
+        writer: Option<UploadId>,
+    ) -> Result<Head, S3Error> {
         let ask = [("x-amz-checksum-mode", "ENABLED")];
         let answer = self.read(Method::HEAD, digest.key(), &[], &ask).await?;
         let header = |name| {
@@ -335,10 +349,12 @@ impl Storage {
                 .get(name)
                 .and_then(|value| value.to_str().ok())
         };
+        let writer = writer.map(|upload| upload.to_string());
         match answer.status().as_u16() {
             200 if header("content-length") != Some(size.to_string().as_str()) => {
                 Ok(Head::Different)
             }
+            200 if writer.is_some() && header(UPLOAD) != writer.as_deref() => Ok(Head::Different),
             200 => Ok(match header(CHECKSUM) {
                 Some(checksum) if checksum == digest.base64() => Head::Same,
                 _ => Head::Unstated,
@@ -1009,7 +1025,8 @@ mod tests {
             ("s3.test", true, "https://s3.test/zotero"),
         ] {
             let storage = storage(endpoint, path_style);
-            let form = storage.sign_upload("d", &digest, 1, OffsetDateTime::now_utc());
+            let upload = UploadId::parse("00000000-0000-4000-8000-000000000001").unwrap();
+            let form = storage.sign_upload("d", upload, &digest, 1, OffsetDateTime::now_utc());
             assert_eq!(form.url, address);
             let url = storage.sign_download(digest.key(), "application/pdf");
             let object = format!("{address}/{}?", digest.key());

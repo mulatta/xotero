@@ -17,6 +17,11 @@ migration_checksum = (
     "38a382dd37831ec4b0d3f9793aedc020bcfe3bb3e353bd9cccedf460333cc3d483"
     "2802ee8114ee82f5bf1daaf359827b"
 )
+later_version = 1001
+later_checksum = (
+    "e6edea6bd4fc7a638e4d76f92c9ed91ebd2d6398de667eef3187881518a3ed88bc"
+    "0d2188adbf7fc22176305deaa381b3"
+)
 catalog_checksum = "6cb37a56cbc1e730d1c864201c719704866d06aeba4348c870a4bf0566673161"
 first_generation_checksum = (
     "037c294575e16df8ee0c07e3aff5b996d5912ab48c898f3cffc0411811a7e9c51f"
@@ -261,7 +266,7 @@ machine.succeed(
     f"printf %s {shlex.quote(passwords['alice'])} > {init_password_file} "
     f"&& chown xotero {init_password_file} && chmod 400 {init_password_file}"
 )
-expected_state = f"[{migration_version}]|true"
+expected_state = f"[{migration_version}, {later_version}]|true"
 runtime_env = (
     "XOTERO_S3_REGION=us-east-1",
     "XOTERO_S3_ACCESS_KEY=rustfsadmin",
@@ -288,7 +293,9 @@ with subtest("xotero migrate applies the current schema without serving"):
     assert_port_closed()
 
     schema = schema_dump("xotero", "--exclude-table=public._sqlx_migrations")
-    ledger = psql("select version, encode(checksum, 'hex') from _sqlx_migrations")
+    ledger = psql(
+        "select version, encode(checksum, 'hex') from _sqlx_migrations order by version"
+    )
     seeds = psql(
         """select jsonb_build_object(
             'library', (select coalesce(jsonb_agg(to_jsonb(l) order by id), '[]') from library l),
@@ -304,7 +311,9 @@ with subtest("xotero migrate applies the current schema without serving"):
         machine.succeed(f"printf '%s\\n' {shlex.quote(content)} > {name}")
         machine.copy_from_machine(name)
     assert catalog_digest(schema) == catalog_checksum, catalog_digest(schema)
-    assert ledger == f"{migration_version}|{migration_checksum}", ledger
+    assert ledger == (
+        f"{migration_version}|{migration_checksum}\n{later_version}|{later_checksum}"
+    ), ledger
     assert json.loads(seeds) == {
         "library": [],
         "storage_policy": [{"singleton": True, "max_issued_presign_ttl": 0}],
@@ -449,14 +458,25 @@ with subtest("incompatible databases are rejected before writes or listening"):
         f"insert into blob_retirements (blob_key, not_before) values ('{witness_key}', now())",
         database,
     )
-    unknown_version = migration_version + 1
-    psql(f"update _sqlx_migrations set version = {unknown_version}", database)
+    unknown_version = later_version + 1
+    psql(
+        f"update _sqlx_migrations set version = {unknown_version} where version = {later_version}",
+        database,
+    )
     assert_baseline_rejected(database, all_commands, "unsupported migration history")
-    psql(f"update _sqlx_migrations set version = {migration_version}", database)
-    psql("update _sqlx_migrations set checksum = decode('00','hex')", database)
+    psql(
+        f"update _sqlx_migrations set version = {later_version} where version = {unknown_version}",
+        database,
+    )
+    psql(
+        "update _sqlx_migrations set checksum = decode('00','hex') "
+        f"where version = {migration_version}",
+        database,
+    )
     assert_baseline_rejected(database, all_commands, "invalid migration checksum")
     psql(
-        f"update _sqlx_migrations set checksum=decode('{migration_checksum}', 'hex'), success=false",
+        f"update _sqlx_migrations set checksum=decode('{migration_checksum}', 'hex'), success=false "
+        f"where version = {migration_version}",
         database,
     )
     assert_baseline_rejected(database, all_commands, "incomplete migration")

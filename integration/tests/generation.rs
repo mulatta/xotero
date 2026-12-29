@@ -61,3 +61,31 @@ async fn a_database_of_the_first_generation_is_refused_and_left_unchanged() {
         assert_eq!(first.sql(CONTENT), before, "{command:?}");
     }
 }
+
+#[tokio::test]
+async fn a_database_that_lacks_a_later_migration_gets_it_from_migrate_and_not_from_gc() {
+    let behind = Uninitialized::new(Services::shared().await).await;
+    let migrate = behind.run(["migrate"]).await;
+    assert!(migrate.status.success(), "{}", migrate.log);
+    let key = "a".repeat(64);
+    behind.sql(&format!(
+        "delete from _sqlx_migrations where version = 1001; \
+         insert into uploads (expires_at, size, account_id, library_id, sha256) \
+         values (clock_timestamp(), 1, gen_random_uuid(), gen_random_uuid(), '{key}')"
+    ));
+    let versions = "select string_agg(version::text, ',' order by version) from _sqlx_migrations";
+
+    let gc = behind.run(["maintenance", "gc", "--once"]).await;
+    assert_eq!(gc.status.code(), Some(1), "{}", gc.log);
+    assert!(gc.log.contains("lacks a migration"), "{}", gc.log);
+    assert_eq!(behind.sql(versions), "1000");
+
+    let migrate = behind.run(["migrate"]).await;
+    assert!(migrate.status.success(), "{}", migrate.log);
+    assert_eq!(behind.sql(versions), "1000,1001");
+    assert_eq!(behind.sql("select count(*) from uploads"), "0");
+    assert_eq!(
+        behind.sql("select blob_key from blob_retirements where mark is null"),
+        key
+    );
+}

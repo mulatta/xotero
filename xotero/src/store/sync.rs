@@ -183,8 +183,8 @@ async fn shelf(
     }
     let rows = sqlx::query(
         "select distinct sha256, size from files \
-         where sha256 = any($1) and not missing \
-           and not (library_id = $2 and attachment_id = any($3))",
+         where library_id = $2 and sha256 = any($1) and not missing \
+           and not attachment_id = any($3)",
     )
     .bind(&named)
     .bind(library)
