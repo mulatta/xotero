@@ -42,8 +42,154 @@ A restored database must not be served before these steps are done. The order ma
 Accounts, libraries and records have random ids, as
 [ADR 1003](1003-own-item-schema.md#storage) decides.
 
-The clients act as [ADR 1002](1002-commands-and-change-feed.md#restore) says. Their
-outbox is sent after the user has logged in again.
+The clients act as [ADR 1002](1002-commands-and-change-feed.md#restore) says, and also send
+again what the server had applied, as the next section decides. Their outbox is sent after the
+user has logged in again.
+
+### Commands that go again
+
+A device sends again what the server had applied for it and the restore lost, as long as
+it still holds the command. The owner decided this on 2026-12-29.
+
+- A device holds what it needs to send each edit that the server applied once more, as a
+  record of its own: the command, the values, and every version that the edit named, those of
+  the digest of a purge and of the records below included. It stores the versions when the user
+  makes the edit, because the digest does not show them. Neither the copy on the screen, nor the
+  end of a value there, nor the loss of the library ends the record. Before, the device gave the
+  command up once its copy showed the cell, which is about one round trip after the answer.
+- The record ends 90 days after the time in the id of the edit, as long as a server decides the
+  command. That ends only that the edit can go again: a value on the screen stays until the copy
+  holds its cell.
+- A record ends sooner when a later edit of the same device takes its place: an edit of the same
+  one cell that names it as its base and wrote there. The later one then stands for both and goes
+  again on the base of the first, as an unsent edit that replaces another one does. Without this
+  rule a note that is saved every few seconds would keep every save for 90 days.
+- When the device learns the new epoch, each edit that it holds waits again, under its id and in
+  its place among its other edits. Each waiting edit that names one of its versions, by what the
+  device stored, builds on it again. The outbox sends from the oldest, so an edit on its value, a
+  purge that names its version and an edit of a record that it creates go after it, as the first
+  time, and go aside with it when it fails alone. This holds also for a purge that was put aside
+  before the restore. A waiting edit that builds on one that waits aside, or behind one, goes aside
+  behind it, also an edit of the outbox that did not go again, so the wait goes down the whole chain.
+  The device may hold that one as put aside while the server had applied both: the page proved the
+  later one, and the answer that would have proved the first was lost. A page proves a rename and
+  not the edit before it, because the rename writes both cells. An edit that the user made offline
+  on the version of the rename would otherwise go out before it, be refused, and leave the item
+  with one of its two names.
+- A held `attachment.set_file` keeps the bytes of its file. In the transaction in which its edit
+  waits again, or goes to the lost library, the bytes that are still on the device become an upload
+  of the user's own again, in the library of the edit. An upload keeps its bytes, so neither a start
+  of the client, nor making room, nor the loss of the library deletes them, while the downloaded
+  files of a lost library still go. Such an upload is one of this library by this account, the kind
+  that a command of the library may use also where only the files and the uploads of its own library
+  count.
+- An `applied` answer, also one that the backup kept, and a page that names the edit prove the edit
+  and not the bytes: the backup of the bucket can be older than that of the database, and the
+  operator can go on without the missing files. So the upload stays until the second copy is on the
+  screen and the device has checked the attachment. The check compares the bytes, by SHA-256 and
+  size, and not the whole value of the cell, because another user can have given the same bytes
+  another name or content type. When the copy names other bytes, or the server serves the file, the
+  upload ends as after any answer. A copy shown before an answer that the restored server decided
+  anew holds the cell from before the edit, and the upload ends then too, because the server took
+  the bytes from another attachment of the library.
+  When the server answers that a restore lost the bytes, the device uploads them in the same library
+  and sends a new edit on the version of the cell that the copy holds, with the name and the content
+  type of the copy, which the server decides like the edit of a new file. The new edit brings back
+  the bytes and changes nothing that another user stored. When the backup lacks the edit, the server
+  answers `file_missing` unless a file of the library has the same bytes and the bucket kept them,
+  and the device uploads the bytes and sends a new edit with the same base and value, as for any
+  `file_missing`. With such a file, for example the same PDF on another attachment, the server
+  applies the edit anew, and the check decides as after a kept answer. When the new edit or the
+  upload is refused, the bytes stay for the user to decide, as for any file that the server will not
+  take. Before, a scan without text ended its upload after a kept answer, and a start of the client
+  then deleted the only bytes while the server could not serve them. A new edit with the name of the
+  device would put that name back over the one that another user gave the file.
+- The server applies no equal value on another base for a file whose bytes a restore lost. So an
+  `attachment.set_file` that took the place of earlier ones and goes again on the first base gets
+  `conflict` also when it sets the value that the backup holds: the device set F, the backup holds
+  F, the device replaced F with G and set F again, and the bucket lost F. The device takes this
+  `conflict` of a held `attachment.set_file` as it takes `applied`: the upload stays, and once the
+  second copy is shown the same check decides. When the copy names the same bytes and the server has
+  lost them, the device uploads them and sends the new edit as above. When the copy names other
+  bytes, the bytes stay for the user to decide, as for any refused file. When the server serves the
+  bytes, the upload ends. The refusal is a change to decide when the copy holds another value than
+  the refused edit, or when the new edit or its upload fails, and not when the new edit brought back
+  the file that the user had set.
+- The outcome of the new edit after an upload proves the bytes, because the server took them from
+  that upload, so the row ends as for a file that the user added. A second restore can come before
+  the device hears that outcome, with a database that kept the new edit and a bucket that lost the
+  bytes. So each time that the device learns an epoch, every upload whose edit left before it leads
+  to the check after its proof, as the held edit does. Before, the kept outcome of the new edit ended
+  the upload, and making room deleted the only bytes while the server answered `404 file_missing`.
+- When the first list of the new epoch leaves a library out, because the restored database lacks
+  the membership, the device puts what it holds of that library with the other waiting edits of
+  the lost library before it deletes the copy. It does not send them. They go out when a later
+  list names the same library again, after the operator has repeated the membership, and the user
+  can copy or give them up before that.
+- Until the copy of the new epoch is shown, the screen keeps what it showed when the device learned
+  the epoch, and over it only the edits that the user makes from then on. What the new epoch says
+  about an edit from before it changes nothing on the screen in that time: not an outcome, not a page
+  of the copy that loads, and not a choice of the user beside it. For this the copy on the screen takes
+  in the values that the edits of the device show over it, those of the outbox included, before any edit
+  goes again. The owner decided this on 2027-01-01. Two other ways were built first. One showed
+  each value of the second copy that the device had written, page by page. Every list, every reader
+  and every change of copy then had to agree on which copy gave which value, and where one did not, a
+  rename added a tag to an item that another user had taken it from, and a copy to a group took the
+  text of a note from one copy and its trash from the other. The other way showed the first copy with
+  the edits of the device over it. When the server then confirmed an older text of a cell and refused
+  the later text that had taken its place, the older one came back on the screen, and a copy to a group
+  saved it, for example a name that the user had taken out. Blocking the copy to a group while the
+  library loads was considered and not chosen.
+- The user can therefore see a text that the restored server has refused, or a value that the restore
+  lost, until the copy of the new epoch is shown. The change to decide names the refused text at once.
+  An edit on such a value is decided like any edit on a copy that is behind.
+- Once the copy of the new epoch is shown, an edit that still waits shows its value over it, also when
+  it goes aside, because the server had applied it. A record that the copy holds as purged stays
+  purged. An edit of a cell does not show over a later edit of the same cell of the device that the
+  server applied, by the order in which the device made them, also when the answer names the version of
+  another user who made the same change, and also when a still later edit took the place of that one.
+  The device holds such an edit without its text, and no answer will name it again, but the record of
+  the later edit says that the server had applied it. The earlier one still goes again. Otherwise a
+  draft that fails alone would hide the final text, which the server confirmed, until its next try.
+  And after a correction of the final text that the restored server refuses, the draft would show over
+  the final text that the backup holds, and an edit on the screen would be refused on the device.
+- The server decides it like any other command. A server whose backup kept the outcome
+  answers with it and writes nothing. One that lost it decides the command anew, with the
+  permission of that moment.
+- A refused one is a change to decide like any other refused edit, with the text that the device
+  held, at once. The client says that the server lost the change in a restore only for such a
+  refusal. Until the copy of the new epoch is shown, the present value is not known, because the
+  copy on the screen can hold the user's own value that the restore lost. Nor is it known while
+  the copy holds a large note without its text. An edit whose place a later one took holds no text
+  of its own, so the device asks the server for it. The choices that need the present value wait,
+  for each refused edit, until its value is known.
+- Every restore sends the held edits again, and the operator cannot turn this off for a restore
+  that is meant to undo the edits of one device. An operator who wants those edits gone clears that
+  device before it reaches the restored server. The owner decided this on 2026-12-31.
+
+[API.md](../API.md#commands-that-go-again) has the rule for a client, and
+[DESIGN.md](../DESIGN.md#what-a-device-holds-for-a-restore) how the client keeps the commands.
+
+What a device holds is a record of its own and not the rows of its log, because three parts of
+the client read or end those rows for the normal case. Cleanup ends the text once the copy
+covers it, the loss of a library ends it, and the screen of changes to decide takes the present
+value from the copy on the screen. A review of the first design found a loss through each of
+them, and a fourth one through the rows of `need`, which name only edits without an outcome.
+
+Two ways were compared. The other one waits until the second copy has loaded, compares it
+with each held edit, and sends only the edits whose effect the copy lacks, on the version
+that the copy holds. It sends fewer commands, and it applies an edit of a chain that the
+backup cut in the middle, where the chosen way gets a `conflict`. But no edit could leave
+the device while the library loads again, or a purge that waited from before the restore
+would go before the edits whose versions it names. And two places would decide what goes
+again. The [model](../../spec/sync.qnt) has the rule of the order, and the variant
+`syncResendLast` that sends the held edits after the others breaks it. A
+[model of its own](../../spec/held_file.qnt) has the bytes of a held file: a device without the
+upload, or one whose answer or page ends the upload, loses them while the server cannot serve the
+file. So does one that compares the whole value of the cell after another user gave the file a new
+name, and one whose new edit carries the name of the device puts it back over that of the other
+user. A device whose new edit after an upload crossed a second restore loses the bytes when the
+kept outcome ends the upload.
 
 ### Settled while the command was built
 
@@ -133,14 +279,42 @@ the count when the machine loses power. In both cases changes are lost, and
   it.
 - A backup of the database holds password hashes, all notes and all metadata. It is as
   secret as the server. Files are in the backup of the bucket.
+- The commands that devices send again are decided with the roles and memberships that the
+  restored database has, until the operator repeats the later changes.
 
 ## Consequences
 
 - A restore takes longer than today, because it looks at every object once.
 - Every user logs in again, and every script needs a new key.
-- Changes that were acknowledged after the backup are lost.
+- A change that was acknowledged after the backup is lost only when no device holds it any
+  more. A device holds its own edits for 90 days, and an edit whose place a later one took goes
+  with that one. So a change is lost when it came from a device that is gone or from a script,
+  or when it is older than 90 days. A file is lost also when the device had deleted its bytes
+  before it learned of the restore, which an opened file can be, to make room.
+- An edit that goes again can be refused, because the backup lacks what its user saw or
+  someone changed the cell after the restore. The user then decides, as for any refused edit.
+  A chain of edits of one cell that the backup cut in the middle is refused too, with the
+  user's own text on both sides, unless the last edit sets the value that the backup holds. It
+  is then applied and writes nothing, except for a file whose bytes the restore lost: that edit
+  gets `conflict`, and the device brings the bytes back as above.
+- A restore no longer takes back an edit that a device still holds, because the device
+  sends it again.
+- Each device sends every edit that it holds once more, also those that the backup kept: one
+  command in a request and a stored outcome each. A device keeps about one command for each
+  cell that it changed in 90 days, with its creations and its purges.
+- A file that the restore lost goes again in two steps: the held edit gets `file_missing`, or the
+  check after its answer or its `conflict` finds the bytes lost, and the upload and a new edit
+  follow. The new edit takes the name and the content type that the cell holds, so a name that
+  another user gave the file stays. The new edit has another id, so an edit of the device that
+  names the version of the first one, such as a purge of the attachment, is refused, and the user
+  decides it. The same holds for a `file_missing` without a restore. Each held file costs one
+  request for its address after the second copy is shown.
+- [ADR 1002](1002-commands-and-change-feed.md) said that a restore loses what was acknowledged
+  after the backup and that a client keeps its commands as they are. This record supersedes both
+  passages.
 
 ## Open
 
-- Whether clients send their acknowledged commands again after a restore. They still hold
-  some of them, and the protocol allows it. Not in the first version.
+- After a restore, a PDF whose text the backup lacks can stay out of the full-text search until
+  later work. Its files and edits are not lost. The search is a lookup, and words that it misses
+  lose no stored data, so this can wait.
