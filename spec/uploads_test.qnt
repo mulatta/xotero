@@ -14,6 +14,7 @@ module uploads_test {
     TOKEN = true,
     RUNS = 2,
     MD5S = Set("m1"),
+    LIBRARIES = Map("a1" -> "A", "a2" -> "A"),
     UPLOADS = Set("u1", "u2", "u3"),
     STEPS = NOW,
   ).* from "./uploads"
@@ -260,8 +261,9 @@ module attach_test {
     QUEUED_EXISTS = false,
     TOKEN = true,
     RUNS = 1,
-    MD5S = Set("m1"),
-    UPLOADS = Set("u1", "u2"),
+    MD5S = Set("m1", "m2"),
+    LIBRARIES = Map("a1" -> "A", "a2" -> "A", "a3" -> "B"),
+    UPLOADS = Set("u1", "u2", "u3"),
     STEPS = { ...NEXT, restores: 1 },
   ).* from "./uploads"
 
@@ -269,11 +271,13 @@ module attach_test {
 
   action deleted: bool = nondet r = state.sending.oneOf() answerDeleted(r)
 
-  action uploaded(u: Upload): bool =
-    authorize(u, "a1", "m1")
+  action uploadedTo(u: Upload, a: Att, k: Md5): bool =
+    authorize(u, a, k)
       .then(startPost(u))
       .then(land(u))
       .then(finish(u))
+
+  action uploaded(u: Upload): bool = uploadedTo(u, "a1", "m1")
 
   run attachLaterTest =
     init
@@ -292,6 +296,96 @@ module attach_test {
       .then(removeFile("a1"))
       .then(attach("a2", "m1"))
       .expect(event.kind == FileMissing and state.files == Map())
+
+  run copyOwnsItsBytesTest =
+    init
+      .then(uploaded("u1"))
+      .then(attach("a1", "m1"))
+      .then(authorize("u2", "a3", "m1"))
+      .expect(event.kind == Authorization)
+      .then(startPost("u2"))
+      .then(land("u2"))
+      .then(finish("u2"))
+      .then(removeFile("a1"))
+      .then(attach("a3", "m1"))
+      .expect(state.files == Map("a3" -> "m1") and filesBacked and librariesApart)
+      .then(tick)
+      .then(tick)
+      .then(collect("m1"))
+      .expect(event.kind == Release and state.bucket == Set("m1") and filesNameStoredObjects)
+
+  run copyOutlivesAReplacementTest =
+    init
+      .then(uploaded("u1"))
+      .then(attach("a1", "m1"))
+      .then(authorize("u2", "a3", "m1"))
+      .expect(event.kind == Authorization)
+      .then(startPost("u2"))
+      .then(land("u2"))
+      .then(finish("u2"))
+      .then(uploadedTo("u3", "a1", "m2"))
+      .then(attach("a1", "m2"))
+      .then(attach("a3", "m1"))
+      .expect(and {
+        state.files == Map("a1" -> "m2", "a3" -> "m1"),
+        state.retirements.keys() == Set("m1"),
+        filesBacked,
+        librariesApart,
+      })
+
+  run knownDigestIsNotEnoughTest =
+    init
+      .then(uploaded("u1"))
+      .then(attach("a1", "m1"))
+      .then(authorize("u2", "a3", "m1"))
+      .expect(event.kind == Authorization and not(proven(state, "u2")))
+      .then(attach("a3", "m1"))
+      .expect(event.kind == FileMissing and state.files == Map("a1" -> "m1"))
+
+  run otherUploadIsNotEnoughTest =
+    init
+      .then(uploaded("u1"))
+      .then(attach("a1", "m1"))
+      .then(uploadedTo("u2", "a3", "m2"))
+      .then(attach("a3", "m1"))
+      .expect(and {
+        event.kind == FileMissing,
+        state.files == Map("a1" -> "m1"),
+        state.pending.keys() == Set("u2"),
+      })
+
+  action postedTwice: bool =
+    authorize("u1", "a1", "m1")
+      .then(authorize("u2", "a2", "m1"))
+      .then(startPost("u1"))
+      .then(startPost("u2"))
+      .then(land("u1"))
+      .then(land("u2"))
+
+  run secondPostWinsTest =
+    init
+      .then(postedTwice)
+      .then(finish("u1").fail())
+
+  run firstPostsAgainTest =
+    init
+      .then(postedTwice)
+      .then(finish("u2"))
+      .expect(state.pending.get("u2").expires == 3)
+      .then(startPost("u1"))
+      .then(land("u1"))
+      .then(finish("u1"))
+      .then(tick)
+      .then(tick)
+      .then(finish("u2"))
+      .expect(state.pending.get("u2").state == Finished and state.pending.get("u2").expires == 3)
+      .then(attach("a1", "m1"))
+      .then(attach("a2", "m1"))
+      .expect(and {
+        state.files == Map("a1" -> "m1", "a2" -> "m1"),
+        state.pending.keys().size() == 1,
+        filesBacked,
+      })
 
   run restoreMarksMissingTest =
     init

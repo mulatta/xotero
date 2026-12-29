@@ -40,6 +40,11 @@
 // - retryLaterOnlyWhileDeleting: retry later is answered only for a key whose
 //   mark stands and whose quiet time has not passed, so no answer depends on
 //   when the collector runs again.
+// - filesBacked: an attach takes its file from a row of its own library that no
+//   restore lost, or uses up an upload of its own library whose own POST landed,
+//   and which is finished, unexpired and of the same key.
+// - librariesApart: no step of one library, such as a purge, a replacement or
+//   the cleanup of an upload, makes a file of another library unattachable.
 //
 // Temporal property markClears: a mark is cleared, or time reaches MAX_TIME.
 // It assumes that time passes and the collector takes each key when either
@@ -54,7 +59,9 @@
 // answer meets a newer mark. Larger instances take longer and are run by hand
 // with quint verify --backend=tlc on one instance alone: markClears on
 // uploadsDeleteMark, and the invariants on uploadsDeleteMarkTwoKeysTwoRuns.
-// Each took about three minutes when measured. markClears on
+// Each took about three minutes when measured. The invariants on
+// uploadsAttachTwoKeys, where an attachment can get another file, are run by
+// hand too. markClears on
 // uploadsDeleteMarkTwoKeysTwoRuns did not finish in eleven minutes.
 // Each other module changes one choice of uploadsDeleteMark and breaks an
 // invariant. It has two uploads, except uploadsNoRecheck, whose
@@ -66,14 +73,25 @@
 // row. The collector sweeps the bucket and queues it. A sweep is due work, so
 // it runs before time passes again.
 //
-// Not covered: libraries, objects that another database wrote, permissions,
+// Each attachment belongs to a library, and an upload to the library of its
+// attachment. A key is the same object in every library, and the collector
+// counts the rows of all of them. In the next generation
+// Present and the command look only at the rows of their own library, and the
+// command takes only a finished upload of its own library. The bucket keeps
+// the upload whose POST wrote a key last, as the form's field
+// x-amz-meta-xotero-upload does, and Finish takes only an object that the
+// upload's own POST wrote. Finish answers a finished upload again until it
+// expires, without looking at the bucket. The first generation answers exists
+// from any row.
+//
+// Not covered: accounts, objects that another database wrote, permissions,
 // preconditions on the file version, MD5 collisions, the PDF delta path, and
 // time that passes between the commit of the mark and the send of the delete.
 //
 // Update this model, and run checks.<system>.quint-uploads, before changing how
 // xotero names, registers, cleans up or retires stored objects.
 module steps {
-  // The next generation of the protocol, docs/adr/1004 and 1008. The first
+  // The next generation of the protocol, docs/adr/1004, 1008 and 1010. The first
   // field turns it on, and with it the assumption that nothing ends a POST
   // before time does. Each other one is a rule that a variant drops. The two
   // of an authorization that takes a mark hold in both generations.
@@ -83,6 +101,8 @@ module steps {
     dropsTaken: bool,
     finishedCounts: bool,
     looksAtAttach: bool,
+    looksInLibrary: bool,
+    provesPost: bool,
     restores: int,
     waitsForDeletes: bool,
     dropsUploads: bool,
@@ -96,6 +116,8 @@ module steps {
     dropsTaken: true,
     finishedCounts: true,
     looksAtAttach: true,
+    looksInLibrary: true,
+    provesPost: true,
     restores: 0,
     waitsForDeletes: true,
     dropsUploads: true,
@@ -121,16 +143,18 @@ module uploads {
   const TOKEN: bool
   const RUNS: int
   const MD5S: Set[str]
+  const LIBRARIES: Att -> Lib
   const UPLOADS: Set[str]
   const STEPS: Next
 
   type Att = str
+  type Lib = str
   type Md5 = str
   type Upload = str
   type RetirementState = Queued | Deleting
   type Retirement = { state: RetirementState, notBefore: int, quiet: int, mark: int }
   type PendingState = Authorized | Uploaded | Finished | Purging
-  type Pending = { att: Att, md5: Md5, state: PendingState, expires: int, purge: bool }
+  type Pending = { att: Att, md5: Md5, state: PendingState, expires: int, purge: bool, posted: bool }
   type Policy = { md5: Md5, expires: int }
   type Post = { upload: Upload, deadline: int }
   type Deletion = { md5: Md5, deadline: int }
@@ -151,6 +175,7 @@ module uploads {
     lookups: Upload -> Request,
     missing: Set[Att],
     told: Set[Md5],
+    wrote: Md5 -> Upload,
     backup: Set[Saved],
     restored: int,
   }
@@ -186,10 +211,10 @@ module uploads {
     | FileMissing
     | Backup
     | Restore
-  type Event = { kind: Action, md5: Md5, late: bool }
-  type History = { lostRegistration: bool, lostUpload: bool }
+  type Event = { kind: Action, md5: Md5, late: bool, lib: Lib, backed: bool }
+  type History = { lostRegistration: bool, lostUpload: bool, unbacked: bool, crossed: bool }
 
-  pure val ATTS: Set[Att] = Set("a1", "a2")
+  pure val ATTS: Set[Att] = LIBRARIES.keys()
   pure val POLICY: int = 1
   pure val BODY: int = 1
   pure val MARGIN: int = 1
@@ -224,6 +249,31 @@ module uploads {
       s.pending.get(u).md5 == k,
       STEPS.finishedCounts or s.pending.get(u).state != Finished,
     })
+
+  pure def rowIn(s: State, l: Lib, k: Md5): bool =
+    s.files.keys().exists(a => and { LIBRARIES.get(a) == l, not(s.missing.contains(a)), s.files.get(a) == k })
+
+  pure def holds(s: State, a: Att, k: Md5): bool =
+    if (STEPS.looksInLibrary) rowIn(s, LIBRARIES.get(a), k) else fileNames(s, k)
+
+  pure def readyFor(s: State, a: Att, k: Md5): Set[Upload] = s.pending.keys().filter(u => {
+    val p = s.pending.get(u)
+    and { p.md5 == k, p.state == Finished, s.now < p.expires, LIBRARIES.get(p.att) == LIBRARIES.get(a) }
+  })
+
+  pure def backs(s: State, u: Upload, a: Att, k: Md5): bool = {
+    val p = s.pending.get(u)
+    and { p.posted, p.md5 == k, p.state == Finished, s.now < p.expires, LIBRARIES.get(p.att) == LIBRARIES.get(a) }
+  }
+
+  pure def trusts(s: State, a: Att, k: Md5): bool = holds(s, a, k) or (not(STEPS.looksAtAttach) and s.told.contains(k))
+
+  pure def takes(s: State, a: Att, k: Md5): bool = trusts(s, a, k) or readyFor(s, a, k) != Set()
+
+  pure def proven(s: State, u: Upload): bool = {
+    val k = s.pending.get(u).md5
+    s.bucket.contains(k) and (STEPS.provesPost implies (s.wrote.keys().contains(k) and s.wrote.get(k) == u))
+  }
 
   pure def referenced(s: State, k: Md5): bool = fileNames(s, k) or (PENDING_IS_REFERENCE and pendingNames(s, k, Set()))
 
@@ -266,7 +316,7 @@ module uploads {
   pure def transfer(s: State, u: Upload, a: Att, k: Md5): State = {
     ...s,
     used: s.used.union(Set(u)),
-    pending: s.pending.put(u, { att: a, md5: k, state: Authorized, expires: s.now + POLICY, purge: false }),
+    pending: s.pending.put(u, { att: a, md5: k, state: Authorized, expires: s.now + POLICY, purge: false, posted: false }),
     policies: s.policies.put(u, { md5: k, expires: s.now + POLICY }),
   }
 
@@ -299,16 +349,24 @@ module uploads {
 
   pure def removes(s: State, after: State, k: Md5): bool = s.bucket.contains(k) and not(after.bucket.contains(k))
 
-  pure def record(h: History, s: State, after: State): History = {
+  pure def record(h: History, s: State, after: State, e: Event): History = {
     lostRegistration: h.lostRegistration or MD5S.exists(k => removes(s, after, k) and fileNames(s, k)),
     lostUpload: h.lostUpload or MD5S.exists(k => removes(s, after, k) and pendingNames(s, k, Set())),
+    unbacked: h.unbacked or (e.kind == Attachment and not(e.backed)),
+    crossed: h.crossed or ATTS.exists(b => and {
+      e.lib != "",
+      LIBRARIES.get(b) != e.lib,
+      MD5S.exists(k => takes(s, b, k) and not(takes(after, b, k))),
+    }),
   }
 
-  pure def note(kind: Action, k: Md5): Event = { kind: kind, md5: k, late: false }
+  pure def note(kind: Action, k: Md5): Event = { kind: kind, md5: k, late: false, lib: "", backed: true }
+
+  pure def noteIn(kind: Action, k: Md5, a: Att): Event = { ...note(kind, k), lib: LIBRARIES.get(a) }
 
   action apply(after: State, e: Event): bool = all {
     state' = after,
-    history' = record(history, state, after),
+    history' = record(history, state, after, e),
     event' = e,
   }
 
@@ -328,10 +386,11 @@ module uploads {
       lookups: Map(),
       missing: Set(),
       told: Set(),
+      wrote: Map(),
       backup: Set(),
       restored: 0,
     },
-    history' = { lostRegistration: false, lostUpload: false },
+    history' = { lostRegistration: false, lostUpload: false, unbacked: false, crossed: false },
     event' = note(Start, ""),
   }
 
@@ -353,21 +412,21 @@ module uploads {
 
   action authorize(u: Upload, a: Att, k: Md5): bool = all {
     not(state.used.contains(u)),
-    if (STEPS.attach and fileNames(state, k))
-      apply({ ...state, told: state.told.union(Set(k)) }, note(Present, k))
+    if (STEPS.attach and holds(state, a, k))
+      apply({ ...state, told: state.told.union(Set(k)) }, noteIn(Present, k, a))
     else if (EXISTS_BY_HEAD and state.bucket.contains(k))
       apply(
         { ...state, used: state.used.union(Set(u)), lookups: state.lookups.put(u, { att: a, md5: k }) },
         note(Lookup, k),
       )
-    else if (fileNames(state, k) or (QUEUED_EXISTS and inState(state, k, Queued)))
+    else if (not(STEPS.attach) and (fileNames(state, k) or (QUEUED_EXISTS and inState(state, k, Queued))))
       answerExists(state, u, a, k)
     else if (guarded(state, k))
       refuse(state, u, k)
     else if (state.retirements.keys().contains(k))
-      apply(transfer({ ...state, retirements: taken(state, k) }, u, a, k), note(Reupload, k))
+      apply(transfer({ ...state, retirements: taken(state, k) }, u, a, k), noteIn(Reupload, k, a))
     else
-      apply(transfer(state, u, a, k), note(Authorization, k)),
+      apply(transfer(state, u, a, k), noteIn(Authorization, k, a)),
   }
 
   action commitLookup(u: Upload): bool = all {
@@ -388,10 +447,16 @@ module uploads {
     ),
   }
 
+  pure def wrotePost(s: State, u: Upload, k: Md5): State =
+    if (not(STEPS.attach)) s
+    else if (s.pending.keys().contains(u))
+      { ...s, wrote: s.wrote.put(k, u), pending: s.pending.set(u, { ...s.pending.get(u), posted: true }) }
+    else { ...s, wrote: s.wrote.put(k, u) }
+
   action landPost(p: Post): bool = {
     val policy = state.policies.get(p.upload)
     apply(
-      { ...state, posts: state.posts.exclude(Set(p)), bucket: state.bucket.union(Set(policy.md5)) },
+      wrotePost({ ...state, posts: state.posts.exclude(Set(p)), bucket: state.bucket.union(Set(policy.md5)) }, p.upload, policy.md5),
       { ...note(PostLanded, policy.md5), late: state.now >= policy.expires },
     )
   }
@@ -415,32 +480,36 @@ module uploads {
     STEPS.attach,
     state.pending.keys().contains(u),
     val p = state.pending.get(u)
-    all {
-      p.state == Authorized,
-      valid(state, p),
-      state.bucket.contains(p.md5),
-      apply(
-        { ...state, pending: state.pending.set(u, { ...p, state: Finished, expires: later(cutoff(p), state.now + KEEP) }) },
-        note(Finish, p.md5),
-      ),
-    },
+    if (p.state == Finished)
+      all { state.now < p.expires, apply(state, noteIn(Finish, p.md5, p.att)) }
+    else
+      all {
+        p.state == Authorized,
+        valid(state, p),
+        proven(state, u),
+        apply(
+          { ...state, pending: state.pending.set(u, { ...p, state: Finished, expires: later(cutoff(p), state.now + KEEP) }) },
+          noteIn(Finish, p.md5, p.att),
+        ),
+      },
   }
 
   action attach(a: Att, k: Md5): bool = {
-    val ready = state.pending.keys().filter(u => {
-      val p = state.pending.get(u)
-      p.md5 == k and p.state == Finished and state.now < p.expires
-    })
+    val ready = readyFor(state, a, k)
+    val here = rowIn(state, LIBRARIES.get(a), k)
     all {
       STEPS.attach,
       state.now < MAX_TIME,
-      if (fileNames(state, k) or (not(STEPS.looksAtAttach) and state.told.contains(k)))
-        apply(setFile(state, a, k), note(Attachment, k))
+      if (trusts(state, a, k))
+        apply(setFile(state, a, k), { ...noteIn(Attachment, k, a), backed: here })
       else if (ready != Set()) {
         nondet u = ready.oneOf()
-        apply({ ...setFile(state, a, k), pending: withoutUpload(state.pending, u) }, note(Attachment, k))
+        apply(
+          { ...setFile(state, a, k), pending: withoutUpload(state.pending, u) },
+          { ...noteIn(Attachment, k, a), backed: backs(state, u, a, k) },
+        )
       } else
-        apply(state, note(FileMissing, k)),
+        apply(state, noteIn(FileMissing, k, a)),
     }
   }
 
@@ -495,7 +564,7 @@ module uploads {
 
   action removeFile(a: Att): bool = all {
     state.files.keys().contains(a),
-    apply(retire({ ...state, files: without(state.files, a) }, state.files.get(a)), note(FileRemoval, state.files.get(a))),
+    apply(retire({ ...state, files: without(state.files, a) }, state.files.get(a)), noteIn(FileRemoval, state.files.get(a), a)),
   }
 
   action cleanupPending(u: Upload): bool = all {
@@ -505,12 +574,12 @@ module uploads {
       state.now >= cutoff(p),
       p.state != Purging,
       if (CLEANUP_THROUGH_QUEUE)
-        apply(retire({ ...state, pending: withoutUpload(state.pending, u) }, p.md5), note(PendingCleanup, p.md5))
+        apply(retire({ ...state, pending: withoutUpload(state.pending, u) }, p.md5), noteIn(PendingCleanup, p.md5, p.att))
       else {
         val purge = not(fileNames(state, p.md5)) and not(pendingNames(state, p.md5, Set(u)))
         apply(
           { ...state, pending: state.pending.set(u, { ...p, state: Purging, purge: purge }) },
-          note(PendingCleanup, p.md5),
+          noteIn(PendingCleanup, p.md5, p.att),
         )
       },
     },
@@ -646,6 +715,8 @@ module uploads {
     state.missing.contains(a) or state.bucket.contains(state.files.get(a))
   )
   val registrationsKept = not(history.lostRegistration)
+  val filesBacked = not(history.unbacked)
+  val librariesApart = not(history.crossed)
   val uploadsKept = not(history.lostUpload)
   val orphansAreQueued = MD5S.forall(k => not(unqueued(state, k)))
   val orphansAreFound = (event.kind == Tick or event.kind == Restore) implies orphansAreQueued
@@ -722,6 +793,7 @@ module uploadsDeleteMark {
     TOKEN = true,
     RUNS = 2,
     MD5S = Set("m1"),
+    LIBRARIES = Map("a1" -> "A", "a2" -> "A"),
     UPLOADS = Set("u1", "u2", "u3"),
     STEPS = NOW,
   ).*
@@ -742,6 +814,7 @@ module uploadsDeleteMarkTwoKeys {
     TOKEN = true,
     RUNS = 1,
     MD5S = Set("m1", "m2"),
+    LIBRARIES = Map("a1" -> "A", "a2" -> "A"),
     UPLOADS = Set("u1", "u2"),
     STEPS = NOW,
   ).*
@@ -762,6 +835,7 @@ module uploadsDeleteMarkTwoKeysTwoRuns {
     TOKEN = true,
     RUNS = 2,
     MD5S = Set("m1", "m2"),
+    LIBRARIES = Map("a1" -> "A", "a2" -> "A"),
     UPLOADS = Set("u1", "u2"),
     STEPS = NOW,
   ).*
@@ -782,6 +856,7 @@ module uploadsNoMark {
     TOKEN = true,
     RUNS = 2,
     MD5S = Set("m1"),
+    LIBRARIES = Map("a1" -> "A", "a2" -> "A"),
     UPLOADS = Set("u1", "u2"),
     STEPS = NOW,
   ).*
@@ -802,6 +877,7 @@ module uploadsEarlyClear {
     TOKEN = true,
     RUNS = 2,
     MD5S = Set("m1"),
+    LIBRARIES = Map("a1" -> "A", "a2" -> "A"),
     UPLOADS = Set("u1", "u2"),
     STEPS = NOW,
   ).*
@@ -822,6 +898,7 @@ module uploadsNoRecheck {
     TOKEN = true,
     RUNS = 2,
     MD5S = Set("m1"),
+    LIBRARIES = Map("a1" -> "A", "a2" -> "A"),
     UPLOADS = Set("u1", "u2", "u3"),
     STEPS = NOW,
   ).*
@@ -842,6 +919,7 @@ module uploadsIgnoreMark {
     TOKEN = true,
     RUNS = 2,
     MD5S = Set("m1"),
+    LIBRARIES = Map("a1" -> "A", "a2" -> "A"),
     UPLOADS = Set("u1", "u2"),
     STEPS = NOW,
   ).*
@@ -862,6 +940,7 @@ module uploadsPendingIgnored {
     TOKEN = true,
     RUNS = 2,
     MD5S = Set("m1"),
+    LIBRARIES = Map("a1" -> "A", "a2" -> "A"),
     UPLOADS = Set("u1", "u2"),
     STEPS = NOW,
   ).*
@@ -882,6 +961,7 @@ module uploadsShortWait {
     TOKEN = true,
     RUNS = 2,
     MD5S = Set("m1"),
+    LIBRARIES = Map("a1" -> "A", "a2" -> "A"),
     UPLOADS = Set("u1", "u2"),
     STEPS = NOW,
   ).*
@@ -902,6 +982,7 @@ module uploadsDirectCleanup {
     TOKEN = true,
     RUNS = 2,
     MD5S = Set("m1"),
+    LIBRARIES = Map("a1" -> "A", "a2" -> "A"),
     UPLOADS = Set("u1", "u2"),
     STEPS = NOW,
   ).*
@@ -922,6 +1003,7 @@ module uploadsExistsByHead {
     TOKEN = true,
     RUNS = 2,
     MD5S = Set("m1"),
+    LIBRARIES = Map("a1" -> "A", "a2" -> "A"),
     UPLOADS = Set("u1", "u2"),
     STEPS = NOW,
   ).*
@@ -942,6 +1024,7 @@ module uploadsQueuedExists {
     TOKEN = true,
     RUNS = 2,
     MD5S = Set("m1"),
+    LIBRARIES = Map("a1" -> "A", "a2" -> "A"),
     UPLOADS = Set("u1", "u2"),
     STEPS = NOW,
   ).*
@@ -962,6 +1045,7 @@ module uploadsNoToken {
     TOKEN = false,
     RUNS = 2,
     MD5S = Set("m1"),
+    LIBRARIES = Map("a1" -> "A", "a2" -> "A"),
     UPLOADS = Set("u1", "u2"),
     STEPS = NOW,
   ).*
@@ -982,6 +1066,7 @@ module uploadsRefuseUntilCollected {
     TOKEN = true,
     RUNS = 2,
     MD5S = Set("m1"),
+    LIBRARIES = Map("a1" -> "A", "a2" -> "A"),
     UPLOADS = Set("u1", "u2"),
     STEPS = { ...NOW, takesQuiet: false },
   ).*
@@ -1002,6 +1087,7 @@ module uploadsKeepsTaken {
     TOKEN = true,
     RUNS = 2,
     MD5S = Set("m1"),
+    LIBRARIES = Map("a1" -> "A", "a2" -> "A"),
     UPLOADS = Set("u1", "u2"),
     STEPS = { ...NOW, dropsTaken: false },
   ).*
@@ -1022,6 +1108,28 @@ module uploadsAttach {
     TOKEN = true,
     RUNS = 1,
     MD5S = Set("m1"),
+    LIBRARIES = Map("a1" -> "A", "a2" -> "B"),
+    UPLOADS = Set("u1", "u2"),
+    STEPS = NEXT,
+  ).*
+}
+
+module uploadsAttachTwoKeys {
+  import steps.*
+  import uploads(
+    EXISTS_BY_HEAD = false,
+    PENDING_IS_REFERENCE = true,
+    CLEANUP_THROUGH_QUEUE = true,
+    RETIREMENT_WAIT = 2,
+    MARK = true,
+    RECHECK = true,
+    WAIT_FOR_SENT = true,
+    REFUSE_DELETING = true,
+    QUEUED_EXISTS = false,
+    TOKEN = true,
+    RUNS = 1,
+    MD5S = Set("m1", "m2"),
+    LIBRARIES = Map("a1" -> "A", "a2" -> "B"),
     UPLOADS = Set("u1", "u2"),
     STEPS = NEXT,
   ).*
@@ -1042,6 +1150,7 @@ module uploadsAttachRestore {
     TOKEN = true,
     RUNS = 1,
     MD5S = Set("m1"),
+    LIBRARIES = Map("a1" -> "A", "a2" -> "B"),
     UPLOADS = Set("u1", "u2"),
     STEPS = { ...NEXT, restores: 1 },
   ).*
@@ -1062,6 +1171,7 @@ module uploadsFinishedIgnored {
     TOKEN = true,
     RUNS = 1,
     MD5S = Set("m1"),
+    LIBRARIES = Map("a1" -> "A", "a2" -> "B"),
     UPLOADS = Set("u1", "u2"),
     STEPS = { ...NEXT, finishedCounts: false },
   ).*
@@ -1082,8 +1192,51 @@ module uploadsTrustPresent {
     TOKEN = true,
     RUNS = 1,
     MD5S = Set("m1"),
+    LIBRARIES = Map("a1" -> "A", "a2" -> "B"),
     UPLOADS = Set("u1", "u2"),
     STEPS = { ...NEXT, looksAtAttach: false },
+  ).*
+}
+
+module uploadsAnyLibrary {
+  import steps.*
+  import uploads(
+    EXISTS_BY_HEAD = false,
+    PENDING_IS_REFERENCE = true,
+    CLEANUP_THROUGH_QUEUE = true,
+    RETIREMENT_WAIT = 2,
+    MARK = true,
+    RECHECK = true,
+    WAIT_FOR_SENT = true,
+    REFUSE_DELETING = true,
+    QUEUED_EXISTS = false,
+    TOKEN = true,
+    RUNS = 1,
+    MD5S = Set("m1"),
+    LIBRARIES = Map("a1" -> "A", "a2" -> "B"),
+    UPLOADS = Set("u1", "u2"),
+    STEPS = { ...NEXT, looksInLibrary: false },
+  ).*
+}
+
+module uploadsFinishByKey {
+  import steps.*
+  import uploads(
+    EXISTS_BY_HEAD = false,
+    PENDING_IS_REFERENCE = true,
+    CLEANUP_THROUGH_QUEUE = true,
+    RETIREMENT_WAIT = 2,
+    MARK = true,
+    RECHECK = true,
+    WAIT_FOR_SENT = true,
+    REFUSE_DELETING = true,
+    QUEUED_EXISTS = false,
+    TOKEN = true,
+    RUNS = 1,
+    MD5S = Set("m1"),
+    LIBRARIES = Map("a1" -> "A", "a2" -> "B"),
+    UPLOADS = Set("u1", "u2"),
+    STEPS = { ...NEXT, provesPost: false },
   ).*
 }
 
@@ -1102,6 +1255,7 @@ module uploadsRestoreOverDeletes {
     TOKEN = true,
     RUNS = 1,
     MD5S = Set("m1"),
+    LIBRARIES = Map("a1" -> "A", "a2" -> "B"),
     UPLOADS = Set("u1", "u2"),
     STEPS = { ...NEXT, restores: 1, waitsForDeletes: false },
   ).*
@@ -1122,6 +1276,7 @@ module uploadsNoSweep {
     TOKEN = true,
     RUNS = 1,
     MD5S = Set("m1"),
+    LIBRARIES = Map("a1" -> "A", "a2" -> "B"),
     UPLOADS = Set("u1", "u2"),
     STEPS = { ...NEXT, sweeps: false },
   ).*
@@ -1142,6 +1297,7 @@ module uploadsRestoreKeepsUploads {
     TOKEN = true,
     RUNS = 1,
     MD5S = Set("m1"),
+    LIBRARIES = Map("a1" -> "A", "a2" -> "B"),
     UPLOADS = Set("u1", "u2"),
     STEPS = { ...NEXT, restores: 1, dropsUploads: false },
   ).*
@@ -1162,6 +1318,7 @@ module uploadsRestoreTrustsFiles {
     TOKEN = true,
     RUNS = 1,
     MD5S = Set("m1"),
+    LIBRARIES = Map("a1" -> "A", "a2" -> "B"),
     UPLOADS = Set("u1", "u2"),
     STEPS = { ...NEXT, restores: 1, marksMissing: false },
   ).*
@@ -1182,6 +1339,7 @@ module uploadsRestoreForgetsObjects {
     TOKEN = true,
     RUNS = 1,
     MD5S = Set("m1"),
+    LIBRARIES = Map("a1" -> "A", "a2" -> "B"),
     UPLOADS = Set("u1", "u2"),
     STEPS = { ...NEXT, restores: 1, queuesUnnamed: false },
   ).*

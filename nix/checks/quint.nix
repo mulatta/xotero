@@ -234,7 +234,7 @@ assert lib.assertMsg (
         set -- $witnesses
         test "$(grep -c 'was witnessed in [1-9]' "$out/uploads-run.log")" -eq $# \
           || { grep -F 'was witnessed' "$out/uploads-run.log"; exit 1; }
-        invariants="filesNameStoredObjects registrationsKept uploadsKept orphansAreQueued retryLaterOnlyWhileDeleting"
+        invariants="filesNameStoredObjects registrationsKept uploadsKept orphansAreQueued retryLaterOnlyWhileDeleting filesBacked librariesApart"
         instance uploads uploadsDeleteMark
         quint verify uploads.qnt --main uploadsDeleteMark --invariants $invariants \
           --backend=tlc --tlc-config="$TMPDIR/tlc.json" > "$out/DeleteMark-tlc.log" 2>&1 \
@@ -269,6 +269,8 @@ assert lib.assertMsg (
         NoToken uploadsKept
         FinishedIgnored filesNameStoredObjects
         TrustPresent filesNameStoredObjects
+        AnyLibrary librariesApart
+        FinishByKey filesBacked
         RestoreOverDeletes registrationsKept
         NoSweep orphansAreFound
         RestoreKeepsUploads filesNameStoredObjects
