@@ -368,7 +368,7 @@ module syncDropsRefused {
   import sync(
     EDITS = Map("a" -> 1, "b" -> 1),
     FIELDS = Set("f"),
-    USES = PLAIN,
+    USES = { ...PLAIN, texts: Set("x", "y") },
     RULES = { ...ALL, keepsRefused: false },
   ).* from "./sync"
 }
@@ -570,5 +570,138 @@ module syncRenameKeepsEqual {
     FIELDS = Set("ice", "snow"),
     USES = { ...PLAIN, texts: Set("on", "off"), start: "on", renames: true },
     RULES = { ...ALL, renameWritesEqual: false },
+  ).* from "./sync"
+}
+
+module syncNoResend {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 1, "b" -> 0),
+    FIELDS = Set("f"),
+    USES = { ...PLAIN, restores: 1 },
+    RULES = { ...ALL, resend: false },
+  ).* from "./sync"
+}
+
+module syncResendLast {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 2, "b" -> 0),
+    FIELDS = Set("f"),
+    USES = { ...PLAIN, alone: true, restores: 1 },
+    RULES = { ...ALL, resendInPlace: false },
+  ).* from "./sync"
+}
+
+module syncResendUnsent {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 2, "b" -> 0),
+    FIELDS = Set("f"),
+    USES = { ...PLAIN, alone: true, replace: true, restores: 1 },
+    RULES = { ...ALL, resendSent: false },
+  ).* from "./sync"
+}
+
+module syncResendAlone {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 2, "b" -> 0),
+    FIELDS = Set("life", "f"),
+    USES = { ...PLAIN, records: true, alone: true, aside: true, restores: 1 },
+    RULES = { ...ALL, resendNeeds: false },
+  ).* from "./sync"
+}
+
+module syncResendPurgeAlone {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 2, "b" -> 0),
+    FIELDS = Set("life"),
+    USES = { ...PLAIN, records: true, born: true, kid: "inside", alone: true, aside: true, repeat: false, restores: 1 },
+    RULES = { ...ALL, resendNeeds: false },
+  ).* from "./sync"
+}
+
+// The client stores the versions of the record that a purge names and not those of the child.
+module syncStoresRecordOnly {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 2, "b" -> 0),
+    FIELDS = Set("life"),
+    USES = { ...PLAIN, records: true, born: true, kid: "inside", alone: true, aside: true, repeat: false, restores: 1 },
+    RULES = { ...ALL, storesBelow: false },
+  ).* from "./sync"
+}
+
+module syncCoverRefused {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 2, "b" -> 1),
+    FIELDS = Set("f"),
+    USES = { ...PLAIN, repeat: false, restores: 1 },
+    RULES = { ...ALL, coverOnlyResent: false },
+  ).* from "./sync"
+}
+
+module syncResendHidden {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 2, "b" -> 0),
+    FIELDS = Set("life", "f"),
+    USES = { ...PLAIN, records: true, alone: true, aside: true, restores: 1 },
+    RULES = { ...ALL, resendShown: false },
+  ).* from "./sync"
+}
+
+module syncLostEndsHeld {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 1, "b" -> 0),
+    FIELDS = Set("f"),
+    USES = { ...PLAIN, texts: Set("x"), alone: true, repeat: false, restores: 1, omits: true },
+    RULES = { ...ALL, lostKeepsHeld: false },
+  ).* from "./sync"
+}
+
+module syncDecideBlind {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 2, "b" -> 0),
+    FIELDS = Set("f"),
+    USES = { ...PLAIN, texts: Set("x", "y"), large: Set("f"), alone: true, repeat: false, restores: 1, decides: true },
+    RULES = { ...ALL, compareInEpoch: false },
+  ).* from "./sync"
+}
+
+module syncResendDropsRefused {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 2, "b" -> 0),
+    FIELDS = Set("f"),
+    USES = { ...PLAIN, texts: Set("x", "y"), alone: true, repeat: false, restores: 1 },
+    RULES = { ...ALL, keepsRefused: false },
+  ).* from "./sync"
+}
+
+module syncDraftShows {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 2, "b" -> 1),
+    FIELDS = Set("f"),
+    USES = { ...PLAIN, texts: Set("x", "y"), aside: true, repeat: false, restores: 1 },
+    RULES = { ...ALL, laterHidesWaiting: false },
+  ).* from "./sync"
+}
+
+// A command that goes again, or that a page of the copy behind the screen names, stands over the
+// first copy.
+module syncResendShows {
+  import rules.* from "./sync"
+  import sync(
+    EDITS = Map("a" -> 3, "b" -> 0),
+    FIELDS = Set("f", "g"),
+    USES = { ...PLAIN, alone: true, repeat: false, restores: 1 },
+    RULES = { ...ALL, firstCopyStands: false },
   ).* from "./sync"
 }
