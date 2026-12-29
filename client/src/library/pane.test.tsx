@@ -111,6 +111,100 @@ test("an entry in the trash keeps the notice of a relation and of a tag that wer
   expect(partOf(quiet, "Tags")).toBeUndefined();
 });
 
+const nobody = { total: 0, rows: [] };
+const partsOf = (html: string) =>
+  /<nav[^>]*aria-label="Parts of this entry"[^>]*>(.*?)<\/nav>/
+    .exec(html)?.[1]
+    ?.split(/<\/button>/)
+    .map((button) => button.replace(/<[^>]*>/g, "").trim())
+    .filter(Boolean);
+
+describe("the parts of an entry", () => {
+  const child = (record: string, kind: string, trashed: boolean) => ({
+    record,
+    kind,
+    title: record,
+    trashed,
+  });
+  const full = {
+    ...item,
+    children: [
+      child("01900000-0000-7000-8000-0000000000c1", "note", false),
+      child("01900000-0000-7000-8000-0000000000c2", "link", false),
+      child("01900000-0000-7000-8000-0000000000c3", "note", true),
+    ],
+    tags: new Map([
+      ["shore", here(true)],
+      ["tide", here(true)],
+      ["gone", here(false)],
+    ]),
+  };
+
+  test("are named above the fields with what each holds", () => {
+    const html = paneWith(related, full, new Texts(), true);
+    expect(partsOf(html)).toEqual(["Top", "Files and notes 2", "Tags 2", "Related 1"]);
+    expect(html.indexOf("Parts of this entry")).toBeLessThan(html.indexOf('class="fields"'));
+  });
+
+  test("are named also when they are empty, while the entry can be changed", () => {
+    const empty = { ...item, links: new Map() };
+    expect(partsOf(paneWith(nobody, empty, new Texts(), true))).toEqual([
+      "Top",
+      "Files and notes 0",
+      "Tags 0",
+      "Related 0",
+    ]);
+  });
+
+  test("leave out what an entry to read does not show, and are not there without parts", () => {
+    expect(partsOf(paneWith(nobody, { ...full, links: new Map() }))).toEqual([
+      "Top",
+      "Files and notes 2",
+      "Tags 2",
+    ]);
+    const trashed = { ...full, trashed: here(true), tags: new Map() };
+    expect(partsOf(paneWith(related, trashed, new Texts(), true))).toEqual([
+      "Top",
+      "Files and notes 2",
+      "Related 1",
+    ]);
+    const bare = paneWith(nobody, { ...item, links: new Map() });
+    expect(bare).toContain('class="fields"');
+    expect(bare).not.toContain("<nav");
+  });
+
+  test("count the related items that the entry lists, so not those in the trash", () => {
+    expect(partsOf(paneWith(nobody, full, new Texts(), true))).toEqual([
+      "Top",
+      "Files and notes 2",
+      "Tags 2",
+      "Related 0",
+    ]);
+    const toRead = paneWith(nobody, full);
+    expect(partsOf(toRead)).toEqual(["Top", "Files and notes 2", "Tags 2"]);
+    expect(partOf(toRead, "Related items")).toBeUndefined();
+  });
+
+  test("count every relation while the list of related items loads", () => {
+    const loading = paneWith(undefined, full);
+    expect(partsOf(loading)).toEqual(["Top", "Files and notes 2", "Tags 2", "Related 1"]);
+    expect(relatedOf(loading)).toContain('aria-busy="true"');
+  });
+
+  test("count the related items past the first page of their list", () => {
+    const others = Array.from(
+      { length: 501 },
+      (_, at) => `01900000-0000-7000-8000-${String(at).padStart(12, "0")}` as RecordId,
+    );
+    const links = new Map(others.map((other) => [other, here(true)]));
+    const rows = others
+      .slice(0, 500)
+      .map((record) => ({ record, title: "", creators: "", year: null }));
+    const html = paneWith({ total: 501, rows }, { ...full, links });
+    expect(partsOf(html)).toEqual(["Top", "Files and notes 2", "Tags 2", "Related 501"]);
+  });
+});
+
 describe("a wish to open an entry", () => {
   const paper = {
     kind: "attachment",
@@ -227,7 +321,6 @@ describe("a wish to open an entry", () => {
 });
 
 describe("a text that was not saved, in a library that the user may only read", () => {
-  const nobody = { total: 0, rows: [] };
   const refused = async <V, C>(key: string, kind: Kind<V, C>, before: C, value: V) => {
     const typed = new Texts();
     const cell = here(before) as unknown as Here<C>;

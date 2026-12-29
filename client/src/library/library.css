@@ -328,7 +328,7 @@
 .pane {
   display: flex;
   flex-direction: column;
-  overflow: hidden auto;
+  overflow: hidden;
   min-height: 0;
   border-left: 1px solid var(--border);
   background: var(--muted);
@@ -336,14 +336,38 @@
 
 .pane-body {
   display: flex;
+  flex: 1 1 auto;
   flex-direction: column;
   gap: 0.75rem;
+  overflow: hidden auto;
+  min-height: 0;
   padding: 0.75rem 1rem 1.5rem;
   font-size: 0.875rem;
 }
 
 .pane-body > .button {
   align-self: start;
+}
+
+.parts {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  column-gap: 0.5rem;
+  padding: 0 1rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.parts .text-button {
+  padding: 0.25rem 0;
+}
+
+.parts + .pane-body {
+  padding-top: 0.5rem;
+}
+
+.parts .count {
+  color: var(--muted-foreground);
 }
 
 .pane h3 {
@@ -1039,5 +1063,13 @@ a {
 
   .toolbar .whole {
     flex-basis: 60%;
+  }
+}
+
+@media (max-width: 45rem) and (min-height: 45rem) {
+  .parts {
+    order: 1;
+    border-top: 1px solid var(--border);
+    border-bottom: 0;
   }
 }

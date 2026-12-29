@@ -1,4 +1,4 @@
-import { type RefObject, useEffect, useId, useState } from "react";
+import { type RefObject, useEffect, useId, useMemo, useState } from "react";
 import type { ItemType, RecordId } from "../api/generated.ts";
 import { itemTypes } from "../api/generated.ts";
 import type { Cell } from "../core/cells.ts";
@@ -39,6 +39,9 @@ const CONTROLS =
   "textarea:enabled, input:enabled:not([type=file]), select:enabled, button:enabled, a[href]";
 const TEXT = "textarea, .note-editor [role=textbox]";
 
+const entryIn = (pane: HTMLElement | null) =>
+  pane?.querySelector<HTMLElement>(".pane-body") ?? pane;
+
 export function grant(
   desk: Pick<Desk, "client" | "row" | "dialog">,
   pane: HTMLElement | null,
@@ -70,7 +73,7 @@ export function grant(
     }
   };
   const into = (what: string) =>
-    grantNow(() => (pane?.querySelector<HTMLElement>(what) ?? pane)?.focus());
+    grantNow(() => (pane?.querySelector<HTMLElement>(what) ?? entryIn(pane))?.focus());
   if (to === "open" && answer.kind !== "note") {
     void paperOf(desk, answer).then((paper) =>
       paper === null ? into(CONTROLS) : grantNow(() => desk.dialog(reading(paper, null))),
@@ -95,7 +98,15 @@ export function Pane({
   onWish: (wish: Wish | null) => void;
 }) {
   const { toList } = useDesk();
-  useKeptFocus(pane);
+  const entry = useMemo(
+    () => ({
+      get current() {
+        return entryIn(pane.current);
+      },
+    }),
+    [pane],
+  );
+  useKeptFocus(pane, entry);
   const { item } = texts;
   const { records, active } = selection;
   const [one] = records.size === 1 ? records : [active?.record];
@@ -182,50 +193,61 @@ function Record({
     setInner(null);
   };
   return (
-    <div id="pane" className="pane-body">
-      {inner !== null && (
-        <button id="pane-back" type="button" className="text-button" onClick={back}>
-          ‹ {texts.item.back(plain(titleOf(outer), 60) || texts.list.untitled)}
-        </button>
-      )}
-      {isTrue(last.trashed) && <p className="kept">{texts.item.inTrash}</p>}
-      <About cell={last.trashed} />
-      {last.kind === "item" && (
-        <ItemPart
-          key={last.record}
-          answer={last}
-          collections={collections}
-          isReadOnly={isReadOnly}
-          onInner={setInner}
-          onNew={(made, isStill) => {
-            if (isStill()) {
-              onWish(writing(made, isStill));
-              setInner(made);
-            }
-          }}
-        />
-      )}
-      {last.kind === "attachment" && (
-        <FilePart key={last.record} answer={last} isReadOnly={isReadOnly} />
-      )}
-      {last.kind === "note" && <NotePart key={last.record} answer={last} isReadOnly={isReadOnly} />}
-      {last.kind === "collection" && (
-        <Field
-          key={last.record}
-          id={`${last.record} name`}
-          label={texts.ask.name}
-          cell={last.cells.name}
-          isReadOnly
-          store={async () => ({ why: "" })}
-        />
-      )}
-      {last.kind === "annotation" && (
-        <p className="note">
-          {plain(textOf(last.cells.text) || textOf(last.cells.comment), 5_000)}
-        </p>
-      )}
-      <Added answer={last} />
-    </div>
+    <>
+      {last.kind === "item" && <Parts answer={last} isReadOnly={isReadOnly} />}
+      <section
+        id="pane"
+        className="pane-body"
+        aria-label={texts.item.label}
+        // Firefox makes a box that scrolls a stop of the key Tab.
+        tabIndex={-1}
+      >
+        {inner !== null && (
+          <button id="pane-back" type="button" className="text-button" onClick={back}>
+            ‹ {texts.item.back(plain(titleOf(outer), 60) || texts.list.untitled)}
+          </button>
+        )}
+        {isTrue(last.trashed) && <p className="kept">{texts.item.inTrash}</p>}
+        <About cell={last.trashed} />
+        {last.kind === "item" && (
+          <ItemPart
+            key={last.record}
+            answer={last}
+            collections={collections}
+            isReadOnly={isReadOnly}
+            onInner={setInner}
+            onNew={(made, isStill) => {
+              if (isStill()) {
+                onWish(writing(made, isStill));
+                setInner(made);
+              }
+            }}
+          />
+        )}
+        {last.kind === "attachment" && (
+          <FilePart key={last.record} answer={last} isReadOnly={isReadOnly} />
+        )}
+        {last.kind === "note" && (
+          <NotePart key={last.record} answer={last} isReadOnly={isReadOnly} />
+        )}
+        {last.kind === "collection" && (
+          <Field
+            key={last.record}
+            id={`${last.record} name`}
+            label={texts.ask.name}
+            cell={last.cells.name}
+            isReadOnly
+            store={async () => ({ why: "" })}
+          />
+        )}
+        {last.kind === "annotation" && (
+          <p className="note">
+            {plain(textOf(last.cells.text) || textOf(last.cells.comment), 5_000)}
+          </p>
+        )}
+        <Added answer={last} />
+      </section>
+    </>
   );
 }
 
@@ -301,6 +323,58 @@ function ItemPart({
   );
 }
 
+type Part = "files" | "tags" | "related";
+
+function Parts({ answer, isReadOnly }: { answer: Shown<"item">; isReadOnly: boolean }) {
+  const { parts } = texts;
+  const { count } = useRelated(answer.links);
+  const counts: readonly (readonly [Part, number])[] = [
+    ["files", answer.children.filter(({ trashed }) => !trashed).length],
+    ["tags", held(answer.tags).length],
+    ["related", count],
+  ];
+  const shown = counts.filter(([, count]) => !isReadOnly || count > 0);
+  if (shown.length === 0) {
+    return null;
+  }
+  const go = (from: HTMLElement, part: Part | null) => {
+    const body = from.closest(".pane")?.querySelector(".pane-body");
+    if (part === null) {
+      const type = body
+        ?.querySelector(".fields")
+        ?.querySelector<HTMLElement>(`:is(${CONTROLS}, [tabindex])`);
+      body?.scrollTo({ top: 0 });
+      type?.focus({ preventScroll: true });
+      type?.scrollIntoView({ block: "nearest" });
+    } else {
+      const target = body?.querySelector(`[data-part=${part}]`);
+      target?.scrollIntoView({ block: "start" });
+      target?.querySelector<HTMLElement>("h3")?.focus({ preventScroll: true });
+    }
+  };
+  return (
+    <nav className="parts" aria-label={parts.label}>
+      <button
+        type="button"
+        className="text-button"
+        onClick={({ currentTarget }) => go(currentTarget, null)}
+      >
+        {parts.top}
+      </button>
+      {shown.map(([part, count]) => (
+        <button
+          key={part}
+          type="button"
+          className="text-button"
+          onClick={({ currentTarget }) => go(currentTarget, part)}
+        >
+          {parts[part]} <span className="count">{count}</span>
+        </button>
+      ))}
+    </nav>
+  );
+}
+
 function Type({ answer, isReadOnly }: { answer: Shown<"item">; isReadOnly: boolean }) {
   const { client, row, typed, dialog, say } = useDesk();
   const id = useId();
@@ -336,7 +410,7 @@ function Type({ answer, isReadOnly }: { answer: Shown<"item">; isReadOnly: boole
         {texts.item.type}
       </label>
       {isReadOnly ? (
-        <span id={id} className="field-text">
+        <span id={id} className="field-text" tabIndex={-1}>
           {from === null ? texts.item.noType : shared.types[from]}
         </span>
       ) : (
@@ -392,6 +466,7 @@ function Children({
   return (
     <section
       className={isOver ? "part drop-now" : "part"}
+      data-part="files"
       aria-labelledby={heading}
       onDragOver={(event) => {
         if (canAdd && event.dataTransfer.types.includes("Files")) {
@@ -476,6 +551,20 @@ function Children({
 const held = <K,>(cells: ReadonlyMap<K, Cell<boolean>>): K[] =>
   [...cells].flatMap(([key, cell]) => (isTrue(cell) ? [key] : []));
 
+function useRelated(links: ReadonlyMap<RecordId, Cell<boolean>>) {
+  const { client, row } = useDesk();
+  const records = held(links).sort();
+  const order = orderOf(row.library, { records });
+  const asked = useAnswer(client, { ask: "list", ...order, from: 0, to: 500 });
+  const rows = useLast(asked)?.rows.filter(({ record }) => records.includes(record));
+  return {
+    records,
+    rows: rows ?? [],
+    isBusy: asked === undefined,
+    count: asked?.total ?? records.length,
+  };
+}
+
 function InCollections({
   answer: { record: item, collections: cells, unset },
   collections,
@@ -542,60 +631,55 @@ function Links({
   const at = { client, library: row.library };
   const heading = useId();
   const { linked, list } = texts;
-  const records = held(cells).sort();
-  const order = orderOf(row.library, { records });
-  const asked = useAnswer(client, { ask: "list", ...order, from: 0, to: 500 });
-  const rows = useLast(asked)?.rows ?? [];
+  const { records, rows, isBusy, count } = useRelated(cells);
   const link = useChain(cells, unset, (other, present: boolean, base) =>
     store(at, { type: "item.link", item, other, present, base }),
   );
-  if (isReadOnly && records.length === 0 && !hasKept(cells.values())) {
+  if (isReadOnly && count === 0 && !hasKept(cells.values())) {
     return null;
   }
   return (
-    <section className="part" aria-labelledby={heading}>
+    <section className="part" data-part="related" aria-labelledby={heading}>
       <h3 id={heading} tabIndex={-1}>
         {linked.title}
       </h3>
       <AboutAll cells={cells.values()} />
-      <ul className="children" aria-busy={asked === undefined}>
-        {rows
-          .filter(({ record }) => records.includes(record))
-          .map(({ record, title, creators, year }) => {
-            const name = plain(title) || list.untitled;
-            return (
-              <li key={record}>
-                <span className="kind kind-item" aria-hidden="true" />
+      <ul className="children" aria-busy={isBusy}>
+        {rows.map(({ record, title, creators, year }) => {
+          const name = plain(title) || list.untitled;
+          return (
+            <li key={record}>
+              <span className="kind kind-item" aria-hidden="true" />
+              <button
+                type="button"
+                className="child"
+                aria-label={texts.below.open(name)}
+                onClick={() => show(record)}
+              >
+                <bdi>{name}</bdi>
+                <span className="about">
+                  {[plain(creators, 60), year].filter(Boolean).join(", ")}
+                </span>
+              </button>
+              {!isReadOnly && (
                 <button
                   type="button"
-                  className="child"
-                  aria-label={texts.below.open(name)}
-                  onClick={() => show(record)}
+                  className="icon-button"
+                  aria-label={linked.remove(name)}
+                  title={linked.remove(name)}
+                  onClick={() =>
+                    void link(record, false).then((why) => {
+                      say(why);
+                      document.getElementById(heading)?.focus();
+                    })
+                  }
                 >
-                  <bdi>{name}</bdi>
-                  <span className="about">
-                    {[plain(creators, 60), year].filter(Boolean).join(", ")}
-                  </span>
+                  ×
                 </button>
-                {!isReadOnly && (
-                  <button
-                    type="button"
-                    className="icon-button"
-                    aria-label={linked.remove(name)}
-                    title={linked.remove(name)}
-                    onClick={() =>
-                      void link(record, false).then((why) => {
-                        say(why);
-                        document.getElementById(heading)?.focus();
-                      })
-                    }
-                  >
-                    ×
-                  </button>
-                )}
-              </li>
-            );
-          })}
+              )}
+            </li>
+          );
+        })}
       </ul>
       {!isReadOnly && (
         <div className="part-actions">

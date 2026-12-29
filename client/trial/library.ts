@@ -62,6 +62,7 @@ const names = [
   "a library to read",
   "a library without files",
   "two people at one field",
+  "the parts of an entry",
   "the keys of a field",
   "keys while a new item is made",
   "a long list",
@@ -1404,7 +1405,7 @@ async function works(at: Trial, tab: Tab): Promise<void> {
   await closed("after a file that no collection takes");
   await tab.getByText("A file or a note without an item cannot be in a collection.").waitFor();
   await select(tab, "Alpha deltas");
-  await drop(tab, '.pane section:has-text("Files, links and notes")', "Onto.txt");
+  await drop(tab, '.pane section.part:has-text("Files, links and notes")', "Onto.txt");
   await pane.getByRole("button", { name: "Show Onto.txt" }).waitFor();
 
   await create(tab, "Book", "Gamma to delete");
@@ -1836,6 +1837,14 @@ async function byKeyboard(at: Trial): Promise<void> {
     .getByRole("button", { name: "Remove from the collection Rack" })
     .waitFor({ state: "hidden" });
   await until("the focus after a collection is left", () => isAt("The selected entry"));
+  await tab.setViewportSize({ width: 480, height: 720 });
+  const body = paneOf(tab).locator(".pane-body");
+  await body.evaluate((body) => body.scrollTo({ top: body.scrollHeight }));
+  await keyboard.press("PageUp");
+  await until("Page Up in the entry that has the focus after a collection is left", () =>
+    body.evaluate((body) => body.scrollTop < body.scrollHeight - body.clientHeight - 1),
+  );
+  await tab.setViewportSize({ width: 1280, height: 800 });
   await tabTo("Remove the relation to Four");
   await keyboard.press("Enter");
   await tab
@@ -2410,6 +2419,10 @@ async function toRead(at: Trial): Promise<void> {
       "Show A page",
       "Show Second",
       "Show all 250 creators",
+      "Top",
+      "Files and notes 2",
+      "Tags 1",
+      "Related 1",
     ].sort(),
     "a library to read offers no way to edit",
   );
@@ -3043,7 +3056,7 @@ async function fullItem(at: Trial): Promise<void> {
   await dialog.getByLabel("Find an item").first().fill("full");
   await tab.getByRole("option", { name: "Full" }).waitFor();
   await press(tab, "Add");
-  const related = pane.locator('section:has-text("Related items")');
+  const related = pane.locator('section.part:has-text("Related items")');
   await related.getByText("A change of yours was not taken").waitFor({ timeout: limits.sync });
   await at.becomesEqual(
     () => related.getByRole("button", { name: /^(Show|Remove the relation to) Full$/ }).count(),
@@ -3262,6 +3275,241 @@ async function withLateSaves(at: Trial): Promise<Tab> {
   return tab;
 }
 
+async function entryParts(at: Trial): Promise<void> {
+  const { send } = await program(at.user);
+  const [item, other, alone] = [newId<RecordId>(), newId<RecordId>(), newId<RecordId>()];
+  const values = {
+    type: "article" as const,
+    title: "Tides by parts",
+    publication: "Shore papers",
+    volume: "12",
+    issue: "3",
+    pages: "41-58",
+    date: "2021",
+    abstract: "A line that says little. ".repeat(40),
+    url: "https://example.org/tides",
+  };
+  await send(
+    { type: "item.create", item, values },
+    { type: "item.create", item: other, values: { type: "book", title: "Moon tables" } },
+    {
+      type: "item.create",
+      item: alone,
+      values: { type: "article", title: "Tides alone", abstract: values.abstract },
+    },
+    { type: "item.tag", item, tag: "shore", present: true, base: null },
+    { type: "item.link", item, other, present: true, base: null },
+    {
+      type: "attachment.create",
+      attachment: newId(),
+      parent: item,
+      values: { title: "A page", url: "https://example.org/" },
+    },
+  );
+  const tab = await at.device(0).open(at.user);
+  await synced(tab);
+  const pane = paneOf(tab);
+  const parts = pane.getByRole("navigation", { name: "Parts of this entry" });
+  const isAt = (name: string) => focusIsAt(tab, name);
+  const named = async () =>
+    (await parts.getByRole("button").allInnerTexts()).map((name) => name.replace(/\s+/g, " "));
+  const focusName = () =>
+    tab.evaluate(() => {
+      const element = document.activeElement as HTMLElement | null;
+      const own =
+        element !== null && "labels" in element ? (element as HTMLInputElement).labels : null;
+      const text =
+        element?.getAttribute("aria-label") ?? own?.[0]?.textContent ?? element?.textContent;
+      return (text ?? "").replace(/\s+/g, " ").trim();
+    });
+  const body = pane.locator(".pane-body");
+  const scrolled = () => body.evaluate((body) => body.scrollTop);
+  const partIn = (heading: string) =>
+    pane.evaluate((pane, heading) => {
+      const isIn = (one: Element | null | undefined, around: Element | null) => {
+        const { top, bottom } = one?.getBoundingClientRect() ?? new DOMRect();
+        const box = around?.getBoundingClientRect() ?? new DOMRect();
+        return top >= box.top - 1 && bottom <= Math.min(box.bottom, innerHeight) + 1;
+      };
+      const shown = [...pane.querySelectorAll("h3")].find((one) => one.textContent === heading);
+      const { left, right, top, bottom } = shown?.getBoundingClientRect() ?? new DOMRect();
+      const hit = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
+      return {
+        isFocused: shown !== undefined && shown === document.activeElement,
+        isSeen:
+          isIn(pane.querySelector("nav"), pane) &&
+          isIn(shown, pane) &&
+          hit !== null &&
+          shown?.contains(hit) === true,
+      };
+    }, heading);
+  for (const [width, height] of [
+    [1280, 800],
+    [480, 720],
+  ] as const) {
+    const about = `in a window of ${width} by ${height}`;
+    await tab.setViewportSize({ width, height });
+    await select(tab, "Tides by parts");
+    await gridOf(tab).focus();
+    await tab.keyboard.press("Enter");
+    await at.becomesEqual(
+      () => isAt("Top"),
+      true,
+      `Enter on a row puts the focus on the parts of its entry, ${about}`,
+    );
+    at.equal(
+      await named(),
+      ["Top", "Files and notes 1", "Tags 1", "Related 1"],
+      `the parts of an entry say how much each holds, ${about}`,
+    );
+    const stops: string[] = [];
+    for (let pressed = 0; pressed < 4; pressed += 1) {
+      await tab.keyboard.press("Tab");
+      stops.push(await focusName());
+    }
+    at.equal(
+      stops,
+      ["Files and notes 1", "Tags 1", "Related 1", "Type"],
+      `Tab leads from Top through each part to the type, ${about}`,
+    );
+    const back: string[] = [];
+    for (let pressed = 0; pressed < 4; pressed += 1) {
+      await tab.keyboard.press("Shift+Tab");
+      back.push(await focusName());
+    }
+    at.equal(
+      back,
+      ["Related 1", "Tags 1", "Files and notes 1", "Top"],
+      `Shift+Tab leads from the type back through each part to Top, ${about}`,
+    );
+    for (const [name, heading, next] of [
+      ["Files and notes 1", "Files, links and notes", "Show A page"],
+      ["Tags 1", "Tags", "Remove the tag shore"],
+      ["Related 1", "Related items", "Show Moon tables"],
+    ] as const) {
+      await parts.getByRole("button", { name, exact: true }).focus();
+      await tab.keyboard.press("Enter");
+      await at.becomesEqual(
+        () => partIn(heading),
+        { isFocused: true, isSeen: true },
+        `Enter on ${name} shows its part beside the parts and puts the focus on its heading, ${about}`,
+      );
+      await tab.keyboard.press("Tab");
+      await at.becomesEqual(
+        () => isAt(next),
+        true,
+        `Tab after ${name} goes into its part, ${about}`,
+      );
+    }
+    await parts.getByRole("button", { name: "Top", exact: true }).click();
+    const type = pane.getByLabel("Type", { exact: true });
+    await at.becomesEqual(
+      async () => [await isAt("Type"), await inWindow(type), await scrolled()],
+      [true, true, 0],
+      `a click on Top scrolls the entry to its start and puts the focus on the type, ${about}`,
+    );
+  }
+  const second = await at.device(1).open(at.user);
+  await synced(second);
+  const related = pane.getByRole("button", { name: "Show Moon tables", exact: true });
+  const toTrash = async (title: string) => {
+    await lineOf(second, title).click();
+    await press(second, "Move to the trash");
+    await lineOf(second, title).waitFor({ state: "hidden" });
+    await synced(second);
+  };
+  await toTrash("Moon tables");
+  await at.becomesEqual(
+    async () => [await named(), await related.count()],
+    [["Top", "Files and notes 1", "Tags 1", "Related 0"], 0],
+    "Related counts no item in the trash, while the entry stays open",
+    "sync",
+  );
+  await toTrash("Tides by parts");
+  await toTrash("Tides alone");
+  await press(tab, "Trash");
+  await lineOf(tab, "Tides by parts").click();
+  await pane.getByText("This entry is in the trash. Restore it to change it.").waitFor();
+  await at.becomesEqual(
+    named,
+    ["Top", "Files and notes 1", "Tags 1"],
+    "an entry in the trash names no related item while that item is in the trash too",
+  );
+  await body.evaluate((body) => body.scrollTo({ top: body.scrollHeight }));
+  await parts.getByRole("button", { name: "Top", exact: true }).focus();
+  await tab.keyboard.press("Enter");
+  const shownType = () =>
+    pane.evaluate((pane) => {
+      const label = [...pane.querySelectorAll("label")].find((one) => one.textContent === "Type");
+      const type = label === undefined ? null : document.getElementById(label.htmlFor);
+      const { top, bottom } = type?.getBoundingClientRect() ?? new DOMRect();
+      return {
+        isFocused: type !== null && type === document.activeElement,
+        isSeen: bottom > top && top >= 0 && bottom <= innerHeight,
+      };
+    });
+  await at.becomesEqual(
+    async () => [await shownType(), await scrolled()],
+    [{ isFocused: true, isSeen: true }, 0],
+    "Top puts the focus on the type of an entry in the trash, in a window of 480 by 720",
+  );
+  await tab.setViewportSize({ width: 480, height: 160 });
+  await tab.evaluate(() => {
+    const content = document.querySelector(".content");
+    const bar = document.querySelector(".pane .parts");
+    if (content !== null && bar !== null) {
+      content.scrollTop += bar.getBoundingClientRect().bottom + 20 - innerHeight;
+    }
+  });
+  at.equal(
+    (await shownType()).isSeen,
+    false,
+    "the type is below a window of 480 by 160 that shows the bar of the parts at its lower edge",
+  );
+  await parts.getByRole("button", { name: "Top", exact: true }).click();
+  await at.becomesEqual(
+    shownType,
+    { isFocused: true, isSeen: true },
+    "a click on Top brings the type into a window of 480 by 160 and puts the focus on it",
+  );
+  await press(second, "Trash");
+  await lineOf(second, "Moon tables").click();
+  await press(second, "Restore");
+  await lineOf(second, "Moon tables").waitFor({ state: "hidden" });
+  await synced(second);
+  await at.becomesEqual(
+    async () => [await named(), await related.count()],
+    [["Top", "Files and notes 1", "Tags 1", "Related 1"], 1],
+    "a related item that comes back from the trash counts again, while the entry stays open",
+    "sync",
+  );
+  await tab.setViewportSize({ width: 480, height: 720 });
+  await lineOf(tab, "Tides alone").click();
+  await pane.getByText("Tides alone", { exact: true }).waitFor();
+  at.equal(
+    await parts.count(),
+    0,
+    "an entry in the trash without files, tags and relations has no bar",
+  );
+  await gridOf(tab).focus();
+  await tab.keyboard.press("Enter");
+  await at.becomesEqual(
+    () => isAt("The selected entry"),
+    true,
+    "Enter on the row of an entry in the trash without a control puts the focus on the entry",
+  );
+  at.holds(
+    await body.evaluate((body) => body.scrollTop === 0 && body.scrollHeight > body.clientHeight),
+    "the entry without a control is longer than its place in a window of 480 by 720",
+  );
+  await tab.keyboard.press("PageDown");
+  await at.becomes(
+    scrolled,
+    (top) => top > 0,
+    "Page Down shows more of an entry in the trash without a control, in a window of 480 by 720",
+  );
+}
+
 async function fieldKeys(at: Trial): Promise<void> {
   const { send } = await program(at.user);
   await send(
@@ -3380,7 +3628,7 @@ async function keysAfterNew(at: Trial): Promise<void> {
   at.equal(await isInList(), true, "the list has the focus again after a choice of its menu");
   await keyboard.press("Enter");
   await at.becomesEqual(
-    () => focusIsAt(tab, "Type"),
+    () => focusIsAt(tab, "Top"),
     true,
     "Enter opens the entry from the list while a choice of its menu runs",
   );
@@ -3799,16 +4047,12 @@ async function doubleClick(at: Trial): Promise<void> {
   await goesTo("the key Enter puts the focus into the editor of a note", () => isIn(editorOf(tab)));
   await lineOf(tab, "Bare").dblclick();
   await until("the focus in the entry of an item without a file", () => isIn(pane));
-  at.equal(
-    await focusIsAt(tab, "Type"),
-    true,
-    "an item without a file gets the focus in its entry",
-  );
+  at.equal(await focusIsAt(tab, "Top"), true, "an item without a file gets the focus in its entry");
   await opensNothing("a double click on an item without a file");
   await lineOf(tab, "Bare").click();
   await keyboard.press("Enter");
   await goesTo("the key Enter puts the focus into the entry of an item without a file", () =>
-    focusIsAt(tab, "Type"),
+    focusIsAt(tab, "Top"),
   );
   await select(tab, "Rivers");
   await press(tab, "Move Rivers.pdf to the trash");
@@ -3839,6 +4083,8 @@ async function doubleClick(at: Trial): Promise<void> {
   await pane.getByLabel("Given name of creator 1").fill("Solo");
   await pane.getByLabel("Given name of creator 1").press("Enter");
   await pane.getByText("A creator with a given name also needs a family name.").waitFor();
+  await press(tab, "Move Notes.txt to the trash");
+  await pane.getByRole("button", { name: "Download Notes.txt" }).waitFor({ state: "hidden" });
   await press(tab, "Move to the trash");
   await lineOf(tab, "Rivers").waitFor({ state: "detached" });
   await press(tab, "Trash");
@@ -4025,7 +4271,7 @@ async function clickAfterKey(at: Trial): Promise<void> {
     return (await title.count()) > 0 && (await title.first().inputValue()) === "T159";
   });
   await at.becomes(
-    () => focusIsAt(tab, "Type"),
+    () => focusIsAt(tab, "Top"),
     (is) => is,
     "the key Enter after the key End opens the row that End selects",
     "look",
@@ -4471,7 +4717,7 @@ async function slowPress(at: Trial): Promise<void> {
     await select(tab, "Alpha");
     return false;
   });
-  await drop(tab, '.pane section:has-text("Files, links and notes")', "One.txt");
+  await drop(tab, '.pane section.part:has-text("Files, links and notes")', "One.txt");
   await sleep(11_000);
   const added = tab.getByText("1 file added");
   at.equal(await added.count(), 0, "the page does not change under the mouse");
@@ -5965,6 +6211,7 @@ const scenarios: Partial<Record<Name, (at: Trial) => Promise<void>>> = {
   "a library to read": toRead,
   "a library without files": withoutFiles,
   "two people at one field": twoAtOnce,
+  "the parts of an entry": entryParts,
   "the keys of a field": fieldKeys,
   "keys while a new item is made": keysAfterNew,
   "a long list": longList,

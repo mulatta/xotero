@@ -34,8 +34,10 @@ export function Tags({ answer, isReadOnly }: { answer: Shown<"item">; isReadOnly
     return null;
   }
   return (
-    <section className="part" aria-labelledby={heading}>
-      <h3 id={heading}>{said.title}</h3>
+    <section className="part" data-part="tags" aria-labelledby={heading}>
+      <h3 id={heading} tabIndex={-1}>
+        {said.title}
+      </h3>
       <AboutAll cells={cells.values()} />
       <ul className="chips">
         {held.map((tag) => {

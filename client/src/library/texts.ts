@@ -181,6 +181,14 @@ export const texts = {
     trash: (title: string) => `Move ${title} to the trash`,
   },
 
+  parts: {
+    label: "Parts of this entry",
+    top: "Top",
+    files: "Files and notes",
+    tags: "Tags",
+    related: "Related",
+  },
+
   note: {
     title: "Note",
     label: "Text of the note",
