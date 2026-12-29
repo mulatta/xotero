@@ -11,6 +11,7 @@ import {
   type RecordId,
   type Rule,
   type Sha256,
+  type UploadId,
   type UserId,
 } from "../src/api/generated.ts";
 import { groupId } from "./rows.ts";
@@ -1130,6 +1131,73 @@ describe("what API.md says beyond the traces", () => {
       refused(first, "file_missing"),
       refused(stale, "conflict"),
     ]);
+  });
+
+  test("a file comes to a library from its own rows and its own posts, not from another's", () => {
+    const server = modelServer(T);
+    const home = "0d4b6f0a-2c1e-4a39-b7f5-1e3c5a7d9b01" as LibraryId;
+    server.open(groupId, "group");
+    server.open(home, "personal");
+    server.admit(groupId, alice, true);
+    server.admit(home, alice, true);
+    const sha256 = "ab".repeat(32) as Sha256;
+    const statusOf = (reply: { kind: "refused"; status: number } | { kind: "unanswered" }) =>
+      reply.kind === "refused" ? reply.status : 0;
+    const ask = (library: LibraryId) => {
+      const reply = server.answer(alice, "askUpload", {
+        params: { library },
+        body: { sha256, size: 1 },
+      });
+      return reply.kind === "answer" ? reply.answer : statusOf(reply);
+    };
+    const form = (library: LibraryId) => {
+      const asked = ask(library);
+      if (typeof asked === "number" || !("upload" in asked)) {
+        throw new Error(JSON.stringify(asked));
+      }
+      return asked;
+    };
+    const finish = (library: LibraryId, upload: UploadId) => {
+      const reply = server.answer(alice, "finishUpload", { params: { library, upload } });
+      return reply.kind === "answer" ? reply.answer : statusOf(reply);
+    };
+    const attach = (library: LibraryId) => {
+      const attachment = idAt<RecordId>(T);
+      const send = (command: Command) => {
+        const reply = server.answer(alice, "commands", {
+          params: { library },
+          body: { epoch: server.epoch, commands: [command] },
+        });
+        return reply.kind === "answer" ? reply.answer.outcomes[0]?.result : statusOf(reply);
+      };
+      send(create("attachment", attachment));
+      return send({
+        id: idAt(T),
+        type: "attachment.set_file",
+        attachment,
+        sha256,
+        size: 1,
+        filename: "a.pdf",
+        content_type: "application/pdf",
+        base: null,
+      });
+    };
+
+    const first = form(groupId);
+    expect(server.post(first.form, sha256, 1)).toBe(201);
+    expect(finish(groupId, first.upload)).toMatchObject({ finished: true });
+    expect(attach(groupId)).toBe("applied");
+    expect(ask(groupId)).toEqual({ present: true });
+
+    const second = form(home);
+    expect(finish(home, second.upload)).toBe(409);
+    expect(attach(home)).toBe("file_missing");
+    expect(server.post(second.form, sha256, 1)).toBe(201);
+    const answer = finish(home, second.upload);
+    expect(server.post(first.form, sha256, 1)).toBe(201);
+    server.clock += 1000;
+    expect(finish(home, second.upload)).toEqual(answer);
+    expect(attach(home)).toBe("applied");
   });
 
   test("a link is on the item with the lower id", () => {

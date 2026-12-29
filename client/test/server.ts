@@ -318,22 +318,22 @@ export function modelServer(clock: number): ModelServer {
   const members = new Map<LibraryId, Map<UserId, { write: boolean; files: boolean }>>();
   const decisions: Decision[] = [];
   const bucket = new Map<Sha256, number>();
+  const writers = new Map<Sha256, UploadId>();
   const uploads = new Map<UploadId, Uploading>();
   const texts: ModelServer["texts"] = new Map();
   const missing = new Set<Held>();
   let epochs = 1;
 
-  const files = () =>
-    [...libraries.values()].flatMap(({ cells }) =>
-      Array.from(cells, ([record, held]) => {
-        const cell = held.get("file");
-        return cell === undefined
-          ? []
-          : [{ record, cell, file: JSON.parse(cell.value) as StoredFile }];
-      }).flat(),
-    );
-  const stored = (sha256: Sha256) =>
-    files().find(({ cell, file }) => file.sha256 === sha256 && !missing.has(cell))?.file;
+  const filesOf = ({ cells }: Library) =>
+    Array.from(cells, ([record, held]) => {
+      const cell = held.get("file");
+      return cell === undefined
+        ? []
+        : [{ record, cell, file: JSON.parse(cell.value) as StoredFile }];
+    }).flat();
+  const files = () => [...libraries.values()].flatMap(filesOf);
+  const stored = (library: Library, sha256: Sha256) =>
+    filesOf(library).find(({ cell, file }) => file.sha256 === sha256 && !missing.has(cell))?.file;
 
   const server: ModelServer = {
     bucket,
@@ -359,7 +359,7 @@ export function modelServer(clock: number): ModelServer {
       }
     },
     post: ({ fields }, sha256, size) => {
-      const { key, length, until } = fields;
+      const { key, length, until, upload } = fields;
       if (Number(until) < server.clock) {
         return 403;
       }
@@ -367,6 +367,7 @@ export function modelServer(clock: number): ModelServer {
         return 400;
       }
       bucket.set(sha256, size);
+      writers.set(sha256, upload as UploadId);
       return 201;
     },
     collect: () => {
@@ -591,14 +592,14 @@ export function modelServer(clock: number): ModelServer {
           up.library === library.id &&
           up.sha256 === sha256,
       );
-      const file = stored(sha256) ?? ready?.[1];
+      const file = stored(library, sha256) ?? ready?.[1];
       if (file === undefined) {
         return { result: "file_missing" };
       }
       if (file.size !== size) {
         return invalid("value");
       }
-      if (stored(sha256) === undefined && ready !== undefined) {
+      if (stored(library, sha256) === undefined && ready !== undefined) {
         uploads.delete(ready[0]);
       }
       const before = cell && (JSON.parse(cell.value) as StoredFile);
@@ -838,7 +839,7 @@ export function modelServer(clock: number): ModelServer {
         return refused(403, { code: "denied" });
       }
       const { sha256, size } = body;
-      if (stored(sha256) !== undefined) {
+      if (stored(library, sha256) !== undefined) {
         return answered({ present: true }, server.clock);
       }
       const id = `f0000000-0000-4000-8000-${(++made).toString(16).padStart(12, "0")}` as UploadId;
@@ -848,7 +849,7 @@ export function modelServer(clock: number): ModelServer {
         finished: false,
         until: until + BODY,
       });
-      const fields = { key: sha256, length: String(size), until: String(until) };
+      const fields = { key: sha256, length: String(size), until: String(until), upload: id };
       const form = { url: "https://bucket.example/files", fields };
       return answered({ upload: id, form, expires: rfc3339(until) as Timestamp }, server.clock);
     },
@@ -863,7 +864,8 @@ export function modelServer(clock: number): ModelServer {
       if (up?.account !== account || up.library !== params.library || up.until <= server.clock) {
         return refused(404);
       }
-      if (!up.finished && bucket.get(up.sha256) !== up.size) {
+      const wrote = bucket.get(up.sha256) === up.size && writers.get(up.sha256) === params.upload;
+      if (!up.finished && !wrote) {
         return refused(409, { code: "not_uploaded" });
       }
       const until = up.finished ? up.until : server.clock + WEEK;
