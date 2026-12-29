@@ -2127,7 +2127,8 @@ screen readers.
 
 A button that works for a while has `aria-disabled` and not `disabled`, because a browser takes the
 focus from a disabled button. When the control that has the focus goes away in the entry beside the
-list or among the tags, `library/focus.ts` gives the focus to the part of the page that held it.
+list or among the tags, `library/focus.ts` gives the focus to the part of the page that held it. In
+the entry that is the part that scrolls, so that the keys that scroll still work.
 When that part goes away too, as with a whole library, the heading of the page gets the focus.
 
 The browser may not have agreed to keep the copy of a device. Ten seconds after the page opens, the
@@ -2420,8 +2421,10 @@ selected. For an item that is the first PDF below it that is not in the trash, a
 is a PDF it is the file itself. Both open in the [reader](#the-pdf-reader), as "Open" does, and the
 focus is on the list when the reader closes. A note gets the focus in its editor. Every other entry
 gets the focus in the entry beside the list: on its first control that takes input, or on the entry
-itself when it has none. An entry in the trash, or in a library that the user may only read, can be
-without one. Nothing opens with Control or Shift, on the head, or with several selected rows. A
+itself when it has none. The entry itself is the part of it that scrolls, so that Page Down reads on
+in an entry that has no control. For an item, that control is "Top" in the bar of its parts, one Tab
+before "Files and notes". An entry in the trash, or in a library that the user may only read, can
+be without one. Nothing opens with Control or Shift, on the head, or with several selected rows. A
 double click also opens nothing on a row that was one of several selected rows before its first
 click. The key Tab leads from the list, past the heads of its columns, into the entry beside it.
 
@@ -2456,6 +2459,24 @@ buttons are disabled while nothing is selected. The menu of a row says each acti
 **The entry beside the list.** One answer brings all of it but the titles of the related items. A
 second question brings those. Until its answer is here, the list of the related items has
 `aria-busy`, because a list that still loads looks like the list of an item without relations.
+
+**The parts of an item.** A bar in the entry of an item names "Files and notes", "Tags" and
+"Related" with the number of entries, tags and items in each, as the side bar of Zotero does.
+"Related" counts the items that its part lists, so not those in the trash. It takes the total of
+that list, which goes on past the 500 rows that the part shows. While the list for the current
+relations has not answered, also after an earlier answer, it counts every relation, so an older list
+never holds the count. `Parts` in `library/pane.tsx` makes it. The bar stands outside the part of
+the entry that scrolls, so it stays in view. It is above that part, and below it in a window up to
+45rem wide and at least 45rem high, where a bar above the fields would break
+[the promise for 480 by 720](#the-library). A press on a part scrolls it to the top and puts the
+focus on its heading, so the next Tab reaches the first control of the part. A part without a
+control, such as the tags of an entry to read, passes that Tab on to the first control after it.
+"Top" scrolls back and puts the focus on the type. When the page around the entry scrolls too, as in
+a window 160 pixels high, "Top" also brings the type into view there. In an entry to read the type
+is a text that takes the focus but is no Tab stop, so that "Top" never puts the focus on a link
+further down. The bar names a part while the user may change the entry, and otherwise only while the
+part holds something, so it never names a part that the entry does not show. An entry with no part
+to name has no bar. A short entry that does not scroll has the bar too.
 
 **A field** is [a text that is saved when the user leaves it](#what-a-user-types). The creators are
 one cell, so the whole group of fields is one text.

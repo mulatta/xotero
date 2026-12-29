@@ -1687,7 +1687,8 @@ writes through the API makes what a scenario starts with.
 - **By keyboard alone.** The keys create items, a creator, collections, a tag, a relation, a web
   address and a file. They change the type, move a collection, colour a tag, sort and search, also in
   files. They select a range and rows that are apart. They download a file and keep it offline. They
-  delete, restore and delete permanently. A timer in the page notes each time at which nothing had
+  delete, restore and delete permanently. When the part of the collections goes away with the
+  focus, Page Up still scrolls the entry. A timer in the page notes each time at which nothing had
   the focus for 200 ms, and the list of these times has to be empty. Dragging needs a mouse.
 - **The bar of the list.** "Move to the trash" and "Restore" are icons with a name and a `title`.
   They are disabled without a selection, the keyboard reaches them, and their focus shows. "Delete
@@ -1743,6 +1744,21 @@ writes through the API makes what a scenario starts with.
   server has nothing of the item but its tombstone.
 - **Quick hands.** Two clicks at once on each button that removes something, and two types at once,
   leave no change to decide. The key Delete leaves an entry alone that the search has hidden.
+- **The parts of an entry.** An article with a long abstract and an address has a link, a tag and a
+  related book. Enter on its row puts the focus on "Top" in the bar of its parts, which says "Files
+  and notes 1", "Tags 1" and "Related 1", and Tab leads from there through each part to the type and
+  Shift+Tab back to "Top". Enter on each part shows its heading in the entry and puts the focus
+  there, and Tab then reaches the first control of the part. A click on "Top" scrolls the entry to
+  its start and puts the focus on the type. The trial does this in a window of 1280 by 800 and in
+  one of 480 by 720. Then a second device moves the book to the trash, and the open entry says
+  "Related 0" and lists no item. The second device moves the article to the trash too. In the trash
+  its bar names no related item, and Enter on "Top" from the end of the entry puts the focus on the
+  type, which is in view, and not on the link of the address. In a window of 480 by 160 that is
+  scrolled until the bar is at its lower edge, a click on "Top" brings the type into view and puts
+  the focus on it. When the second device restores the book, the entry that stays open says "Related 1" and
+  lists it again. A second article in the trash, with a long abstract and no file, tag, relation or
+  address, has no bar and no control: Enter on its row puts the focus on the entry, and Page Down
+  shows more of it in a window of 480 by 720.
 - **The keys of a field.** Enter begins a line in the abstract and in Extra, and Shift+Enter
   saves them. Shift+Enter begins a line in Rights, and Enter saves it and the title. A name that is
   typed into the dialog that renames a collection replaces the old name.
@@ -1751,7 +1767,7 @@ writes through the API makes what a scenario starts with.
   "Untitled", and no menu and no dialog was opened. The keys came after the choice, so the new entry
   is not selected ([the library](DESIGN.md#the-library) says why), and the trial selects it. Then
   "Move to the trash" of the menu of the list waits for its save. Enter opens the entry from the
-  list and puts the focus on its type, and Tab leaves the list.
+  list and puts the focus on "Top" in the bar of its parts, and Tab leaves the list.
 - **A file in the reader.** A click and a key open a PDF from the entry of its item, and a file of
   another type offers only the download. The mouse makes a highlight, and keys make an underline
   and delete it. Each time the reader closes, the focus is on the button that opened it. A second
@@ -1771,9 +1787,10 @@ writes through the API makes what a scenario starts with.
   the head, by Enter with two selected rows, or by a double click on one of two selected rows. The
   key Tab leads from the list into the entry. A note gets the focus in its editor, and what the
   user types there reaches the server. An item without a PDF, or with every PDF in the trash, gets
-  the focus in its entry. In the trash a note and an item get the focus on the entry itself. An
-  item in the trash that shows a refused change of its creators gets the focus in a name, because
-  the menu of the role before it is disabled.
+  the focus in its entry, on "Top" in the bar of its parts. In the trash a note and an item get the
+  focus on the entry itself. An item in the trash without files, tags and related items, which
+  therefore has no bar, and that shows a refused change of its creators gets the focus in a name,
+  because the menu of the role before it is disabled.
 - **A late answer after a double click.** The page sends a request of one kind only when the
   scenario lets it go (`mayHold`): a save, the bytes of a file, the ids or the place of a row, or
   the question about one record. While the item has no answer, its row is selected with another and

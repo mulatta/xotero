@@ -547,3 +547,9 @@ Decisions below that are not listed as replaced stay in force.
   [GATE.md](GATE.md#the-search-over-every-text-of-a-library) what it costs.
 - In the abstract and in Extra, Enter begins a line and Shift+Enter saves, as in Zotero. In every
   other field Enter saves.
+- The entry of an item has a bar at its top that leads to its files and notes, its tags and its
+  related items, as the side bar of Zotero does. In a window up to 45rem wide and at least 45rem
+  high the bar is at the lower edge of the entry instead, because at the top it would leave too
+  little of the first field in view. Of three ways that a prototype compared, the owner chose
+  this one. The other two are not built: empty fields that are rare for the type
+  behind "More fields", and the files, notes and tags above the fields.
