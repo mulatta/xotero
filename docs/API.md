@@ -50,7 +50,7 @@ sequenceDiagram
     X-->>C: signed form, or already present
     C->>S: POST file with the signed form
     C->>X: POST …/uploads/{upload}/finish
-    X->>S: HEAD, compare size and SHA-256
+    X->>S: HEAD, compare size, SHA-256 and the upload that wrote it
     X->>D: mark the upload finished
     X-->>C: finished
     C->>X: command attachment.set_file, sent as above
@@ -636,7 +636,7 @@ Every outcome has `id` and `result`.
 | `conflict` | The cell has another version than `base` and another value, or `base` names a version and no such cell exists. For a rename, one of its two cells does so, and the server writes neither. For a creation, the record exists. For a purge, the digest differs, and the purge deletes no record. |
 | `gone` | The record does not exist in this library or was purged. The same holds for a parent, a collection or another item that the command names. A creation is `gone` when a record with its ID was purged. |
 | `denied` | The credential may not write to the library, or the command is `attachment.set_file` and the credential may not change the files of the library. [Permissions](#permissions) has the rules. |
-| `file_missing` | The command is `attachment.set_file`, and the server holds neither a file with that SHA-256 nor a finished upload of it by this account in this library. |
+| `file_missing` | The command is `attachment.set_file`, and this library holds neither a file with that SHA-256 nor a finished upload of it by this account. |
 | `invalid` | The command breaks a rule. The outcome also has `rule`. |
 | `early` | The time in the `id` is more than a day ahead of the time of the library. The server decided nothing, and the client sends the command again later. |
 | `expired` | The command is 90 days old or older, and the server holds no outcome for it. |
@@ -1070,7 +1070,7 @@ through xotero. Five routes sign the two ways and keep the text of a file.
 | Request | Response |
 | --- | --- |
 | `POST /v1/libraries/<library>/uploads` | `200` with a [signed form](#asking-for-an-upload), or with `{"present": true}`. |
-| `POST /v1/libraries/<library>/uploads/<upload>/finish` | `200` when the bucket [holds the bytes](#finishing-an-upload). |
+| `POST /v1/libraries/<library>/uploads/<upload>/finish` | `200` when the bucket [holds the bytes](#finishing-an-upload) and the form of this upload wrote them last. |
 | `GET /v1/libraries/<library>/files/<attachment>` | `200` with a [signed URL](#download). |
 | `PUT /v1/libraries/<library>/files/<attachment>/text` | `204` when the [text of the file](#text-of-a-file) is stored. |
 | `GET /v1/libraries/<library>/search` | `200` with the attachments whose text [matches](#search). |
@@ -1078,10 +1078,11 @@ through xotero. Five routes sign the two ways and keep the text of a file.
 A file is named by the SHA-256 of its bytes, as 64 lowercase hexadecimal
 digits. That digest is the key of the object in the bucket. All libraries of
 a deployment share the objects, so the bytes of a file are stored once
-however many attachments hold them. An account that knows the SHA-256 of a
-stored file can attach it and then read it.
-[ADR 1004](adr/1004-files-in-the-bucket.md#security) says what follows from
-that.
+however many attachments hold them. A library still gets a file only from
+its own files or from an upload into it. Knowing the SHA-256 of a file of
+another library attaches nothing.
+[ADR 1010](adr/1010-a-library-gets-files-only-from-itself.md#security) says
+who may attach which bytes.
 
 A client adds a file in three steps. It asks for an upload, posts the bytes
 to the bucket and finishes the upload. Then it sends the command
@@ -1109,7 +1110,7 @@ other key.
 
 | Status | Body | Meaning |
 | --- | --- | --- |
-| `200` | `{"present": true}` | A file of some library has this SHA-256. The client sends the command without an upload. The answer reserves nothing, so the command can still be `file_missing` when the last such file goes first. The server does not compare `size` here, which the command does. An upload that is not attached yet makes no file present, and neither does a file whose bytes a [restore lost](#download). |
+| `200` | `{"present": true}` | A file of this library has this SHA-256. The client sends the command without an upload. The answer reserves nothing, so the command can still be `file_missing` when the last such file of the library goes first. The server does not compare `size` here, which the command does. A file of another library makes nothing present, and neither does an upload that is not attached yet or a file whose bytes a [restore lost](#download). |
 | `200` | `{"upload", "form", "expires"}` | The server made an upload. |
 | `400` | `{"code":"malformed"}` | The body has another form, or `size` is 0. |
 | `403` | `{"code":"denied"}` | The credential may not change files. |
@@ -1135,12 +1136,14 @@ other key.
 
 The client posts `multipart/form-data` to `url` with every entry of
 `fields` as a field and the bytes as the last field, named `file`. The
-example leaves some fields out. The bucket answers `201` and refuses bytes
-of another size or another SHA-256. A post can start until `expires`, 300
-seconds after the request. The upload has to be [finished](#finishing-an-upload)
-3,600 seconds after the request at the latest, so a line that needs longer for
-the file cannot upload it. For the largest file that is a line below 1.2 MB a
-second. A client ends such a post itself, because the bucket does not.
+example leaves some fields out. One of them is `x-amz-meta-xotero-upload`,
+which names the upload, so that the object tells who wrote it. The bucket
+answers `201` and refuses bytes of another size or another SHA-256. A post
+can start until `expires`, 300 seconds after the request. The upload has to
+be [finished](#finishing-an-upload) 3,600 seconds after the request at the
+latest, so a line that needs longer for the file cannot upload it. For the
+largest file that is a line below 1.2 MB a second. A client ends such a post
+itself, because the bucket does not.
 
 ### Finishing an upload
 
@@ -1148,15 +1151,16 @@ second. A client ends such a post itself, because the bucket does not.
 POST /v1/libraries/<library>/uploads/<upload>/finish
 ```
 
-The request has no body. The server asks the bucket once for the size and
-the SHA-256 of the object.
+The request has no body. The server asks the bucket once for the size, the
+SHA-256 and the upload of the object. A post with the form of this upload
+has to be the last one that wrote it.
 
 | Status | Body | Meaning |
 | --- | --- | --- |
-| `200` | `{"finished": true, "expires": "2027-01-14T09:31:10Z"}` | The upload is finished. The command can use it until `expires`, 7 days later. Repeating the request gives the same answer. |
+| `200` | `{"finished": true, "expires": "2027-01-14T09:31:10Z"}` | The upload is finished. The command can use it until `expires`, 7 days later. Repeating the request gives the same answer without asking the bucket again, also after another upload has posted the same bytes. |
 | `403` | `{"code":"denied"}` | The credential may not change files. |
 | `404` | Empty | No such upload. It is unknown, belongs to another account or to another library, or it was not finished within 3,300 seconds after the form expired. |
-| `409` | `{"code":"not_uploaded"}` | The bucket has no object with this key, or one of another size or SHA-256. The client posts again, with the same form while it is valid. |
+| `409` | `{"code":"not_uploaded"}` | The bucket has no object with this key, one of another size or SHA-256, or one that another upload wrote last. The client posts again, with the same form while it is valid. |
 | `503` | Empty | The bucket did not answer. The client repeats the request after `Retry-After`. |
 
 ### The command that attaches a file
@@ -1171,10 +1175,15 @@ object:
  "sha256": "9f2c…", "size": 482113}
 ```
 
-The command applies when a file of any library has this SHA-256, or when
+The command applies when a file of this library has this SHA-256, or when
 the account has a finished upload of it in this library. The second case
-uses the upload up. Otherwise the result is `file_missing`. The client then
-uploads again and sends a new command with the same `base`.
+uses the upload up. A file of another library does not count. Otherwise the
+result is `file_missing`. The client then uploads again and sends a new
+command with the same `base`.
+
+A client that copies an attachment with its file into another library
+uploads the bytes there, as for a file that the user adds. A device that
+does not hold them downloads them from the source first.
 
 The server compares `base` before it looks for the file. A stale `base`
 with another file is therefore `conflict`, also when the bytes are missing.

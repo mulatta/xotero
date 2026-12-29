@@ -391,7 +391,11 @@ nix flake update xotero
   server stay on the device through the update.
 - A client that is too old for the server gets `426`. It stops syncing, keeps
   its edits and asks for the update.
-- The database has one schema so far, so an update has no migration step.
+- An update applies the migrations that the database lacks before the server
+  serves. The first one, of
+  [ADR 1010](docs/adr/1010-a-library-gets-files-only-from-itself.md), ends
+  every upload that was not attached yet. The devices that sent them upload
+  those files again by themselves. Attached files stay.
 
 ### Back up and restore
 

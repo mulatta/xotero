@@ -703,7 +703,9 @@ while something names it.
 - `sha256` is the SHA-256 of the bytes as 64 lowercase hexadecimal digits.
   It is the key of the object in the bucket and the `blob_key` of the queue.
   No library is part of it, so every library of the deployment that holds
-  the same bytes names the same object.
+  the same bytes names the same object. A library gets those bytes only from
+  its own file rows or from an upload into it
+  ([ADR 1010](adr/1010-a-library-gets-files-only-from-itself.md)).
 - A row of `uploads` is one signed form. `finished` is false from the
   request for the form and true once `finish` has compared the object.
   `expires_at` is the end of the form before that and the end of the 7 days
@@ -760,24 +762,31 @@ Chromium reports so little progress that the client takes the post for dead.
 
 ### Life of an upload
 
-1. `POST …/uploads` signs the form first, for 300 seconds from the clock of
-   the server. Then one transaction reads the permission, locks the key and
-   decides. If a file row that is not marked missing names the key, the
-   answer is `present` and nothing is written. If the queue holds the key
-   with a mark whose quiet time has not passed, the answer is 503 with the
-   seconds that are left. Otherwise the transaction removes the queue row of
-   the key and inserts the upload row with the expiry of the form. The bucket
-   is not asked.
+1. `POST …/uploads` takes the expiry of the form, 300 seconds from the clock
+   of the server. Then one transaction reads the permission, locks the key
+   and decides. If a file row of this library that is not marked missing
+   names the key, the answer is `present` and nothing is written. If the
+   queue holds the key with a mark whose quiet time has not passed, the
+   answer is 503 with the seconds that are left. Otherwise the transaction
+   removes the queue row of the key and inserts the upload row with that
+   expiry. After the commit the server signs the form with the ID of the row.
+   The bucket is not asked.
 2. The client posts to the bucket. The form fixes the key, the exact size
    and `x-amz-checksum-sha256`. It also fixes `x-amz-meta-xotero-database`,
-   the id of the database, and the bucket stores it with the object.
+   the id of the database, and `x-amz-meta-xotero-upload`, the ID of the
+   upload. The bucket stores both with the object, so the object names the
+   last upload that wrote it.
 3. `POST …/uploads/<upload>/finish` reads the row of this account and
    library. With no transaction open it sends one `HEAD` and compares the
-   size and the SHA-256. Then one statement sets `finished` and moves
+   size, the SHA-256 and the upload that the object names. An object that
+   another upload wrote last, also one that another library uses, is
+   `not_uploaded`. Then one statement sets `finished` and moves
    `expires_at` to the later of the old cutoff and 7 days from now, if the
    row is still unfinished and within its body time. The row is a reference
    from before the `HEAD` until after the write, so the collector cannot
-   have deleted the object in between.
+   have deleted the object in between. A repeated `finish` of a finished
+   row gives its expiry again and sends no `HEAD`, so a later post of
+   another upload does not take it back.
 4. The command arrives in a request for commands.
 
 An unfinished row can be finished until 3,300 seconds after its form
@@ -795,13 +804,13 @@ sets a file or purges a record:
    else changes them while the library is locked.
 2. It locks the keys that the commands name and the keys of those rows, in
    the order of their lock IDs.
-3. It reads which of the named keys a file row of any other attachment
-   holds, in any library and not marked missing, and the finished uploads
-   of this account and this library for those keys that have not expired.
+3. It reads which of the named keys a file row of another attachment of
+   this library holds, not marked missing, and the finished uploads of this
+   account and this library for those keys that have not expired.
 
 `decide` then applies `attachment.set_file` when the key is held by a file
-row, or by a ready upload, which it uses up. A later command of the request
-sees the row that an earlier one wrote. With neither, the result is
+row of this library, or by a ready upload, which it uses up. A later command
+of the request sees the row that an earlier one wrote. With neither, the result is
 `file_missing`. A stale base is decided before that, so of two commands
 that set different files on one attachment with the same base the second
 is `conflict` and keeps its upload. An equal value under another version is
@@ -812,7 +821,8 @@ file changed, the removal of the used uploads and of the file rows of
 purged attachments, and a queue row for each key that lost a file row.
 
 An upload of another account or of another library is in neither read, and
-`finish` answers 404 for it. No path writes a file row from it.
+`finish` answers 404 for it. Neither read holds a file row of another
+library. No path writes a file row from any of them.
 
 ### Locks
 
@@ -929,8 +939,8 @@ If two installations share a bucket, only the one that the mark names deletes. I
 deletes an object that both have when its own database no longer uses it, and the
 other installation then lacks the file. The warning about a foreign mark says so.
 Uploads do not depend on the mark. An upload to a key that the bucket has writes the
-same bytes again, and the object then carries the id of the last database that
-uploaded it. The collector of the other one does not find such an object when it
+same bytes again, and the object then carries the id of the last database and of the
+last upload that wrote it. The collector of the other one does not find such an object when it
 looks for late ones.
 
 The insert into the queue takes no lock on the key. If a request names the key
@@ -1132,12 +1142,13 @@ it does all of this:
 
 | xotero does | The bucket must |
 | --- | --- |
-| Signs a POST policy with `key`, `content-length-range` with one value for both ends, `x-amz-checksum-sha256`, `x-amz-meta-xotero-database` and `success_action_status` | Refuse a form whose key, size or checksum field differs from the policy, and a form without the checksum field. Store the field `x-amz-meta-xotero-database` with the object and return it on `HEAD` |
+| Signs a POST policy with `key`, `content-length-range` with one value for both ends, `x-amz-checksum-sha256`, `x-amz-meta-xotero-database`, `x-amz-meta-xotero-upload` and `success_action_status` | Refuse a form whose key, size, checksum or upload field differs from the policy, and a form without the checksum field or the upload field. Store the fields `x-amz-meta-xotero-database` and `x-amz-meta-xotero-upload` with the object and return them on `HEAD` |
+| Lets a second upload post the same bytes to a key that the bucket holds | Store a post that it takes over the object, with the fields of that post. Leave the bytes and the fields of the earlier post as they were when it refuses a post |
 | Lets a page on another origin post the bytes and read a file | Answer the CORS preflight `OPTIONS` of a `POST`, and allow the origin of the page in every answer to a `POST` and a `GET`. The browser client watches the progress of a post, so the browser always asks first |
 | Lets the client post the bytes | Compute the SHA-256 of the bytes, refuse bytes that differ from the field, and store nothing when it refuses |
 | Lets a post begin until the policy expires | Refuse a post that begins later, and finish one that began in time. It need not end a slow post |
 | Signs the URL of each of its own requests | Accept a signature of version 4 in the query, also for a listing and a `PUT` |
-| Sends `HEAD` with `x-amz-checksum-mode: ENABLED` | Answer with `Content-Length` and `x-amz-checksum-sha256` of the stored object |
+| Sends `HEAD` with `x-amz-checksum-mode: ENABLED` | Answer with `Content-Length`, `x-amz-checksum-sha256` and `x-amz-meta-xotero-upload` of the stored object, all three from the same post |
 | Signs a `GET` URL with `response-content-disposition`, `response-content-type` and `response-cache-control` | Send these three headers as signed, and serve ranges |
 | Signs a `DELETE` URL for 10 seconds | Refuse it after that, finish an accepted delete within 35 seconds, and answer `NoSuchKey` or success for a key that is gone |
 | Lists and aborts multipart uploads of a key before a delete | Support `ListMultipartUploads` with a prefix |
@@ -1147,9 +1158,12 @@ A bucket that stores an object under a form whose checksum it did not check
 breaks the first promise of [ADR 1004](adr/1004-files-in-the-bucket.md):
 then `finish` still refuses the upload, because the `HEAD` returns no
 matching checksum, but a wrong object lies under the key of another file.
-A bucket that ignores the two conditions lets a running server write its mark
-over a take-over. The server writes no mark over an object whose `GET` returned
-no `ETag`.
+A bucket that drops or mixes up `x-amz-meta-xotero-upload` makes every
+`finish` answer `409`, or lets an upload finish that did not post. A bucket
+that changes the field on a post that it refuses lets an upload finish on the
+bytes of another one. A bucket that ignores the two conditions lets a running
+server write its mark over a take-over. The server writes no mark over an
+object whose `GET` returned no `ETag`.
 RustFS allows an origin only after `RUSTFS_CORS_ALLOWED_ORIGINS` names it.
 The pinned RustFS refuses an empty file in a form, which is why a file has
 at least one byte. [TESTING.md](TESTING.md#testing-another-bucket) says how
@@ -1746,7 +1760,7 @@ an upload or a row of `file_use` needs them. `file_use` has one row for each att
 opened, and the second argument of `file` pins it. "Keep offline" in a screen is this argument, and
 "Do not keep" takes the pin away and deletes nothing. Without room on the disk, the client deletes
 files that were opened and not pinned, the one opened longest ago first, and tries once more. It
-never deletes the bytes of an upload for this.
+never deletes the bytes of an upload for this, nor bytes that a copy into another library holds.
 
 A file that the user adds on a device counts as opened at the time at which it was added. The row is
 written when the server has attached the file, unless the user or the page opened a file of the
@@ -1781,6 +1795,64 @@ dies between the two keeps a row without bytes, and the next owner deletes that 
 A `File` that a screen holds can no longer be read once the client has deleted its bytes. That
 happens to an upload from `kept` when it is over, and to an opened file that gave way to another
 one. The screen then has to call `file` again.
+
+**A copy into another library.** A copy of entries with files into another library gives each copied
+attachment an upload of its own, as for a file that the user adds
+([ADR 1010](adr/1010-a-library-gets-files-only-from-itself.md)). The copy saves all of itself or
+nothing. It moves the files that the device can name. An attachment whose URL the device has, but not
+yet the command that set its file, is not taken for an attachment without a file. ADR 1010 leaves
+open what the copy does with it.
+
+Only a tab with a stored copy copies files into another library. A tab without "Remember this
+device" keeps its database and its files in memory, and both end with the tab. If the user closed it
+after the server had taken the records of a copy and before the post had ended, the copy would keep
+attachments without a file, and a purge in the source would then take the only bytes. Such a tab
+therefore refuses a selection that holds a file, with `not stored` and before it saves anything. The
+screen asks the user to sign in with "Remember this device" to copy files, because this tab keeps
+files only while it is open. A selection without a file copies in such a tab too.
+
+In a tab with a stored copy, the tab and the owner run the copy in three steps. From `copy` until the
+transaction or the end of the holds, the copy is one write of `host/room.ts`.
+
+1. The tab sends `copy` with the selection, the target and a random id. The owner prepares the files
+   of the attachments in the selection. It holds the bytes of each file for the copy, opens the bytes
+   that the table `file` names, and compares their SHA-256. A row whose bytes are gone or differ does
+   not count as held. For such a file, and for one that the table does not name, the owner downloads
+   the bytes for the source attachment, compares their SHA-256 and holds them, as `file` does when it
+   opens an attachment. Without a connection such a file ends the preparation. So does every download
+   that fails, whatever `file` answers: `no file`, `denied`, `missing`, `damaged`, `not reached`,
+   `disk full` or `failed`. The owner then ends every hold of the copy, also those of the files that
+   it held already, and the tab gets that reason and the name of the file.
+2. When it holds every file, the owner answers `prepared` and keeps the holds. The tab answers with
+   `confirm` and the id of the copy. The owner waits at most 10 seconds for it. Without it the owner
+   ends the holds and saves nothing.
+3. `confirm` lets the owner save the copy, and saves nothing by itself. On `confirm` one
+   transaction of the owner saves the records of the target and, for each file, the row in `upload`
+   that `choose` writes, and the owner answers `saved` after the commit. The transaction first looks
+   for the id of the copy, as `attach` does. When it finds the copy, it answers `saved` and saves
+   nothing again, whatever the source holds by then, also after a purge. It answers `not prepared`
+   when it finds neither the copy nor its holds, and the tab then sends `copy` again. The holds end
+   after the transaction.
+
+The holds cover the time in which no upload names the bytes yet. While a copy prepares or waits for
+its `confirm`, making room passes over held bytes, and the owner deletes no bytes that no row names,
+because the copy is a writer. From the transaction on, the rows in `upload` keep the bytes until the
+server has attached each file, and after that the files follow the rules above, also the setting for
+added files. If the preparation fails, nothing of the copy is saved. Bytes that it downloaded stay as
+opened files of the source and make room like them.
+
+The owner may be the worker of another window, so only the tab that asked lets the copy be saved.
+The copy exists, and outlives the tab, only once the transaction has committed. Until then the whole
+copy can still fail, also when the bytes fit and the write of the database fails, and nothing of it
+is saved. A tab that closes before its `confirm` sends nothing more, and the owner ends the holds
+after 10 seconds without saving anything. A tab that closes after its `confirm` and before `saved`
+stops repeating its request: the copy is saved if that transaction commits and not at all if the
+owner gives the database up first, because that ends its holds. After the commit the copy, its
+uploads and their bytes are in the stored database, and the owner or the next owner sends them like
+any other upload. When the answer `saved` is lost and the owner changes, the next owner finds the copy
+by its id and answers the repeated `confirm` with `saved`. The browser asks before it closes a tab
+whose copy has no answer `saved`, as for any save. Neither order leaves a part of the copy or loses a
+copy that was answered `saved`.
 
 **The text of a PDF.** The lane of the texts runs beside the uploads, one PDF at a time. Each
 PDF gets a new worker with PDF.js, which ends after the last page, after 1 MiB of text or
@@ -1877,6 +1949,12 @@ the older tab no answer, and the tab asks again.
 
 Each message names the life of the database, a random id that is made with it. An
 edit that is repeated after the database was deleted does not reach the next one.
+
+A [copy of files into another library](#files) is the one request that takes two messages of the tab.
+The owner answers `copy` once it holds the files, and saves the copy only when `confirm` with the id
+of the copy comes within 10 seconds. An owner in another window would otherwise save a copy after its
+tab had closed during a long download. A tab that is open sends `confirm` when the answer comes, without
+waiting for its next repeat.
 
 ### The disk
 
@@ -3443,15 +3521,28 @@ The [roadmap](ROADMAP.md#alpha-scope) says which of these are planned. The
   first generation, before any write and before the listener opens.
   [ADR 1009](adr/1009-hard-break-before-alpha.md) decides that xotero neither
   changes nor converts such a database.
+- The first migration after the baseline comes with
+  [ADR 1010](adr/1010-a-library-gets-files-only-from-itself.md). It deletes
+  every row of `uploads` and queues each of their keys that no file row
+  names, because a row of the earlier forms may have been finished on an
+  object that another upload wrote. File rows and their objects stay. A
+  device gets `404` or `file_missing` for such an upload and uploads the file
+  again, as after a restore.
 - Performance normalization happens only from measured query or integrity needs.
-- `xotero migrate` applies the baseline to an empty database and exits. It
-  can be rerun on the current schema. It reads `XOTERO_DATABASE_URL` and
-  defaults to `postgres://localhost/xotero`. A failed migration exits 1.
+- `xotero migrate` applies the baseline to an empty database, and the later
+  migrations to a database that lacks them, and exits. It can be rerun on
+  the current schema. It reads `XOTERO_DATABASE_URL` and defaults to
+  `postgres://localhost/xotero`. A failed migration exits 1.
   Unknown arguments print the usage and exit 2.
-- The NixOS module runs `xotero serve`, which requires the current schema
-  and a registered administrator. Run `xotero init` to prepare an empty
-  database and register the administrator. A missing setup marker keeps the
-  listener closed and prevents automatic restarts.
+- The NixOS module runs `xotero serve`, which requires a registered
+  administrator. Run `xotero init` to prepare an empty database and register
+  the administrator. A missing setup marker keeps the listener closed and
+  prevents automatic restarts.
+- `xotero serve` applies the later migrations that a database of the
+  baseline lacks, under the startup lock and before the listener opens, so
+  an update needs no step of its own. `maintenance gc --once`,
+  `xotero restored`, `user set-password` and `user invite` refuse such a
+  database with exit status 1 and name `xotero migrate`.
 - The NixOS module also runs `xotero maintenance gc --once` from
   `xotero-gc.timer`, hourly by default, with the server's environment, user,
   and credentials. The collector commits a mark with a token on each due key before

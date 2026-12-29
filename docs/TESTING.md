@@ -551,8 +551,10 @@ The test files under `integration/tests/` cover these API areas:
   the bytes are in the bucket and a second time, bytes that the bucket
   refuses under the form, an upload of another account or of another
   library at `finish`, a credential that may not change files, a request
-  that names no digest or a size outside one form, and `finish` after the
-  form has expired and after the body time
+  that names no digest or a size outside one form, `finish` after the
+  form has expired and after the body time, and the start of the server on
+  a database of the baseline, which ends every upload, queues the keys that
+  no file names and keeps the files
 - `files.rs`: the command `attachment.set_file` with its file row and its
   cell in the feed, `file_missing` that stays final, two files that race for
   one attachment, an upload of another account or library that attaches
@@ -610,7 +612,9 @@ The test files under `integration/tests/` cover these API areas:
 - `session_devices.rs`: the name of a device from the request that opens the
   session, the last use of a session, and the login page of the account page,
   which offers no "Remember this device"
-- `generation.rs`: the refusal of a database of the first generation
+- `generation.rs`: the refusal of a database of the first generation, and a
+  database that lacks a later migration, which `maintenance gc --once`
+  refuses and `migrate` brings up to date
 - `devices.rs`: the device cookie that exempts a browser from the login
   lock, its failure count, and its removal on a password change
 - `verifiers.rs`: the bound on the wait for a password verifier on every
@@ -625,10 +629,11 @@ The test files under `integration/tests/` cover these API areas:
 - `storage.rs`: the constraints of the retirement queue and the storage
   policy in the schema
 - `bucket_contract.rs`: what the pinned RustFS does with a signed form that
-  names a SHA-256, the code and text of its answer to a refused form, its
-  refusal of an empty file, and its refusal of a `PUT` whose `If-Match` or
-  `If-None-Match` no longer holds, also for two writes at once. The tests sign
-  these requests with their own code and not with the code of the server
+  names a SHA-256 and the upload that writes, the code and text of its answer
+  to a refused form, its refusal of an empty file, and its refusal of a `PUT`
+  whose `If-Match` or `If-None-Match` no longer holds, also for two writes at
+  once. The tests sign these requests with their own code and not with the
+  code of the server
 - `harness.rs`: the health probes, a database owner without superuser who
   creates the extension `btree_gin`, a role that may not create it, the
   extension that a superuser created before the baseline, and a saturated
@@ -1100,11 +1105,12 @@ test fails.
 row, the retirement queue and the collector with the bucket. Its module
 `uploads` has one constant for each rule of the first generation, and its
 type `Next` has one field for each rule that
-[ADR 1004](adr/1004-files-in-the-bucket.md) and
-[ADR 1008](adr/1008-restore-across-database-bucket-and-clients.md) add.
+[ADR 1004](adr/1004-files-in-the-bucket.md),
+[ADR 1008](adr/1008-restore-across-database-bucket-and-clients.md) and
+[ADR 1010](adr/1010-a-library-gets-files-only-from-itself.md) add.
 `upload_rules.rs` holds a table with every one. A rule of the server names
 the tests that are there to fail when the server drops the rule. The table has
-19 rules. The four from `waitsForDeletes` to `queuesUnnamed` are rules of a
+21 rules. The four from `waitsForDeletes` to `queuesUnnamed` are rules of a
 restore.
 
 | Rule | What the server does | Test |
@@ -1123,6 +1129,8 @@ restore.
 | `TOKEN` | Only the answer to the last mark counts | `stale_answer` |
 | `finishedCounts` | A finished upload is a reference | `a_finished_upload_keeps_its_object_from_the_collector` |
 | `looksAtAttach` | The command looks for the file itself and trusts no `present` | `present_reserves_nothing` |
+| `looksInLibrary` | `present` and the command look only at the file rows of their own library | `known_digest_is_not_enough` |
+| `provesPost` | `finish` takes the object only when it names this upload as its last writer | `known_digest_is_not_enough`, `overlap` |
 | `waitsForDeletes` | `xotero restored` asks to wait until a delete that was sent while the old server ran has ended | `restore_waits_for_deletes` |
 | `dropsUploads` | `xotero restored` deletes the upload rows of the backup | `restore_drops_uploads` |
 | `marksMissing` | `xotero restored` compares each file with the bucket and marks the lost ones | `restore_marks_missing` |
@@ -1171,7 +1179,7 @@ it on, refuse it with `403 AccessDenied`, or close the connection without an
 answer and without a delete. A test can hold the first or the second delete
 of a key until it has looked at the server.
 
-Three traces differ from the model where the real collector is stricter.
+Three tests differ from their traces.
 
 - The collector takes a marked key again only after its quiet time. In
   `earlyAnswerTest` the model takes it earlier and gets a refusal. The test
@@ -1182,18 +1190,27 @@ Three traces differ from the model where the real collector is stricter.
   the first mark, so the test moves that time back. The answer to the second
   delete then clears the mark at once, where the model waits two more
   ticks and collects a third time.
-- In `overlapTest` the second upload stays finished and unused after both
-  attachments have the file, because the second command finds the file
-  stored. The first generation used up one upload for each registration.
+- `overlapTest`, `secondPostWinsTest` and `firstPostsAgainTest` share the
+  test `overlap`. Both uploads post, and the second post writes the object
+  last. The first `finish` therefore gets `409`, as `secondPostWinsTest`
+  says, where the first generation registered both at once. The second
+  `finish` succeeds, the first upload posts again and finishes, and the
+  second `finish`, repeated after the clock has moved, gives its first
+  expiry and not a later one. One upload then
+  stays finished and unused after both attachments have the file, because
+  the second command finds the file stored. The first generation used up
+  one upload for each registration.
 
-The model has one account and one library. `files.rs` and
-`upload_traces.rs` cover what it leaves out: an upload of another account
-or library, one object under two libraries that goes only when the last row
-is gone, and a file row marked missing, which is no reference. They also cover
-the objects that the collector has to leave alone when it looks for late ones:
-the object of an open upload, one that came back for a file marked missing,
-one of another database, and every object while the database is behind its
-bucket or the bucket has no mark, a foreign one or one that cannot be read.
+The model has one account. Each instance of its first generation has one
+library, and each instance of its second generation has two, A and B.
+`files.rs` and `upload_traces.rs` cover what it leaves out: an upload of
+another account, one object under two libraries, each with an upload of its
+own, that goes only when the last row is gone, and a file row marked
+missing, which is no reference. They also cover the objects that the
+collector has to leave alone when it looks for late ones: the object of an
+open upload, one that came back for a file marked missing, one of another
+database, and every object while the database is behind its bucket or the
+bucket has no mark, a foreign one or one that cannot be read.
 
 ##### Testing another bucket
 
@@ -1240,6 +1257,7 @@ generation signed and xotero no longer does.
 | `bucket_contract::a_put_over_…`, `of_two_puts_…` | It answers `412` to a `PUT` with `If-Match` or `If-None-Match: *` once the object has changed, stores nothing then, and stores one of two such writes that come at once |
 | `uploads::` | `HEAD` returns the size and the SHA-256 that `finish` compares |
 | `files::a_download_is_signed_…` | A signed `GET` returns the bytes with the three response headers |
+| `bucket_contract::` with `writer` in the name | The policy binds `x-amz-meta-xotero-upload`. `HEAD` returns it with the size and the checksum of the same post. A second upload that posts the same bytes to the key replaces the field, and a post that the bucket refuses leaves the bytes and the field of the earlier post |
 | `upload_traces::` | A signed `DELETE` deletes, the listing of multipart uploads works, a delete of a key that is gone counts as deleted, and `HEAD` returns the field `x-amz-meta-xotero-database` of the form |
 
 The tests do not show that a signed `DELETE` is refused after its 10
@@ -2601,7 +2619,7 @@ run.
 Require a counterexample to the intended property in a faulty model.
 A tool error does not count, so match the reported violation and not
 only a failing exit status. The [upload model](../spec/uploads.qnt) keeps
-19 such faulty variants, one for each rule of the design, and the check
+21 such faulty variants, one for each rule of the design, and the check
 requires the named violation from each.
 
 [`quint.nix`](../nix/checks/quint.nix) has one check for the upload model, one for the ticket model, and six for the sync model:

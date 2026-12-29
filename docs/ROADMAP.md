@@ -58,7 +58,7 @@ Why the beta column is not alpha:
 | Feature | Work in the client | Work in the server | Other reason |
 | --- | --- | --- | --- |
 | Citations and bibliographies | Most of it | None | A citation processor with a suitable license has to be chosen |
-| Copying between libraries | Some | Permissions and files of two libraries in one step | |
+| Copying between libraries | Some | A library gets files only from itself, as [ADR 1010](adr/1010-a-library-gets-files-only-from-itself.md) proposes | |
 | Recognizing a PDF | Little | Most of it | xotero has no recognizer. The demo sends text to Zotero's |
 | Import of a Zotero library | None | A program of its own | |
 | Safari and phones | Layout for phones | None, or a filtered feed | Safari deletes unused storage. The phone's limits are not known |
@@ -126,7 +126,7 @@ Due before alpha:
 | The prototypes were not reviewed and are gone. Every result rests on them | 1113, 1118, 1202, 1205, 1305, 1401 | Each row of the gate except the one on the phone is run again on the reviewed code, at the task that builds what the row measures |
 | The time of the model check after the deletion | 1110 | Measured again, with the same rule as before the deletion |
 | The model has no permissions, limits, parents or trash | 1113, 1117, 1118 | Tests of stale moves, cycles and parents on the server, a test for each cell of the permission table, the test of the worst request |
-| Files were not in the prototype, and accounts, libraries and a second digest are not in their model | 1114, 1117, 1119, 1207 | Traces of the upload model, races of two files, the restore into the same bucket, an enforced lifetime |
+| Files were not in the prototype, and accounts are not in their model | 1114, 1117, 1119, 1207 | Traces of the upload model, races of two files, the restore into the same bucket, an enforced lifetime |
 | Only the pinned RustFS was tested for SHA-256 | 1114 | A documented requirement and a test that an operator can run |
 | A new epoch, a purge, creations and large notes were not in the fault trial, and it had two devices | 1202, 1206 | The fault tests with three devices and these cases, and every saved edit accounted for across a restore |
 | The check of the fault trial was not read by a person | 1202 | A test fails for each rule of the client and of the server that is dropped |
@@ -249,8 +249,7 @@ Exit: the [alpha review](#alpha).
 - The alpha scope works end to end on one candidate.
 - A fresh installation, an update of the client and a restore were done from the
   documentation.
-- The permission tests and the tests in the [security work](#security-work) that are due by alpha pass. File
-  bytes shared by their digest are the [stated exception](adr/1004-files-in-the-bucket.md#security).
+- The permission tests and the tests in the [security work](#security-work) that are due by alpha pass.
 - From alpha on a change of the schema or the API comes with a migration.
 
 ### Beta
@@ -398,6 +397,7 @@ Decisions below that are not listed as replaced stay in force.
 | TypeScript, React, shadcn/ui and PDF.js for the client, Rust for the server | Accepted | ADR 1001 and 1007 |
 | Restore database, bucket and clients together | Accepted on conditions | ADR 1008 |
 | No compatibility before alpha | Accepted on conditions | ADR 1009, replaces the compatibility profiles |
+| A library gets file bytes only from itself | Proposed | ADR 1010, replaces a part of ADR 1004 |
 | Public Zotero API completeness, delivered in profiles | Replaced, in the code until task 1110 | ADR 1000 and 1009 |
 | `dataserver` as the reference of behavior | Replaced, in the code until task 1110 | ADR 1000 |
 | Reject item fields that the bundled schema lacks | Replaced, in the code until task 1110 | ADR 1003 |
@@ -553,3 +553,11 @@ Decisions below that are not listed as replaced stay in force.
   little of the first field in view. Of three ways that a prototype compared, the owner chose
   this one. The other two are not built: empty fields that are rare for the type
   behind "More fields", and the files, notes and tags above the fields.
+
+#### Decided on 2026-12-29
+
+- A copy of an entry into another library owns its file, as in Zotero: the copying client
+  uploads the bytes into the target. The server no longer attaches the bytes of another library
+  because a credential knows their SHA-256. This ends the sharing of file bytes across a
+  deployment of 2026-12-23. [ADR 1010](adr/1010-a-library-gets-files-only-from-itself.md)
+  proposes the design.
