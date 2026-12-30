@@ -335,7 +335,7 @@ function firstOf(sources: ReadonlyMap<string, string>, start: string): string[] 
   return [...met].sort();
 }
 
-test("the first script holds neither the reader nor the editor of notes", () => {
+test("the first script holds no screen of a library, no reader and no editor of notes", () => {
   const made = new Map([
     ["main", 'import { a } from "./ui/a.ts";\nimport type { T } from "./ui/t.ts";'],
     ["ui/a", 'import "./b.ts";\nconst late = () => import("./late.tsx");'],
@@ -343,8 +343,9 @@ test("the first script holds neither the reader nor the editor of notes", () => 
   ]);
   expect(firstOf(made, "main")).toEqual(["main", "ui/a", "ui/b"]);
   const first = firstOf(new Map(modules), "main");
-  expect(first).toContain("library/view");
-  const parts = /^(prosemirror-.*|host\/book|note\/editor|reader\/pages)$/;
+  expect(first).toContain("frame/content");
+  const parts =
+    /^(prosemirror-.*|host\/book|note\/editor|reader\/pages|library\/(view|list|pane|dialogs))$/;
   expect(first.filter((module) => parts.test(module))).toEqual([]);
 });
 
