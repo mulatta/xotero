@@ -1308,8 +1308,8 @@ these functions in a browser.
 | `sw/` | The service worker |
 
 `client/src/imports.test.ts` holds the table of the imports that each module may have. It also
-fails when the imports of code form a cycle, and when the first script holds the reader or the
-editor. An import of a type alone does not count.
+fails when the imports of code form a cycle, and when the first script holds the screen of a
+library, the reader or the editor. An import of a type alone does not count.
 
 The folders of the screens have an order: `ui`, then `note` and `reader`, then `library`, then
 `frame`. A module imports from its own folder and from those before it, types included. `note` and
@@ -3413,26 +3413,33 @@ session this way.
 
 ### Parts that load later
 
-The script of the page holds the sign-in, the list and the entry beside it. Two parts have a script
-of their own, which the page loads when the user first opens one:
+The script of the page holds the sign-in and the frame around a library: its sidebar, its notices,
+the changes to decide and the dialogs of a group, of the device and of the sign-out. Three parts
+have a script of their own. The page loads the screen of a library when it first shows one, and
+the other two when the user first opens one:
 
 | Part | Its first module | What stays in the script of the page |
 | --- | --- | --- |
+| The screen of a library | `library/view.tsx` | `frame/content.tsx`, which says that the entries appear when the library is loaded |
 | The reader | `reader/reader.tsx` | The dialog with its button to close, in `reader/dialog.tsx` |
 | The editor of notes | `library/note.tsx` | The parser and the view of a note, and `note/early.tsx`, which takes the keys until the editor is there |
 
 A note that the user may only read, and a note in a change to decide, need no editor and load none. The one
 exception is a note that the user may only read and that has something typed that is not saved.
-The styles of both parts are in the style sheet of the page. Vite does not fetch a style sheet again
-that failed once, so a part with its own would come back without its form.
+The styles of every part are in the style sheet of the page: `index.html` names them all. Vite does
+not fetch a style sheet again that failed once, so a part with its own would come back without its
+form.
 
-The service worker stores the scripts of both parts with the build, so they open without a
+The service worker stores the scripts of every part with the build, so they open without a
 connection on a device that never opened them, also after an update. A tab without a stored copy
-has no service worker. It loads both parts once its list is there. Otherwise the user of such a tab
-could write no note while the connection is away, or after the server got another build.
+has no service worker. It loads the reader and the editor once its list is there. Otherwise the
+user of such a tab could write no note while the connection is away, or after the server got
+another build.
 
 **While a part loads.**
 
+- In the place of the list the page says that the entries appear when the library is loaded, as
+  it does while the first page of the sync has not come.
 - The dialog of the reader says that the file opens, and "Close the file" has the focus. Keys
   without Ctrl, Alt or Meta that name a tool or a zoom wait. The reader does them in their order once
   it has the pages, their size on the screen and the rights of the user. It does all of them in one
@@ -3458,6 +3465,10 @@ in it:
 The third case is a page that is older than the files of the server and of the device. The worker
 of PDF.js is a file of the build too, and the reader tells its absence from a broken PDF in the same
 way. "Try again" imports the script once more. Chromium and Firefox then ask for it again.
+
+The screen of a library says it in the place of the list. A page without that screen has no list,
+so it registers the service worker after the 3 minutes of
+[a list that does not come](#starting-offline-and-updating).
 
 ### What the client does not do yet
 

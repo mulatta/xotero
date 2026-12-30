@@ -1,8 +1,11 @@
 import type { RecordId } from "../api/generated.ts";
 import type { LibraryRow } from "../core/read/libraries.ts";
+import { late } from "../host/late.ts";
 import type { Client } from "../host/tab.ts";
-import { LibraryView } from "../library/view.tsx";
+import { NotLoaded, useLate } from "../ui/late.tsx";
 import { texts } from "./texts.ts";
+
+export const lateLibrary = late(() => import("../library/view.tsx"));
 
 export interface ContentProps {
   readonly client: Client;
@@ -13,12 +16,23 @@ export interface ContentProps {
 }
 
 export function Content({ client, row, side, onDecide, onListed }: ContentProps) {
+  const library = useLate(lateLibrary);
   const { loading, halted } = texts.content;
-  if (row.state === "halted" || !row.shown) {
-    return <p className="empty">{row.state === "halted" ? halted : loading}</p>;
+  if (row.state === "halted") {
+    return <p className="empty">{halted}</p>;
+  }
+  if (library.at === "failed") {
+    return (
+      <div className="empty">
+        <NotLoaded why={library.why} onAgain={() => void lateLibrary.load()} />
+      </div>
+    );
+  }
+  if (!row.shown || library.at === "coming") {
+    return <p className="empty">{loading}</p>;
   }
   return (
-    <LibraryView
+    <library.part.LibraryView
       key={row.library}
       client={client}
       row={row}

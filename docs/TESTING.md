@@ -1603,10 +1603,11 @@ scenario runs the package `xotero-client`. The others need edits at chosen momen
 builds in which [`test-screen.tsx`](../client/trial/test-screen.tsx) takes the place of the
 library.
 
-- **A start offline.** The sign-in may need at most 160,000 bytes with gzip. It needs about 145,000,
-  and the smaller of the [parts that load later](DESIGN.md#parts-that-load-later) has 23,000, so either
-  part breaks the bound when it comes back. Then the browser gets `SIGKILL`, and both servers stop. The next start shows
-  the library and asks nobody. Then the address of the API changes without a new build, and
+- **A start offline.** The sign-in may need at most 160,000 bytes with gzip. It needs about 127,500.
+  `src/imports.test.ts` fails when the first script holds a
+  [part that loads later](DESIGN.md#parts-that-load-later), the library or the reader. The sign-in asks for no script of the
+  screen of a library, and the library asks for it. Then the browser gets `SIGKILL`, and both servers
+  stop. The next start shows the list of the library and asks nobody. Then the address of the API changes without a new build, and
   answers for `/config.json` without a policy or without JSON change nothing.
 - **Scripts in a note.** Five notes hold an inline script, an event handler, a `javascript:`
   address, a script from the origin of the bucket and a frame. The screen puts them into the
@@ -1667,6 +1668,10 @@ library.
 - **The worker of another tab.** The library of the user is held, and a second tab opens a group
   that is loaded, so the second tab stores the client. The first tab registers the worker when its
   own list comes, finds it active, and takes the line about the start offline away.
+- **A library screen that does not load.** After the sign-in the static server answers `404` for
+  the script of the screen of a library and has another build at `/`. The page says that the server
+  has a newer version, and "Reload" opens the stored account. Now `/` has the build of the page.
+  The page says that the part did not load, and "Try again" shows the list.
 - **What the screens say.** A site without `/config.json`, a window that cannot store a copy, a
   copy that the browser may delete, a change that the server refused, and a database that does not open. The last page still takes an
   update.

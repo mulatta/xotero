@@ -1,5 +1,3 @@
-/// <reference types="vite/client" />
-import "./reader.css";
 import { type KeyboardEvent, useEffect, useRef } from "react";
 import type { LibraryId, RecordId } from "../api/generated.ts";
 import { late } from "../host/late.ts";

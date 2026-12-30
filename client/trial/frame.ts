@@ -56,6 +56,7 @@ const names = [
   "a first visit whose session ends",
   "a first visit that gets no library",
   "the worker of another tab",
+  "a library screen that does not load",
 ] as const;
 type Name = (typeof names)[number];
 const heading = (tab: Tab, name: string | RegExp) =>
@@ -246,8 +247,15 @@ async function startsOffline(at: Scenario): Promise<void> {
   const { sent } = at.site;
   numbers["bytes to the sign-in screen, with gzip"] = sent;
   at.holds(sent <= bytes.toSignIn, "the sign-in needs few bytes", { sent, most: bytes.toSignIn });
+  at.holds(
+    !at.site.asked.some(isLibrary),
+    "the sign-in loads no screen of a library",
+    at.site.asked,
+  );
   await at.picture(tab, "sign-in");
   await at.signIn(tab);
+  await listOf(tab).waitFor({ timeout: limits.sync });
+  at.holds(at.site.asked.some(isLibrary), "the library loads its own script", at.site.asked);
   await at.kept(tab);
   numbers["bytes of the whole client, with gzip"] = at.site.sent;
   await at.notice(tab, "My library");
@@ -279,6 +287,14 @@ async function startsOffline(at: Scenario): Promise<void> {
   await at.launch();
   const again = await at.tab();
   await at.isOpen(again);
+  await listOf(again).waitFor({ timeout: limits.sync });
+  numbers["offline, the script of the library screen: milliseconds until asked, and to load"] =
+    await again.evaluate(() =>
+      performance
+        .getEntriesByType("resource")
+        .filter(({ name }) => /\/assets\/view-[^/]*\.js$/.test(name))
+        .flatMap(({ startTime, duration }) => [Math.round(startTime), Math.round(duration)]),
+    );
   at.holds(at.site.asked.length === asked, "a start offline asks nobody");
   await at.becomesEqual(() => notReady(again).count(), 0, "a device that is ready says nothing");
   await say(again, false);
@@ -324,7 +340,34 @@ async function startsOffline(at: Scenario): Promise<void> {
   next.stop();
 }
 
+async function libraryNotLoaded(at: Scenario): Promise<void> {
+  at.site.folder = packaged;
+  at.expects(/Loading module from|loading dynamically imported module/);
+  const part = at.site.hold(libraryScript);
+  await at.launch();
+  const tab = await at.tab();
+  await at.signIn(tab);
+  await part.caught;
+  at.site.index = folders.second;
+  at.site.missing = libraryScript;
+  part.release();
+  await tab.getByText(/^The server has a newer version of xotero/).waitFor();
+  await at.picture(tab, "a-library-of-an-older-build");
+  at.site.index = null;
+  await press(tab, "Reload");
+  await at.isOpen(tab);
+  await tab.getByText("This part of xotero did not load. Try again.").waitFor();
+  await at.picture(tab, "a-library-that-did-not-load");
+  at.site.missing = null;
+  await press(tab, "Try again");
+  await listOf(tab).waitFor({ timeout: limits.sync });
+  await at.kept(tab);
+}
+
 const notReady = (tab: Tab) => tab.getByText("This device cannot start offline yet.");
+const libraryScript = /^\/assets\/view-[^/]*\.js$/;
+const isLibrary = (path: string) => libraryScript.test(path);
+const listOf = (tab: Tab) => tab.getByRole("region", { name: "Entries in All entries" });
 
 const marks = (mark: string) => `(window.ran ??= []).push('${mark}')`;
 
@@ -1537,6 +1580,7 @@ const scenarios: Partial<Record<Name, (at: Scenario) => Promise<void>>> = {
   "a first visit whose session ends": endedAtFirst,
   "a first visit that gets no library": noLibraryAtFirst,
   "the worker of another tab": workerOfAnotherTab,
+  "a library screen that does not load": libraryNotLoaded,
 };
 await stage.run(scenarios, (name) => new Scenario(name));
 report(given, [stage], [JSON.stringify(numbers, null, 1)]);
