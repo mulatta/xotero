@@ -1749,7 +1749,11 @@ writes through the API makes what a scenario starts with.
   the PDF again, and the address names the words. A reload opens the reader and the results again,
   puts the words into the search field and says nothing is gone. A reload whose search gets `503`
   keeps the address, and "Search in files" then opens the PDF again. "Back to the list" leads to the
-  trash without the paper. A word typed after a search in files leaves it and its address.
+  trash without the paper. A word typed after a search in files leaves it and its address. In All
+  entries a reload of the PDF found by "estuary" whose search gets `503` and a field that the user
+  then empties open no file and select nothing, and the address is that of All entries. A link with
+  the words "water", the paper and its PDF whose search gets `503` and a click on the paper, which the
+  words match in its title, open no file either; the address names the paper alone.
 - **A word of every part.** The search field finds a book by its publisher and place, its abstract,
   a creator, a number, a tag and by a word of each other field. It finds the book by a word of the
   note below it, which stands after a thousand letters and across markup, by the title of a link
@@ -1845,8 +1849,11 @@ writes through the API makes what a scenario starts with.
   says so; when the collection comes back, the collection, the entry and the address come back and
   the notice goes. After words typed in All entries a second return of the collection leaves All
   entries and the words. Another device puts the shown collection into the trash, and the page shows
-  All entries and says so before any other step. An address of a library that the account does not
-  have shows My library and says so.
+  All entries and says so before any other step. From All entries the user opens the collection again
+  and selects the entry, another device puts the collection into the trash, and browser Back goes
+  to the step of All entries before it, which has the same address. The notice goes, and when the
+  collection comes back the page stays in All entries with nothing selected. An address of a
+  library that the account does not have shows My library and says so.
 - **Back past a selection and a draft.** Ctrl+A in a collection selects both entries; Back to a
   collection without entries selects nothing and the button "Move to the trash" is off. Back from a
   group with typed identifiers asks first and keeps the group; after "Go back", and after a second
@@ -1871,13 +1878,16 @@ writes through the API makes what a scenario starts with.
   collection. Its link on that device, while the trial holds the answer of the changes, keeps the
   address and says nothing is gone. Once the changes come, the collection opens. The second device
   then makes a paper with a PDF, and the link to that PDF waits on the first device in the same way
-  and opens the reader once the changes come.
+  and opens the reader once the changes come. That tab then stays open while the first device goes
+  offline and the second makes another paper with a PDF. Its link in a second tab of the offline
+  device keeps the address and says nothing is gone, though the copy is current against the list
+  that the first tab had, and it opens the reader once the device is online again.
 - **What Back leaves to act on.** A menu of a row in a second collection is open when Back leads to an
   entry of the first. The menu closes, and the entry of the second collection stays out of the trash.
-  A search for "Beta" in the second collection, then Back, shows the first collection with the same
-  words; the entry of the address is not in that list and is not selected. A Ctrl-click on the entry
-  that the list shows and "Move to the trash" put into the trash only the entries that the list showed
-  selected, and their restore from the trash says nothing is gone. An entry removed from the first collection, and then its address, selects nothing, says so
+  A search for "Beta" in the second collection, then Back, shows the first collection with an empty
+  search field and Alpha, the entry of the address, selected. A Ctrl-click on Beta One and "Move to
+  the trash" put into the trash only the two entries that the list showed selected, and their restore
+  from the trash says nothing is gone. An entry removed from the first collection, and then its address, selects nothing, says so
   and leaves the entry out of the address. Back with "Add a link" open below the entry of the second
   collection closes the form and keeps that entry and its address. With a typed web address Back asks
   first, and after "Go back" the link that is added belongs to that entry at the server. Back with
@@ -1954,7 +1964,8 @@ writes through the API makes what a scenario starts with.
   "Unfiled", "All entries" or the trash, and stay when the user picks the place that the list shows.
   There each of the two hides a row of its own, so the list shows when either goes. A collection
   that closes over the chosen one inside it becomes the place of the list, and words typed there go
-  with Back to the collection before.
+  with Back to the collection before. A click on that collection with an entry selected there
+  selects nothing, and Back then leaves the collection.
 - **Delete in a collection.** The key Delete asks there, Escape keeps the item, and the answer takes
   one item and then two out of the collection only. The item stays in its other collection, and the
   trash stays empty. In "All entries" Delete moves an item to the trash without a question. A
@@ -2035,7 +2046,8 @@ writes through the API makes what a scenario starts with.
   then opens the PDF that is left, and after Close the other row comes back picked. A double click
   opens the PDF after the other row went again. Back from two picked rows, one of them left, to the
   trash picks nothing; Forward picks the row that was left, and the other row comes back without being
-  picked.
+  picked. Enter on the row that is left opens its PDF, the other row comes back while it is open, and
+  Close keeps both rows picked and leaves the entry out of the address.
 - **The list after a click.** The list without an active row shows its focus. After a click on the
   head of a column the arrow keys move in the list. The wheel over the list closes the menu of a
   row. A click on the row of an item shows the item when the entry showed a note below it. A

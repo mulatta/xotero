@@ -2279,6 +2279,7 @@ other text does.
 Another library, collection, trash or unfiled, a search in files, "Back to the list" after it,
 Changes to decide and an opened reader each add a step to the history. A word typed into the search
 field, or a tag chosen, while the list shows a search in files leaves the search without a step. A
+click on the place that the list shows clears the selection without a step. A
 selection replaces the address of the step that is shown, at most every 250 ms: Firefox ignores the
 history for a while after 200 changes in 10 seconds, and a held arrow key changes the selection many
 times a second. A reload within those 250 ms shows the selection before, and so
@@ -2293,13 +2294,17 @@ into the search field and shows the results that the tab has for them, or asks t
 entry waits for the answer. Without one, as offline, the page says why, nothing is selected and the
 address stays, so "Search in files" with the same words asks again and selects the entry and opens its
 file. Until an answer comes the list shows the entries that the words match in their fields, so an entry
-chosen there leaves the search, as a typed word does. An arrival closes an
-open menu of a row, whose choices belong to the rows of the place before. An arrival at the entry that
-is beside the list keeps the selection, also when it is the one row left in the list of several that the
-user picked. The reader closes with a step back to the step it was opened from, and writes there the
-entry it was opened for, also when a selection changed that step after a Back. So a file that Enter
-opened from the one row left of several closes to all of them, and a row that comes back to the list is
-picked again. A reader that the page opened at its start closes in place.
+chosen there leaves the search, as a typed word does. The entry and the file that waited for the
+answer leave with the search: a field that the user empties selects nothing, and an entry chosen
+there is selected alone, so neither opens the file of the address. An arrival closes an
+open menu of a row, whose choices belong to the rows of the place before. An arrival at an entry that
+is among the rows that the user picked and the list of the same place shows keeps the selection, and
+the address then names the entry beside the list. The reader keeps in its step the entry it was
+opened for while the list below it changes, and it closes with a step back to the step it was opened
+from and writes that entry there, also when a selection changed that step after a Back. So a file that
+Enter opened from the one row left of several closes to all of them, whether the other rows come
+back to the list before or after the close. A reader that the page opened at its start closes in
+place.
 
 "Show" of an item under Related items leads to All entries with that item, without the typed words and
 tags, because All entries holds every item that is not in the trash, and a related item in the trash is
@@ -2359,7 +2364,12 @@ keeps](#what-a-screen-reads) for a list may miss a new entry for up to half a se
 may still show an entry that has left the list. Only the list of the trash holds entries in the trash; a search in files that
 began there shows none. On a copy that is not `current` in the answer to `libraries` a place that the
 check finds gone waits. `current` says that the server has listed the libraries since the device opened
-its copy, and that the copy holds every change up to the head of that list. A stored copy may be older
+its copy, and that the copy holds every change up to the head of that list. The address that the page
+opens with, from a link, a new tab or a reload, also waits for a list that the server made after the
+page opened (`listed` in the answer to `state`): the tabs of a device share one copy and its last
+list, which may be older than the link, and the device may be offline. The check asks for the state
+and then for the libraries itself, so that two answers that come apart cannot pair a new list with a
+copy that was current against the old one. A stored copy may be older
 than a collection, an entry or a file made elsewhere, so its link stays in the address, with nothing
 selected, until sync brings the record or confirms that it is gone. The check asks for the tree and the
 records itself, because the answer to `libraries` may come before that of the tree. A collection that
@@ -2373,8 +2383,9 @@ While a dialog of the library is open, a change from another tab or device moves
 waits until the dialog closes and then looks at the place as it is. So a question acts on the place that it shows,
 and a collection that goes to the trash and comes back while it is open leaves the place as it was. The
 first check of an arrival does not wait. A place that sync took away comes back when it holds again:
-until the user presses a key or clicks, the check looks at the place it left at each change of its
-collection, its entry or its file, and arrives there again without the notice. A fixed wait would
+until the user presses a key or clicks, or Back or Forward of the browser arrives at a step, also one
+with the same address, the check looks at the place it left at each change of its collection, its
+entry or its file, and arrives there again without the notice. A fixed wait would
 still fall back when the collection stays away longer, and no answer tells the page that another tab
 has ended its edits. The words and tags that the move cleared stay cleared.
 `frame/library.tsx` calls a library unknown or lost only after the server has listed the libraries
