@@ -66,6 +66,7 @@ interface InFiles {
 interface Left {
   readonly from: InLibrary;
   readonly to: string;
+  readonly arrival: number;
   readonly isStill: () => boolean;
 }
 
@@ -192,7 +193,10 @@ export function LibraryView({
     setLook({ ...look, ...next });
     const now = ours();
     if (now?.files != null) {
-      here.fix({ ...now, files: null });
+      if (found === null) {
+        awaited.current = null;
+      }
+      here.fix({ ...now, files: null, ...(found === null && { entry: null, reading: null }) });
     }
   };
   const goTo = (more: Partial<InLibrary>) => {
@@ -206,7 +210,12 @@ export function LibraryView({
     if (found !== null) {
       unfilter();
     }
-    goTo({ spot: scope, files: null, entry: null, reading: null });
+    const now = ours();
+    if (now?.files === null && JSON.stringify(now.spot) === JSON.stringify(scope)) {
+      here.fix({ ...now, entry: null });
+    } else {
+      goTo({ spot: scope, files: null, entry: null, reading: null });
+    }
   };
   const lookInFiles = async (words: string) => {
     setInFiles({ words, found: null });
@@ -237,12 +246,14 @@ export function LibraryView({
   const sole = soleOf(shown);
   useEffect(() => {
     const now = ours();
-    if (now === null || (awaited.current !== null && sole === null)) {
+    const isWaiting = awaited.current !== null;
+    if (now === null || (isWaiting ? sole === null : now.reading !== null)) {
       return;
     }
     awaited.current = null;
-    if (now.entry !== sole) {
-      here.fix({ ...now, entry: sole, files: sole && !found ? null : now.files });
+    if (now.entry !== sole || isWaiting) {
+      const reading = isWaiting ? null : now.reading;
+      here.fix({ ...now, entry: sole, files: sole && !found ? null : now.files, reading });
     }
   }, [sole]);
   const checked = useRef(0);
@@ -251,10 +262,13 @@ export function LibraryView({
   useEffect(() => {
     setMenu(null);
     const isKept =
-      address.entry !== null && sole === address.entry && spotBefore.current === spotNow;
+      address.entry !== null && shown.records.has(address.entry) && spotBefore.current === spotNow;
     awaited.current = isKept ? null : address.entry;
+    const now = ours();
     if (!isKept) {
       setSelection(nothing);
+    } else if (now !== null && now.reading === null && now.entry !== sole) {
+      here.fix({ ...now, entry: sole });
     }
     if (files !== null) {
       setTypedWords(files);
@@ -273,7 +287,8 @@ export function LibraryView({
   const mayLeave = () => !held.current?.holds() || held.current.mayDiscard();
   useEffect(() => here.hold(mayLeave), [here]);
   const left = useRef<Left | null>(null);
-  const aim = left.current?.to === format(address) ? left.current.from : address;
+  const isFallen = left.current?.arrival === arrival && left.current.to === format(address);
+  const aim = isFallen && left.current !== null ? left.current.from : address;
   const aimed = typeof aim.spot === "object" ? aim.spot.collection : null;
   const isInTree = collections.some(({ record }) => record === aimed);
   const watched = [aim.entry, aim.reading].filter((record) => record !== null);
@@ -281,6 +296,7 @@ export function LibraryView({
   const fates = `${watched}|${JSON.stringify(cells)}|${isInTree}`;
   const seen = useRef(fates);
   const isFree = dialog === null;
+  const isListedSince = (state?.listed ?? 0) >= here.get().since;
   useEffect(() => {
     const isFirst = checked.current !== arrival;
     if (!isFirst && !isFree) {
@@ -291,7 +307,13 @@ export function LibraryView({
     if (isFirst ? !isSure : !isChanged) {
       return;
     }
-    const isCurrent = row.current;
+    const { since } = here.get();
+    const isCurrent = async () => {
+      const { listed } = await ask(client, { ask: "state" });
+      const rows = await ask(client, { ask: "libraries" });
+      const isFresh = arrival > 1 || (listed ?? 0) >= since;
+      return isFresh && rows.some((each) => each.library === library && each.current);
+    };
     const lostOf = (target: InLibrary, isListed: (entry: RecordId) => Promise<boolean>) =>
       lostIn(
         target,
@@ -300,12 +322,13 @@ export function LibraryView({
         row.rights.readFiles,
         isListed,
       );
-    void lostOf(
-      address,
-      async (record) =>
-        (!isFirst && address.reading === null) ||
-        (await ask(client, { ask: "place", ...wanted, record })) !== null,
-    ).then(async (lost) => {
+    void (isFirst ? isCurrent() : Promise.resolve(true)).then(async (isCurrent) => {
+      const lost = await lostOf(
+        address,
+        async (record) =>
+          (!isFirst && address.reading === null) ||
+          (await ask(client, { ask: "place", ...wanted, record })) !== null,
+      );
       const isOpening = checked.current !== arrival;
       if (here.get().arrival !== arrival || (isOpening && lost !== null && !isCurrent)) {
         return;
@@ -313,14 +336,20 @@ export function LibraryView({
       checked.current = arrival;
       const now = ours();
       const next = now === null || lost === null ? null : nearest(now, lost, address);
-      const isBack = now !== null && left.current?.to === format(now) && left.current.isStill();
+      const isBack =
+        now !== null &&
+        left.current?.arrival === arrival &&
+        left.current.to === format(now) &&
+        left.current.isStill();
       const back = isBack ? left.current : null;
       if (next !== null) {
         if (next.reading === now?.reading || (await mayLeave())) {
-          if (!isOpening && now !== null) {
-            left.current = { from: back?.from ?? now, to: format(next), isStill: untilInput() };
-          }
           here.fix(next, lost ?? undefined);
+          if (!isOpening && now !== null) {
+            const to = format(next);
+            const after = here.get().arrival;
+            left.current = { from: back?.from ?? now, to, arrival: after, isStill: untilInput() };
+          }
         }
         return;
       }
@@ -349,7 +378,7 @@ export function LibraryView({
         setReadable(reading);
       }
     });
-  }, [arrival, fates, isSure, row.current, isFree]);
+  }, [arrival, fates, isSure, row.current, isFree, isListedSince]);
   const toEntry = (record: RecordId, isAway: (spot: Spot) => boolean) => {
     unfilter();
     const now = ours();

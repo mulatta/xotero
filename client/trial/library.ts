@@ -2347,6 +2347,50 @@ async function textOfFiles(at: Trial): Promise<void> {
     "?in=trash",
     "the list after a search in files is the place where the search began",
   );
+
+  await press(tab, "All entries");
+  await inFiles("estuary");
+  await found.waitFor();
+  await lineOf(tab, "A paper about water").click();
+  await paneOf(tab).getByRole("button", { name: "Open Paper.pdf" }).click();
+  await reader.waitFor();
+  await until("the address of the file in All entries", async () =>
+    new URLSearchParams(await addressOf()).has("read"),
+  );
+  const inAll = new URLSearchParams(await addressOf());
+  const refused = async (link: URLSearchParams) => {
+    device.way.refuses = { what: /\/search\?/, status: 503 };
+    await tab.goto(`${device.site.origin}/?${link}`);
+    await isOpen(tab);
+    await tab
+      .getByRole("alert")
+      .getByText(/^The search took too long/)
+      .waitFor();
+    device.way.refuses = null;
+  };
+  const after = async () => [
+    await reader.count(),
+    (await shownIn(tab)).selected,
+    await addressOf(),
+  ];
+  await refused(inAll);
+  await search.fill("");
+  await sleep(1_000);
+  at.equal(
+    await after(),
+    [0, [], ""],
+    "a refused search in files that the user clears opens nothing and leaves its entry",
+  );
+  const byField = new URLSearchParams(inAll);
+  byField.set("files", "water");
+  await refused(byField);
+  await lineOf(tab, "A paper about water").click();
+  await sleep(1_000);
+  at.equal(
+    await after(),
+    [0, ["A paper about water"], `?entry=${inAll.get("entry")}`],
+    "an entry chosen after a refused search in files leaves the search and opens nothing",
+  );
 }
 
 async function everyPart(at: Trial): Promise<void> {
@@ -4208,6 +4252,22 @@ async function inTheAddress(at: Trial): Promise<void> {
     ["All entries", "Be", ""],
     "a collection that comes back after the user typed elsewhere leaves the place of the typing",
   );
+  await tab.goto(`${device.site.origin}/`);
+  await isAt("All entries comes before the collection", { ...all, lost: null });
+  await shelfOf(tab, "Inner").click();
+  await lineOf(tab, "Beta").click();
+  await at.becomesEqual(addressOf, atBeta, "the address names Beta in Inner again");
+  await trashInner(true);
+  await isAt("the collection goes after a step from All entries", { ...all, lost: goneFor });
+  await tab.goBack();
+  await isAt("Back to the step before the collection drops the notice", { ...all, lost: null });
+  await trashInner(false);
+  await sleep(1_000);
+  at.equal(
+    [(await placeOf()).list, (await placeOf()).selected, await addressOf()],
+    ["All entries", [], ""],
+    "a collection that comes back after Back to the same address stays behind",
+  );
   await tab.goto(`${device.site.origin}/?collection=${inner}`);
   await isAt("the collection is shown once more", { ...inInner, selected: [] });
   await trashInner(true);
@@ -4664,6 +4724,48 @@ async function madeElsewhere(at: Trial): Promise<void> {
     0,
     "a link to a paper made elsewhere says nothing is gone",
   );
+
+  await synced(late);
+  await device.connect(late, false);
+  await late.getByText("You are offline").waitFor();
+  await other.getByRole("button", { name: "Close the file" }).click();
+  await create(other, "Article", "A newer paper");
+  await paneOf(other)
+    .locator("input[type=file]")
+    .setInputFiles([paper("Newer.pdf", "Newer words")]);
+  await paneOf(other).getByRole("button", { name: "Open Newer.pdf" }).click();
+  await other.getByRole("dialog", { name: "Newer.pdf" }).waitFor();
+  const before = new URLSearchParams(link).get("read");
+  await until("the address of Newer.pdf", async () => {
+    const read = new URLSearchParams(await linkOf()).get("read");
+    return read !== null && read !== before;
+  });
+  const newer = await linkOf();
+  await synced(other);
+  const offline = await device.newTab(`/${newer}`);
+  await isOpen(offline);
+  await sleep(2_000);
+  at.equal(
+    [
+      await offline.getByText("This place is gone").count(),
+      await offline.evaluate(() => location.search),
+    ],
+    [0, newer],
+    "a link to a paper made elsewhere waits in a second tab of a device that is offline",
+  );
+  await device.connect(offline, true);
+  await say(late, true);
+  await at.becomesEqual(
+    () => offline.getByRole("dialog", { name: "Newer.pdf" }).count(),
+    1,
+    "a link to a paper made elsewhere opens its file once the device is online again",
+    "sync",
+  );
+  at.equal(
+    await offline.getByText("This place is gone").count(),
+    0,
+    "a link opened offline beside another tab says nothing is gone",
+  );
 }
 
 async function leftBehind(at: Trial): Promise<void> {
@@ -4850,12 +4952,10 @@ async function leftBehind(at: Trial): Promise<void> {
   await tab.goBack();
   await isShown(at, tab, "Back shows First", { list: "First" });
   await calm(tab);
-  await sleep(500);
-  const shown = await shownIn(tab);
-  at.holds(
-    shown.selected.length > 0 || !shown.canTrash,
-    "Back chooses no entry that the list does not show",
-    shown,
+  await at.becomesEqual(
+    async () => [await searchOf(tab).inputValue(), await selectedOf()],
+    ["", ["Alpha"]],
+    "Back to First clears the words and chooses the entry of its address",
   );
   await lineOf(tab, "Beta One").click({ modifiers: ["ControlOrMeta"] });
   const chosen = await selectedOf();
@@ -5172,6 +5272,22 @@ async function changeOfPlace(at: Trial): Promise<void> {
   await tab.getByRole("heading", { name: "Inner", exact: true }).waitFor();
   await shows(tab, "Alpha");
   await cleared("Back to another place");
+  await shelfOf(tab, "Outer").locator(".twist").click();
+  await lineOf(tab, "Alpha").click();
+  await at.becomes(
+    async () => new URLSearchParams(await tab.evaluate(() => location.search)).get("entry"),
+    (entry) => entry === alpha,
+    "the address names Alpha in Inner",
+  );
+  await sleep(300);
+  await shelfOf(tab, "Inner").click();
+  await at.becomesEqual(() => selectedOf(tab), [], "a click on the collection that is shown");
+  await tab.goBack();
+  await at.becomes(
+    () => shownIn(tab),
+    ({ list, selected }) => list !== "Inner" && selected.length === 0,
+    "Back after a click on the collection that is shown leaves the collection",
+  );
 }
 
 async function deleteInCollection(at: Trial): Promise<void> {
@@ -6708,6 +6824,28 @@ async function soleRowLeft(at: Trial): Promise<void> {
     [await selectedOf(tab), await two.count()],
     [["Lone.pdf"], 0],
     "the row that left before a Back is not chosen again when it comes back",
+  );
+
+  await lineOf(tab, "Twig").click({ modifiers: ["Control"] });
+  await two.waitFor();
+  await trashed(true);
+  await gridOf(tab).focus();
+  await tab.keyboard.press("Enter");
+  const reader = tab.getByRole("dialog", { name: "Lone.pdf" });
+  await reader.waitFor();
+  await away(false);
+  await sleep(500);
+  await tab.getByRole("button", { name: "Close the file" }).click();
+  await reader.waitFor({ state: "detached" });
+  await at.becomesEqual(
+    async () => [await selectedOf(tab), await two.count()],
+    [["Lone.pdf", "Twig"], 1],
+    "a file closed after the other picked row came back keeps both picks",
+  );
+  await at.becomes(
+    () => tab.evaluate(() => new URLSearchParams(location.search).has("entry")),
+    (is) => !is,
+    "the address names no entry beside two picked rows",
   );
 }
 
