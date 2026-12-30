@@ -138,6 +138,11 @@ type Drag =
 
 type TextDrag = Extract<Drag, { is: "text" }>;
 
+interface Kept {
+  readonly span: Span | null;
+  readonly hit: Hit | null;
+}
+
 const NEAR = 4;
 const HOLD = 500;
 const EDGE = 28;
@@ -182,21 +187,21 @@ export function Pages(props: PagesProps) {
   const view = useView(box, book, { zoom, turn }, props.start, props.onPlace);
   const { onJump, toNote } = props;
   const [span, setSpan] = useState<Span | null>(null);
-  const shownSpan = useRef<Span | null>(null);
+  const seen = useRef<Kept>({ span: null, hit: null });
   useEffect(() => {
-    shownSpan.current = span;
-  }, [span]);
-  const spanAtJump = useRef(new WeakMap<Where, Span | null>());
+    seen.current = { span, hit: search.hit };
+  }, [span, search.hit]);
+  const kept = useRef(new WeakMap<Where, Kept>());
   const leave = useCallback(
-    (from: Where) => {
-      spanAtJump.current.set(from, shownSpan.current);
+    (from: Where, hit: Hit | null) => {
+      kept.current.set(from, { span: seen.current.span, hit });
       onJump(from);
     },
     [onJump],
   );
   const jump = useCallback(
     (page: number, bounds: Bounds | null = null) => {
-      leave(view.place());
+      leave(view.place(), seen.current.hit);
       view.show(page, bounds);
     },
     [leave, view.place, view.show],
@@ -236,8 +241,15 @@ export function Pages(props: PagesProps) {
       show: view.show,
       jump,
       go: (where) => {
-        left.current = search.hit;
-        if (span !== null && span !== spanAtJump.current.get(where)) {
+        const before = kept.current.get(where);
+        token.current += 1;
+        clearTimeout(holding.current);
+        start.current = null;
+        hold(null);
+        if (before?.hit !== search.hit) {
+          left.current = search.hit;
+        }
+        if (span !== null && span !== before?.span) {
           select(null);
         }
         view.go(where);
@@ -564,7 +576,14 @@ export function Pages(props: PagesProps) {
         onChoose(null);
       }
       if (isCursor && now?.is === "text") {
-        orSay(letters.spotAt(now.from).then((spot) => select({ from: spot, to: spot })));
+        const own = token.current;
+        orSay(
+          letters.spotAt(now.from).then((spot) => {
+            if (own === token.current) {
+              select({ from: spot, to: spot });
+            }
+          }),
+        );
       }
     }
     if (now !== null) {
@@ -576,7 +595,9 @@ export function Pages(props: PagesProps) {
     { page, point }: PagePoint,
     around: (words: Words, at: number) => readonly [number, number],
   ) => {
-    const found = picked(await letters.of(page), point, around);
+    const own = token.current;
+    const words = await letters.of(page);
+    const found = own === token.current ? picked(words, point, around) : null;
     if (found !== null) {
       select({ from: { page, at: found[0] }, to: { page, at: found[1] } }, true);
     }
@@ -732,7 +753,7 @@ export function Pages(props: PagesProps) {
   const shownHit = useRef<{ readonly hit: Hit; readonly hasWords: boolean } | null>(null);
   useEffect(() => {
     if (hit !== null && !isSearching.current) {
-      leave(place());
+      leave(place(), null);
     }
     isSearching.current = needle !== "" && (hit !== null || isSearching.current);
     if (hit !== null) {

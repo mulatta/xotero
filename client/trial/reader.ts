@@ -4019,6 +4019,81 @@ async function backAfterAJump(at: Trial): Promise<void> {
     (texts) => texts.join() === "keeps",
     "a word selected before the typed page number stays selected after Back, and h marks it",
   );
+
+  const marked = async () =>
+    (await device.annotations(book)).map((row) => own(row, "text") ?? "").toSorted();
+  const isOn = async () => (await highlightTool.getAttribute("aria-pressed")) === "true";
+  const toolOff = async () => {
+    if (await isOn()) {
+      await highlightTool.click();
+    }
+    await until("the highlight tool off", async () => !(await isOn()));
+  };
+  const onLine = async (page: number, x: number) => {
+    const [left, top, right] = await device.sheet(page);
+    const k = (right - left) / 612;
+    return [left + x * k, top + 68.5 * k] as const;
+  };
+  const beforeDrag = await marked();
+  await device.goTo("3");
+  await shows("3");
+  await highlightTool.click();
+  const [fromX, lineY] = await onLine(2, 100);
+  const [toX] = await onLine(2, 150);
+  await tab.mouse.move(fromX, lineY);
+  await tab.mouse.down();
+  await tab.mouse.move(toX, lineY, { steps: 5 });
+  await tab.keyboard.press("Alt+ArrowLeft");
+  await shows("1");
+  await sleep(300);
+  await tab.mouse.up();
+  await sleep(500);
+  at.equal(
+    await marked(),
+    beforeDrag,
+    "a highlight dragged on the page that Back left and let go after Back marks nothing",
+  );
+  await toolOff();
+
+  const beforeClick = await marked();
+  await holdWordsOf(tab, 79);
+  await device.goTo("80");
+  await shows("80");
+  await tab.locator('.page[data-page="79"][data-drawn]').waitFor();
+  const [wordX, wordY] = await onLine(79, 115.9);
+  await tab.mouse.click(wordX, wordY, { clickCount: 2 });
+  await pages.press("Alt+ArrowLeft");
+  await shows("1");
+  await holdWordsOf(tab, null);
+  await sleep(1_000);
+  await tab.keyboard.press("h");
+  await at.becomes(
+    isOn,
+    Boolean,
+    "h after Back from a double click whose words had not come turns the highlight tool on",
+  );
+  await sleep(500);
+  at.equal(await marked(), beforeClick, "and the words that came after Back mark nothing");
+  await toolOff();
+
+  const beforeHit = await marked();
+  await pages.press("Control+f");
+  await field.fill("90.1 The");
+  await until("the hit on page 90 for Back", async () => (await said.innerText()) === "1 of 1");
+  await shows("90");
+  await tab.locator('.page[data-page="89"] .hit-active').waitFor();
+  await device.goTo("1");
+  await shows("1");
+  await back.click();
+  await shows("90");
+  await tab.getByRole("button", { name: "End the search", exact: true }).click();
+  await tab.keyboard.press("h");
+  await at.becomes(
+    marked,
+    (texts) => texts.join("|") === [...beforeHit, "90.1 The"].toSorted().join("|"),
+    "the end of the search after Back to its hit selects the hit, and h marks it",
+  );
+  at.equal(await isOn(), false, "and h turns no tool on");
   await device.leave();
 }
 
