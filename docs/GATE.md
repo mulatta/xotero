@@ -1535,7 +1535,7 @@ to decide with 6,278 also serve one screen each. They stay, because the three to
 script that is left.
 
 The trial of the page counts all bytes up to the sign-in, with gzip at level 6: 144,961, and
-240,264 before. It fails above [160,000](TESTING.md#the-page-and-its-updates-in-a-browser).
+240,264 before. [TESTING.md](TESTING.md#the-page-and-its-updates-in-a-browser) has the bound of the trial.
 
 For the time, the old and the new build ran in turn against nginx, over a line of 1.6 Mbit a second
 with a round trip of 150 ms. All connections of the browser shared the line, in the order in which
