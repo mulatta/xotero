@@ -2329,7 +2329,12 @@ and opens the reader. [`papers.ts`](../client/trial/papers.ts) makes the files. 
   page until after Back, stays at page 46 when they arrive. In the same file, a word double-clicked
   and copied on page 90 after a typed page number, then Alt+Left: `h` turns the highlight tool on and
   marks nothing. A word selected on page 1 before a typed page number is still selected after
-  Alt+Left, and `h` marks it.
+  Alt+Left, and `h` marks it. With the highlight tool on, a drag across the first line of page 3
+  after a typed page number, Alt+Left while the button is down, and letting go on page 1 mark
+  nothing. A double click on page 80 while the trial holds its words, then Alt+Left and the words:
+  `h` turns the highlight tool on and marks nothing. After the search for the hit on page 90, a
+  typed page 1 and "Back" to the hit, ending the search selects the hit, and `h` marks "90.1 The"
+  and turns no tool on.
 - **A quotation into a note.** The menu of "To a note" in the bar of a selection has the note of the
   item and "New note". The text and its page go to the end of the note, the bar says so, and the
   reader stays open. The note begins with a paragraph that the editor would clean, and keeps its

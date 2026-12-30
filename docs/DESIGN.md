@@ -3102,12 +3102,17 @@ of that page. A wider page seen after the jump moves the narrower pages to the m
 of the link still comes back where it was. "Back" is off when no place is kept. A link of the file
 gives the focus to the pages, so the next Alt+Left goes back. A hit belongs to the words it was
 found for, so clearing the search after "Back" leaves the window where it is. A hit moves the window
-once, and once more when the words of its page arrive, unless "Back" left it before. Ending the
-search selects the words of its hit, but not those of a hit that "Back" left. "Back" clears a
-selection made after the jump it undoes, by hand or by the end of the search, and keeps the one the
-user made before the jump. So a key of a tool after "Back" turns the tool on and marks nothing on the
-page that "Back" left, whether the search ended before or after "Back", and it marks a selection made
-before the user followed the link.
+once, and once more when the words of its page arrive, unless "Back" left it before. "Back" leaves a
+hit when it goes to a place kept before the hit was shown. A place kept while the hit was shown,
+such as the page of the hit before a typed page number, brings the user back to the hit, and ending
+the search then selects its words as it does without "Back". Ending the search selects the words of
+its hit, but not those of a hit that "Back" left. "Back" also ends what the user began on the page
+that it leaves. A drag ends, so letting go of the button after "Back" marks, moves and selects
+nothing, and a double or triple click, or a click of the cursor, whose words have not arrived yet
+selects nothing when they come. "Back" clears a selection made after the jump it undoes, by hand or
+by the end of the search, and keeps the one the user made before the jump. So a key of a tool after
+"Back" turns the tool on and marks nothing on the page that "Back" left, whether the search ended
+before or after "Back", and it marks a selection made before the user followed the link.
 Turning the pages after "Back" leaves the window where "Back" led. So does reading on after "Back":
 the reader drops the words of the hit's page from its memory after 40 other pages, and the hit does
 not move the window again. The previous and the next page, Home, End and scrolling are no jumps.
