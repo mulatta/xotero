@@ -218,7 +218,13 @@ export interface Asks {
   losses: Record<never, never>;
   leave: { accepted: Parting };
   login: { tokens: Tokens; at: DeviceMs; isChecked: boolean };
-  copy: { library: LibraryId; from: LibraryId; drafts: Many<Drafted>; files: readonly Carry[] };
+  copy: {
+    library: LibraryId;
+    from: LibraryId;
+    drafts: Many<Drafted>;
+    files: readonly Carry[];
+    tops: readonly RecordId[];
+  };
   confirm: { library: LibraryId; commands: readonly CommandId[] };
   keep: Keeping;
 }
@@ -539,10 +545,11 @@ function own(place: Place, setting: Setting): Owner {
     library: LibraryId,
     drafts: Many<Drafted>,
     filed: readonly RecordId[],
+    tops: readonly RecordId[],
     also: (tx: Tx, local: LocalLibrary) => void,
   ): Moved => {
     const outcome = stored((tx) => {
-      const landed = copyInto(tx, library, drafts, filed);
+      const landed = copyInto(tx, library, drafts, filed, tops);
       if ("fates" in landed) {
         also(tx, localOf(tx, library));
       }

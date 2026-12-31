@@ -64,6 +64,7 @@ export interface Copied {
   readonly refused: number;
   readonly there: number;
   readonly undecided: number;
+  readonly uploading: number;
   readonly filesLeft: number;
   readonly tooOften: number;
   readonly why: string | null;
@@ -73,6 +74,7 @@ type Carried = Omit<Carry, "upload">;
 
 interface Family {
   readonly top: RecordId;
+  readonly copies: readonly RecordId[];
   readonly name: string;
   readonly drafts: readonly Draft[];
   readonly files: readonly Carried[];
@@ -178,17 +180,20 @@ interface Taken {
   readonly parent: RecordId | null;
 }
 
-interface Chosen {
+interface Tried {
   readonly tree: Branch;
   readonly generation: number;
+  readonly copies: readonly RecordId[];
+}
+
+interface Chosen extends Tried {
   readonly taken: readonly Taken[];
   readonly filesLeft: number;
 }
 
 function chosenOf(
   { mayFile, stopped }: Ways,
-  tree: Branch,
-  generation: number,
+  { tree, generation, copies }: Tried,
   named: ReadonlySet<string>,
 ): Chosen {
   const taken: Taken[] = [];
@@ -206,7 +211,7 @@ function chosenOf(
     }
   };
   take(tree, null);
-  return { tree, generation, taken, filesLeft };
+  return { tree, generation, copies, taken, filesLeft };
 }
 
 function outsideOf(every: readonly Branch[], pictures: Branches["pictures"]): string | null {
@@ -233,7 +238,7 @@ function outsideOf(every: readonly Branch[], pictures: Branches["pictures"]): st
 
 function familyOf(
   { stopped }: Ways,
-  { tree, taken, filesLeft }: Chosen,
+  { tree, copies, taken, filesLeft }: Chosen,
   ids: ReadonlyMap<RecordId, RecordId>,
   images: ReadonlyMap<RecordId, RecordId>,
 ): Family | string {
@@ -287,7 +292,8 @@ function familyOf(
         break;
     }
   }
-  return { top: copyOf(tree.source.record), name: titleOf(tree.source), drafts, files, filesLeft };
+  const top = copyOf(tree.source.record);
+  return { top, copies, name: titleOf(tree.source), drafts, files, filesLeft };
 }
 
 const createdBy = (draft: Draft): RecordId | null =>
@@ -318,11 +324,18 @@ function whyCopied(
   if (moved.why === "not shown") {
     return texts.copy.notShown;
   }
-  if (moved.why === "there" || moved.why === "undecided") {
+  if (moved.why === "there" || moved.why === "undecided" || moved.why === "uploading") {
     const { record } = moved;
-    const family = families.find(({ drafts }) => drafts.some((one) => createdBy(one) === record));
+    const family = families.find(
+      ({ copies, drafts }) =>
+        copies.includes(record) || drafts.some((one) => createdBy(one) === record),
+    );
     const name = family?.name ?? record;
-    return moved.why === "there" ? texts.copy.arrived(name) : texts.copy.earlier(name);
+    return moved.why === "there"
+      ? texts.copy.arrived(name)
+      : moved.why === "undecided"
+        ? texts.copy.earlier(name)
+        : texts.copy.earlierUploading(name);
   }
   if ("source" in moved) {
     const found = every.find(({ source }) => source.record === moved.source)?.source;
@@ -348,7 +361,15 @@ async function copying(
   records: readonly RecordId[],
 ): Promise<Copied> {
   const { copy } = texts;
-  const none = { made: 0, refused: 0, there: 0, undecided: 0, filesLeft: 0, tooOften: 0 };
+  const none = {
+    made: 0,
+    refused: 0,
+    there: 0,
+    undecided: 0,
+    uploading: 0,
+    filesLeft: 0,
+    tooOften: 0,
+  };
   const rights = (await ask(client, { ask: "libraries" })).find(
     ({ library }) => library === to,
   )?.rights;
@@ -370,9 +391,10 @@ async function copying(
   if (trashed !== undefined) {
     return { ...none, why: copy.inTrash(titleOf(trashed.source)) };
   }
-  const trees: { readonly tree: Branch; readonly generation: number }[] = [];
+  const trees: Tried[] = [];
   let there = 0;
   let undecided = 0;
+  let uploading = 0;
   let tooOften = 0;
   for (const tree of entries) {
     const { record } = tree.source;
@@ -383,22 +405,24 @@ async function copying(
       Array.from({ length: GENERATIONS }, (_, n) => client.copyRecord(from, to, record, record, n)),
     );
     const lives = await ask(client, { ask: "life", library: to, records: ids });
-    const generation = lives.findIndex(
-      (life) => life === "absent" || life === "live" || life === "undecided",
-    );
+    if (lives.includes("live")) {
+      there += 1;
+      continue;
+    }
+    if (lives.includes("undecided")) {
+      undecided += 1;
+      continue;
+    }
+    if (lives.includes("uploading")) {
+      uploading += 1;
+      continue;
+    }
+    const generation = lives.indexOf("absent");
     if (generation === -1) {
       tooOften += 1;
       continue;
     }
-    if (lives[generation] === "live") {
-      there += 1;
-      continue;
-    }
-    if (lives[generation] === "undecided") {
-      undecided += 1;
-      continue;
-    }
-    trees.push({ tree, generation });
+    trees.push({ tree, generation, copies: ids });
   }
   const every = trees.flatMap(({ tree }) => everyIn(tree));
   const named = new Set(every.flatMap(({ source }) => [...imagesIn(textOf(source))]));
@@ -406,7 +430,7 @@ async function copying(
   if (unshown !== null) {
     return { ...none, why: unshown };
   }
-  const chosen = trees.map(({ tree, generation }) => chosenOf(ways, tree, generation, named));
+  const chosen = trees.map((tried) => chosenOf(ways, tried, named));
   const ids = new Map<RecordId, RecordId>();
   const images = new Map<RecordId, RecordId>();
   for (const { tree, taken, generation } of chosen) {
@@ -432,27 +456,28 @@ async function copying(
   const drafts = families.flatMap((family) => family.drafts);
   const [first, ...rest] = drafts;
   if (first === undefined) {
-    return { ...none, there, undecided, filesLeft, tooOften, why: null };
+    return { ...none, there, undecided, uploading, filesLeft, tooOften, why: null };
   }
   const files = families.flatMap((family) => family.files);
-  const answer = await client.copy(from, to, [first, ...rest], files).catch((failure) => {
+  const copies = families.flatMap((family) => (family.drafts.length > 0 ? family.copies : []));
+  const answer = await client.copy(from, to, [first, ...rest], files, copies).catch((failure) => {
     console.error(failure);
     return null;
   });
   if (answer === null || !answer.saved) {
     const why = answer === null ? shared.unsaved.failed : whyCopied(answer, every, families);
-    return { ...none, there, undecided, tooOften, why };
+    return { ...none, there, undecided, uploading, tooOften, why };
   }
   const tops = new Set(families.map(({ top }) => top));
   const made = answer.fates.filter(
     ({ fate }, n) => fate === "saved" && tops.has(createdBy(drafts[n] as Draft) as RecordId),
   ).length;
   const refused = answer.fates.filter(({ fate }) => fate === "refused").length;
-  return { made, refused, there, undecided, filesLeft, tooOften, why: null };
+  return { made, refused, there, undecided, uploading, filesLeft, tooOften, why: null };
 }
 
 export function toldCopy(
-  { made, refused, there, undecided, filesLeft, tooOften, why }: Copied,
+  { made, refused, there, undecided, uploading, filesLeft, tooOften, why }: Copied,
   name: string,
 ): string | null {
   const { copy, act } = texts;
@@ -460,6 +485,7 @@ export function toldCopy(
     made > 0 ? `${copy.done(made, name)}.` : null,
     there > 0 ? `${copy.there(there)}.` : null,
     undecided > 0 ? `${copy.undecided(undecided)}.` : null,
+    uploading > 0 ? `${copy.uploading(uploading)}.` : null,
     filesLeft > 0 ? `${copy.filesLeft(filesLeft)}.` : null,
     tooOften > 0 ? `${copy.tooOften(tooOften)}.` : null,
     refused > 0 ? act.refused(refused) : null,

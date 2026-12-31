@@ -9236,6 +9236,8 @@ async function copiedWithoutTheBox(at: Trial): Promise<void> {
   at.equal(await server.sql(plain), "2", "a tab without the box copies an entry without a file");
 }
 
+type Dragged = readonly [kind: string, data: string];
+
 async function copiedAsShown(at: Trial): Promise<void> {
   const owner = `${at.user}owner`;
   await server.addUser(owner);
@@ -9245,14 +9247,20 @@ async function copiedAsShown(at: Trial): Promise<void> {
      where u.id = g.owner_user_id and u.username = '${owner}'`,
   );
   const { send, library } = await program(at.user);
-  const shelf = newId<RecordId>();
+  const [shelf, box] = [newId<RecordId>(), newId<RecordId>()];
   const [gamma, yew] = [newId<RecordId>(), newId<RecordId>()];
+  const shelved: Sent = {
+    ...{ type: "collection.create", collection: shelf, parent: null },
+    values: { name: "Shelf" },
+  };
   await send(
-    { type: "collection.create", collection: shelf, parent: null, values: { name: "Shelf" } },
+    shelved,
+    { type: "collection.create", collection: box, parent: null, values: { name: "Box" } },
     { type: "item.create", item: gamma, values: { type: "book", title: "Gamma" } },
     { type: "item.create", item: yew, values: { type: "book", title: "Yew" } },
+    { type: "item.tag", item: yew, tag: "ice", present: true, base: null },
   );
-  await (await program(at.user, "group")).send({
+  await (await program(at.user, "group")).send(shelved, {
     type: "item.create",
     item: gamma,
     values: { type: "book", title: "Gamma" },
@@ -9308,8 +9316,6 @@ async function copiedAsShown(at: Trial): Promise<void> {
     await hidden();
   };
 
-  await press(tab, "Unfiled");
-  await hidden();
   const elsewhere = {
     library: theirs,
     scope: "all",
@@ -9318,18 +9324,92 @@ async function copiedAsShown(at: Trial): Promise<void> {
     sort: "title",
     down: false,
   };
-  await target.evaluate(
-    (element, data) => {
-      const moved = new DataTransfer();
-      moved.setData("application/x-xotero-records", data);
-      for (const type of ["dragenter", "dragover", "drop"]) {
-        element.dispatchEvent(
-          new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: moved }),
-        );
-      }
-    },
+  const theirRows: Dragged = [
+    "application/x-xotero-records",
     JSON.stringify({ records: [gamma], order: elsewhere }),
+  ];
+  const theirShelf: Dragged = ["application/x-xotero-collection", shelf];
+  const fromTheirs = (on: Locator, [kind, data]: Dragged, steps: string[]) =>
+    on.evaluate(
+      async (element, { kind, data, library, steps }) => {
+        const moved = new DataTransfer();
+        moved.setData(kind, data);
+        moved.setData(`application/x-xotero-library-${library}`, library);
+        let isTaken = false;
+        for (const step of steps) {
+          const event = new DragEvent(step, {
+            bubbles: true,
+            cancelable: true,
+            dataTransfer: moved,
+          });
+          element.dispatchEvent(event);
+          isTaken ||= step === "dragover" && event.defaultPrevented;
+        }
+        await new Promise((done) => setTimeout(done, 300));
+        const isLit = document.querySelector(".drop-now") !== null;
+        element.dispatchEvent(new DragEvent("dragleave", { bubbles: true, dataTransfer: moved }));
+        return { isTaken, isLit };
+      },
+      { kind, data, library: theirs, steps },
+    );
+  const passing = ["dragenter", "dragover"];
+  const dropTheirs = (on: Locator, dragged = theirRows) =>
+    fromTheirs(on, dragged, [...passing, "drop"]);
+  const tagOfIce = tagOf(tab, "ice, 1 item");
+  const collections = tab.getByRole("region", { name: "Collections" });
+  at.equal(
+    [
+      await fromTheirs(shelfOf(tab, "Shelf"), theirRows, passing),
+      await fromTheirs(tagOfIce, theirRows, passing),
+      await fromTheirs(shelfOf(tab, "Box"), theirShelf, passing),
+      await fromTheirs(collections, theirShelf, passing),
+    ],
+    Array(4).fill({ isTaken: false, isLit: false }),
+    "a collection, a tag and the list of collections take no drag of another library and stay dark",
   );
+  await dropTheirs(tagOfIce);
+  await dropTheirs(shelfOf(tab, "Box"), theirShelf);
+  await sleep(2_000);
+  await synced(tab);
+  at.equal(
+    await cellOf(gamma, "tag:ice"),
+    null,
+    "a drop of the group's row onto a tag gives the tag to no entry with its id",
+  );
+  at.equal(
+    await shelfOf(tab, "Shelf").getAttribute("aria-level"),
+    "1",
+    "a drop of the group's collection onto a collection moves no collection with its id",
+  );
+  await shelfOf(tab, "Shelf").dragTo(shelfOf(tab, "Box"));
+  await until("the personal Shelf under Box", async () => {
+    return (await shelfOf(tab, "Shelf").getAttribute("aria-level")) === "2";
+  });
+  await dropTheirs(collections, theirShelf);
+  await sleep(2_000);
+  await synced(tab);
+  at.equal(
+    await shelfOf(tab, "Shelf").getAttribute("aria-level"),
+    "2",
+    "a drop of the group's collection onto the list of collections moves no collection with its id",
+  );
+  await dropTheirs(shelfOf(tab, "Shelf"));
+  await sleep(2_000);
+  at.equal(
+    /added to/.test((await status()) ?? ""),
+    false,
+    "a drop of rows that the list of another library holds onto a collection adds nothing",
+  );
+  await synced(tab);
+  at.equal(
+    await cellOf(gamma, `collection:${shelf}`),
+    null,
+    "a drop of the group's row onto a collection adds no entry with its id to the collection",
+  );
+
+  await press(tab, "Unfiled");
+  await hidden();
+  await dropTheirs(target);
   await sleep(2_000);
   at.equal(
     /copied|there already/.test((await status()) ?? ""),

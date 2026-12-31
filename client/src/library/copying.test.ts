@@ -6,6 +6,7 @@ const nothing = {
   refused: 0,
   there: 0,
   undecided: 0,
+  uploading: 0,
   filesLeft: 0,
   tooOften: 0,
   why: null,
@@ -19,6 +20,9 @@ test("the message of a copy counts what it made, what was there, and what it lef
   expect(toldCopy({ ...nothing, there: 1 }, "Shores")).toBe("1 entry was there already.");
   expect(toldCopy({ ...nothing, made: 1, undecided: 2 }, "Shores")).toBe(
     "1 entry copied to Shores. 2 entries copied there before have not reached the server and wait under “Changes to decide”.",
+  );
+  expect(toldCopy({ ...nothing, uploading: 1 }, "Shores")).toBe(
+    "1 entry copied there before has a file that still waits to upload.",
   );
   expect(toldCopy({ ...nothing, made: 2, refused: 1, why: "The disk is full." }, "Shores")).toBe(
     "2 entries copied to Shores. A change of yours was not taken. It is kept under “Changes to decide”. The disk is full.",

@@ -21,7 +21,7 @@ import { useAnswer } from "../ui/live.ts";
 import { belowOf, isMenuKey, type Point } from "../ui/menu.tsx";
 import { shared } from "../ui/texts.ts";
 import { ask, newest, useLast } from "./ask.ts";
-import { DRAGGED } from "./dragged.ts";
+import { DRAGGED, markFrom } from "./dragged.ts";
 import { plain } from "./plain.ts";
 import {
   extended,
@@ -636,6 +636,7 @@ export function List({
     const dragged: Dragged = { records, order: shownNow.current.order };
     event.dataTransfer.effectAllowed = "copyLink";
     event.dataTransfer.setData(DRAGGED, JSON.stringify(dragged));
+    markFrom(event.dataTransfer, dragged.order.library);
   };
 
   const [first, last] = blocks;

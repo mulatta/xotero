@@ -98,6 +98,7 @@ export interface Client {
     to: LibraryId,
     drafts: Many<Draft>,
     files: readonly Omit<Carry, "upload">[],
+    tops: readonly RecordId[],
   ): Promise<Moved>;
   saving<T>(work: Promise<T>): Promise<T>;
   file(which: Which, pin?: boolean): Promise<Opened>;
@@ -648,13 +649,19 @@ export async function open(
       );
       return counted(attaching.catch(whyOver));
     },
-    copy: (from, to, drafts, files) => {
-      const given = structuredClone({ drafts, files });
+    copy: (from, to, drafts, files, tops) => {
+      const given = structuredClone({ drafts, files, tops });
       const copying = (lastEdits.get(to) ?? Promise.resolve()).then(async () => {
         await untilTimed(to);
         const named = given.drafts.map((draft) => ({ ...draft, id: mintFor<CommandId>(to) }));
         const carried = given.files.map((one) => ({ ...one, upload: crypto.randomUUID() }));
-        const asked = { library: to, from, drafts: named as Many<Drafted>, files: carried };
+        const asked = {
+          library: to,
+          from,
+          drafts: named as Many<Drafted>,
+          files: carried,
+          tops: given.tops,
+        };
         const commands = named.map(({ id }) => id);
         for (;;) {
           const prepared = await request("copy", asked);

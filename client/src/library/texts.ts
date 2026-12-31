@@ -141,6 +141,10 @@ export const texts = {
       `${count(n, "entry", "entries")} copied there before ${n === 1 ? "has" : "have"} not reached the server and ${n === 1 ? "waits" : "wait"} under “Changes to decide”`,
     earlier: (name: string) =>
       `An earlier copy of “${name}” has not reached the server and waits under “Changes to decide”, so nothing was copied. Decide on it, then copy again.`,
+    uploading: (n: number) =>
+      `${count(n, "entry", "entries")} copied there before ${n === 1 ? "has a file that still waits" : "have files that still wait"} to upload`,
+    earlierUploading: (name: string) =>
+      `An earlier copy of “${name}” has a file that still waits to upload, so nothing was copied. Copy again once it has uploaded.`,
     notUp: "A file has not reached the server yet. Copy again once it has.",
     unresolved: (name: string) =>
       `“${name}” has an address and no file yet, and its address came after it was made, so its file may still be on its way from another device. Copy again once the file is there.`,

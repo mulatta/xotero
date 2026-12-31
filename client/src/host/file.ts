@@ -59,6 +59,7 @@ interface Around {
     library: LibraryId,
     drafts: Many<Drafted>,
     filed: readonly RecordId[],
+    tops: readonly RecordId[],
     also: (tx: Tx, local: LocalLibrary) => void,
   ): Moved;
 }
@@ -296,7 +297,7 @@ export function openFiles(
   };
   const copies = new Map<CommandId, Copying>();
   const copied = (ask: Asks["copy"]): Promise<Replies["copy"] | undefined> => {
-    const { library, from, drafts, files } = ask;
+    const { library, from, drafts, files, tops } = ask;
     const [{ id }] = drafts;
     const known = copies.get(id);
     if (known !== undefined) {
@@ -352,6 +353,7 @@ export function openFiles(
             library,
             drafts,
             files.map(({ attachment }) => attachment),
+            tops,
             uploads,
           );
         } finally {

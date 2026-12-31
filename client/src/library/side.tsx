@@ -35,7 +35,7 @@ import {
   whyOf,
 } from "./edits.ts";
 import { useKeptFocus } from "./focus.ts";
-import { DRAGGED } from "./dragged.ts";
+import { DRAGGED, isFrom, markFrom } from "./dragged.ts";
 import { droppedOf } from "./list.tsx";
 import { plain, spaced, whole } from "./plain.ts";
 import { texts } from "./texts.ts";
@@ -339,6 +339,7 @@ function Collections({
   };
   const canDrop = (event: DragEvent) =>
     library.rights.records &&
+    isFrom(event.dataTransfer, library.library) &&
     event.dataTransfer.types.some((type) => type === DRAGGED || type === SHELF);
   const drop = async (event: DragEvent, target: CollectionRow | null) => {
     setOver(null);
@@ -359,7 +360,7 @@ function Collections({
     <section
       aria-label={side.collections}
       onDragOver={(event) => {
-        if (library.rights.records && event.dataTransfer.types.includes(SHELF)) {
+        if (canDrop(event) && event.dataTransfer.types.includes(SHELF)) {
           event.preventDefault();
           setOver("top");
         }
@@ -415,6 +416,7 @@ function Collections({
               onDragStart={(event) => {
                 event.dataTransfer.effectAllowed = "copyMove";
                 event.dataTransfer.setData(SHELF, record);
+                markFrom(event.dataTransfer, library.library);
               }}
               onDragOver={(event) => {
                 if (canDrop(event)) {
@@ -521,7 +523,9 @@ function Tags({
   const tabbed = shown.some(({ tag }) => tag === stop) ? stop : shown[0]?.tag;
   const [over, setOver] = useState<string | null>(null);
   const canDrop = (event: DragEvent) =>
-    library.rights.records && event.dataTransfer.types.includes(DRAGGED);
+    library.rights.records &&
+    isFrom(event.dataTransfer, library.library) &&
+    event.dataTransfer.types.includes(DRAGGED);
   const drop = async (event: DragEvent, tag: string) => {
     setOver(null);
     if (!canDrop(event)) {
