@@ -43,7 +43,7 @@ const allowed: Record<string, readonly string[]> = {
   "core/command": ["api/generated", "core/ids", "@noble/hashes"],
   "core/aside": ["core/time"],
   "core/log": ["api/generated", "core/aside", "core/command", "core/ids", "core/time"],
-  "core/view": ["api/generated", "core/command", "core/ids", "core/time", "note/tree"],
+  "core/view": ["api/generated", "core/command", "core/ids", "core/log", "core/time", "note/tree"],
   "core/copy": ["core/command", "core/ids", "core/log", "core/view"],
   "core/rights": [],
   "core/cells": ["core/ids", "core/log", "core/view"],

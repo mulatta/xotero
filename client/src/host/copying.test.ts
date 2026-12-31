@@ -229,32 +229,34 @@ async function paperIn({ client }: Tab, library: LibraryId, n = 1): Promise<Seed
   return { item, other, note, image, paper, mark, link, shelf, second, file };
 }
 
-const fromBob = ({ client }: Tab, library: LibraryId, ...commands: Record<string, unknown>[]) =>
-  online.server.answer(bob, "commands", {
-    params: { library },
-    body: {
-      epoch: online.server.epoch,
-      commands: commands.map((command) => ({
-        id: client.newRecord(library) as string as CommandId,
-        ...command,
-      })),
-    },
-  } as never);
+const fromElsewhere =
+  (account: typeof bob) =>
+  ({ client }: Tab, library: LibraryId, ...commands: Record<string, unknown>[]) =>
+    online.server.answer(account, "commands", {
+      params: { library },
+      body: {
+        epoch: online.server.epoch,
+        commands: commands.map((command) => ({
+          id: client.newRecord(library) as string as CommandId,
+          ...command,
+        })),
+      },
+    } as never);
+const fromBob = fromElsewhere(bob);
 
-const pagesHeld = (library: LibraryId, from: number) => {
+const pagesHeld = (library: LibraryId, from: number, routes = ["changes"]) => {
   const { answer } = online.server;
-  let isHeld = true;
+  const held = new Set(routes);
   vi.spyOn(online.server, "answer").mockImplementation((by, route, request) => {
     const asked = request as { params: { library: LibraryId }; query?: { after: number } };
-    return isHeld &&
-      route === "changes" &&
-      asked.params.library === library &&
-      (asked.query?.after ?? 0) >= from
+    return held.has(route) && asked.params.library === library && (asked.query?.after || 0) >= from
       ? ({ kind: "refused", status: 503, problem: null, retryAfter: null } as never)
       : answer(by, route, request as never);
   });
-  return () => {
-    isHeld = false;
+  return (route?: string) => {
+    for (const one of route === undefined ? routes : [route]) {
+      held.delete(one);
+    }
   };
 };
 
@@ -1528,6 +1530,126 @@ describe("a copy into another library", () => {
     240_000,
   );
 
+  test("while the library loads again after a restore brings the note as the screen shows it, and not a name that the user took out before", async () => {
+    const one = await ready();
+    const [paper, note] = [homeId, homeId].map((of) => one.client.newRecord(of)) as [
+      RecordId,
+      RecordId,
+    ];
+    const written = (name: string) => `<p>Interview</p><p>${name}</p>`;
+    const born: Many<Draft> = [
+      { type: "item.create", item: paper, values: { title: "Rivers" } },
+      { type: "note.create", note, parent: paper, values: { text: written("Ada Verrin") } },
+    ];
+    expect(await one.client.edit(homeId, born)).toMatchObject({ saved: true });
+    const seen = watching(one, { ask: "record", library: homeId, record: note });
+    const text = () => {
+      const answer = seen();
+      return answer?.kind === "note" && answer.cells.text.text === "here"
+        ? answer.cells.text
+        : undefined;
+    };
+    const write = async (name: string) => {
+      const base = known(text()).base;
+      const draft: Draft = { type: "note.set_text", note, text: written(name), base };
+      expect(await one.client.edit(homeId, [draft])).toMatchObject({ saved: true });
+      await quiet();
+      await until(() => text()?.value === written(name), 60_000);
+    };
+    await quiet();
+    await until(() => text() !== undefined, 60_000);
+    await write("Participant 4");
+    const restore = online.server.save();
+    await write("Participant 04");
+    await until(
+      () =>
+        rowsOf("select 1 from cell c join library l on l.shown = c.copy where c.value glob '*04*'")
+          .length === 1,
+      60_000,
+    );
+    restore();
+    const release = pagesHeld(homeId, 0);
+    await until(() => refusedEdits().length === 1, 120_000);
+    await quiet();
+    const shown = text()?.value;
+    await shownIn(one, groupId);
+    expect(await copyTo(one.client, homeId, groupId, [paper])).toMatchObject({
+      made: 1,
+      why: null,
+    });
+    await quiet();
+    const last = written("Participant 04");
+    expect({ shown, copied: notesUnder(groupId) }).toEqual({
+      shown: last,
+      copied: [["Rivers", [last]]],
+    });
+    release();
+    await until(() => text()?.value === written("Participant 4"), 300_000);
+    expect(notesUnder(groupId)).toEqual([["Rivers", [last]]]);
+  }, 240_000);
+
+  test("while the library loads again after a restore, on a device that attached a file before it, brings the text of the other device, and not a name that the user had put into the note for a while", async () => {
+    const one = await ready();
+    const [paper, note, attachment] = Array.from({ length: 3 }, () =>
+      one.client.newRecord(homeId),
+    ) as [RecordId, RecordId, RecordId];
+    const written = (name: string) => `<p>Interview</p><p>${name}</p>`;
+    const born: Many<Draft> = [
+      { type: "item.create", item: paper, values: { title: "Rivers" } },
+      { type: "note.create", note, parent: paper, values: { text: written("Participant 4") } },
+      { type: "attachment.create", attachment, parent: null, values: { title: "Tides.pdf" } },
+    ];
+    expect(await one.client.edit(homeId, born)).toMatchObject({ saved: true });
+    const pdf = new File(["%PDF tides"], "Tides.pdf", { type: PDF });
+    expect(await one.client.attach(homeId, attachment, unset, pdf)).toEqual({ saved: true });
+    const seen = watching(one, { ask: "record", library: homeId, record: note });
+    const text = () => {
+      const answer = seen();
+      return answer?.kind === "note" && answer.cells.text.text === "here"
+        ? answer.cells.text
+        : undefined;
+    };
+    await quiet();
+    await until(() => text() !== undefined, 60_000);
+    const restore = online.server.save();
+    fromElsewhere(alice)(one, homeId, {
+      type: "note.set_text",
+      note,
+      text: written("Participant 04"),
+      base: online.server.held(homeId, note, "text")?.version ?? null,
+    });
+    await until(() => text()?.value === written("Participant 04"), 60_000);
+    restore();
+    const release = pagesHeld(homeId, 0, ["changes", "commands"]);
+    await until(() => rowsOf("select 1 from epoch").length === 2, 120_000);
+    const write = async (name: string) => {
+      const { base } = known(text());
+      const draft: Draft = { type: "note.set_text", note, text: written(name), base };
+      expect(await one.client.edit(homeId, [draft])).toMatchObject({ saved: true });
+      await until(() => text()?.value === written(name), 60_000);
+    };
+    await write("Participant 5, Ada Verrin");
+    await pass(61_000);
+    online.isDown = (path) => path === "/v1/libraries";
+    await write("Participant 5");
+    release("commands");
+    await until(() => refusedEdits().length === 2, 120_000);
+    await quiet();
+    await shownIn(one, groupId);
+    const shown = text()?.value;
+    expect(await copyTo(one.client, homeId, groupId, [paper])).toMatchObject({
+      made: 1,
+      why: null,
+    });
+    await quiet();
+    const last = written("Participant 04");
+    expect({ shown, copied: notesUnder(groupId) }).toEqual({
+      shown: last,
+      copied: [["Rivers", [last]]],
+    });
+    expect(fileStates(homeId)).toEqual(["applied"]);
+  }, 240_000);
+
   test("leaves the notes and files in the trash behind", async () => {
     const one = await ready();
     const seeded = await paperIn(one, groupId);
@@ -2634,7 +2756,7 @@ describe("the steps of a copy", () => {
     ["the bucket refused it", true],
     ["it waits for the server", false],
   ])(
-    "repeated after a restore that lost the saved book while the upload of its file waits because %s, saves nothing at its confirmation and keeps the file of that upload",
+    "repeated after a restore that lost the saved book while the upload of its file waits because %s, finds the book that went again, saves nothing and keeps the file of that upload",
     async (_, isRefused) => {
       const one = await ready();
       const two = await openTab({ who: { tokens: tokens(2) } });
@@ -2670,17 +2792,86 @@ describe("the steps of a copy", () => {
       expect(upload).toMatchObject({ sha256: newer });
       restore();
       const copied = watching(one, { ask: "record", library: homeId, record: book });
-      await until(() => held(seen()?.file ?? gone)?.sha256 === older && copied() === null, 300_000);
+      await until(
+        () =>
+          held(seen()?.file ?? gone)?.sha256 === older &&
+          recordsOf(homeId, "item").includes(book) &&
+          recordsOf(homeId, "attachment").includes(target) &&
+          copied() !== null,
+        300_000,
+      );
       expect(kept()?.files).toHaveLength(isRefused ? 1 : 0);
+      expect(kept()?.edits).toEqual([]);
       const edits = rowsOf("select 1 from edit").length;
       expect(await copyTo(one.client, groupId, homeId, [rivers.item])).toEqual({
+        ...nothing,
+        there: 1,
+        why: null,
+      });
+      expect(rowsOf("select 1 from edit")).toHaveLength(edits);
+      expect(recordsOf(homeId, "item")).toEqual([book]);
+      expect(uploadsOf(target)).toEqual([upload]);
+      await pass(10_000);
+      expect(await (await bytesOf().get(newer as Sha256))?.text()).toBe("%PDF B");
+      isHeld = false;
+    },
+    240_000,
+  );
+
+  test.each([
+    ["the bucket refused it", true],
+    ["it waits for the server", false],
+  ])(
+    "repeated after a restore that lost the saved book and the membership while the upload of its file waits because %s, and after the book was given up, saves nothing at its confirmation and keeps that upload",
+    async (_, isRefused) => {
+      const one = await ready();
+      await keep(one, false);
+      const rivers = await filed(one, homeId, "Rivers");
+      await quiet();
+      const restore = online.server.save();
+      const { respond } = bucket;
+      let isHeld = true;
+      if (isRefused) {
+        bucket.respond = (post) => (isHeld ? post.answer(400) : respond(post));
+      } else {
+        online.isDown = (path) => isHeld && path.startsWith(`/v1/libraries/${groupId}/uploads`);
+      }
+      expect(await copyTo(one.client, homeId, groupId, [rivers.item])).toMatchObject({
+        made: 1,
+        why: null,
+      });
+      const book = await one.client.copyRecord(homeId, groupId, rivers.item, rivers.item, 0);
+      const target = await one.client.copyRecord(homeId, groupId, rivers.item, rivers.paper, 0);
+      await until(() => recordsOf(groupId, "attachment").includes(target), 120_000);
+      const kept = watching(one, { ask: "kept" });
+      if (isRefused) {
+        await until(() => kept()?.files.length === 1, 300_000);
+      }
+      const [upload] = uploadsOf(target);
+      expect(upload).toMatchObject({ sha256: rivers.sha256 });
+      restore();
+      online.server.admit(groupId, alice, null);
+      await until(() => libraryIs(groupId, "state = 'lost'"), 120_000);
+      await until(() => kept()?.edits.length === 2, 120_000);
+      expect(
+        kept()
+          ?.edits.map(({ record }) => record)
+          .sort(),
+      ).toEqual([book, target].sort());
+      await one.client.dismiss({ edits: (kept()?.edits ?? []).map(({ id }) => id), files: [] });
+      await until(() => kept()?.edits.length === 0, 60_000);
+      online.server.admit(groupId, alice, true);
+      await shownIn(one, groupId);
+      await until(() => kept()?.files.length === (isRefused ? 1 : 0), 120_000);
+      expect(recordsOf(groupId, "item")).toEqual([]);
+      const edits = rowsOf("select 1 from edit").length;
+      expect(await copyTo(one.client, homeId, groupId, [rivers.item])).toEqual({
         ...nothing,
         why: isRefused ? texts.copy.earlier("Rivers") : texts.copy.earlierUploading("Rivers"),
       });
       expect(rowsOf("select 1 from edit")).toHaveLength(edits);
       expect(uploadsOf(target)).toEqual([upload]);
-      await pass(10_000);
-      expect(await (await bytesOf().get(newer as Sha256))?.text()).toBe("%PDF B");
+      expect(recordsOf(groupId, "item")).toEqual([]);
       isHeld = false;
     },
     240_000,

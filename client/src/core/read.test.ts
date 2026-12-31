@@ -1164,6 +1164,9 @@ describe("what is kept for the user", () => {
       before: [],
       second: null,
       known: [found[0]?.server, null],
+      wentAgain: false,
+      nowUnknown: false,
+      purging: false,
     });
     expect(found.map(({ why }) => why)).toEqual([
       "conflict",

@@ -25,8 +25,8 @@ import {
   type Seq,
   uuid,
 } from "./ids.ts";
-import { prove, prune } from "./log.ts";
-import { SPAN, finish, leaveLists, projectEdited, projectOn } from "./view.ts";
+import { goAgain, prove, prune } from "./log.ts";
+import { SPAN, finish, leaveLists, projectEdited, projectOn, takeEdits } from "./view.ts";
 
 export interface Copy {
   readonly id: CopyId;
@@ -36,6 +36,7 @@ export interface Copy {
   readonly goal: ChangeNumber | null;
   readonly bulk: boolean;
   readonly shown: boolean;
+  readonly taken: Seq;
 }
 
 export const READS = 1;
@@ -109,7 +110,7 @@ const known = JSON.stringify(
 
 export function syncing(look: Look, library: LocalLibrary): Copy | null {
   const newest = look.one<Omit<Copy, "epoch"> & { epoch: Uint8Array }>(
-    `select c.id, c.epoch as rank, e.uid as epoch, c.cursor, c.goal, c.bulk, c.id is l.shown as shown
+    `select c.id, c.epoch as rank, e.uid as epoch, c.cursor, c.goal, c.bulk, c.taken, c.id is l.shown as shown
      from library l cross join copy c indexed by copy_library on c.library = l.id
      cross join epoch e on e.rank = c.epoch
      where l.id = ? and l.state <> 'lost' order by c.id desc limit 1`,
@@ -190,6 +191,9 @@ export function learnLibraries(tx: Tx, { epoch, account, libraries }: Libraries)
     return;
   }
   keep(tx, "account", bytes(account));
+  tx.run("insert or ignore into account(uid) values(?)", bytes(account));
+  takeEdits(tx, rank);
+  goAgain(tx, rank);
   for (const { id, kind, group, role, head, write, files, write_files } of libraries) {
     const before = tx.one<{ state: string }>("select state from library where uid = ?", bytes(id));
     tx.run(

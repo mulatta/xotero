@@ -99,6 +99,48 @@ describe("the steps of an edit", () => {
     expect(accepted).toEqual(to);
   });
 
+  const held = (tx: Tx, seq: Seq, command = "{}") =>
+    tx.run(
+      "insert into held(edit, rank, time, command, writes, names, version) values(?, 1, 1000, ?, '[]', '[]', zeroblob(16))",
+      seq,
+      command,
+    );
+
+  test.each([
+    ["waits", "state = 'waiting'"],
+    ["goes aside", "state = 'aside', cause = 'behind'"],
+  ])("an applied edit %s again only while the device holds it", (_, to) => {
+    const again =
+      (isHeld: boolean): Work =>
+      (tx, home) => {
+        const seq = edit(tx, home, 1);
+        step(tx, seq, "applied");
+        if (isHeld) {
+          held(tx, seq);
+        }
+        tx.run(
+          `update edit set ${to}, sent = 1, again = 1, epoch = null, number = null, version = null where seq = ?`,
+          seq,
+        );
+      };
+    expect(tried(again(true))).toBe("accepted");
+    expect(tried(again(false))).toContain("no such step");
+  });
+
+  test("an applied edit gets back only the text that the device holds", () => {
+    const back =
+      (text: string): Work =>
+      (tx, home) => {
+        const seq = edit(tx, home, 1);
+        step(tx, seq, "applied");
+        held(tx, seq, '{"x":1}');
+        tx.run("update edit set command = null where seq = ?", seq);
+        tx.run("update edit set command = ? where seq = ?", text, seq);
+      };
+    expect(tried(back('{"x":1}'))).toBe("accepted");
+    expect(tried(back('{"x":2}'))).toContain("an edit does not change");
+  });
+
   test("a waiting edit is dismissed only in a lost library", () => {
     const dismissed =
       (state: string): Work =>
@@ -337,8 +379,10 @@ const refused: [string, RegExp, Work][] = [
       "time = 5",
       "record = 9",
       "cell = 'date'",
+      "second = 'tag:a'",
       "base = zeroblob(16)",
       "seq = 9",
+      "names = '[1]'",
     ] as const
   ).map((change): [string, RegExp, Work] => [
     `another ${change.split(" ")[0]} of an edit`,

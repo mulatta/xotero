@@ -58,6 +58,7 @@ const drafts: Record<string, Draft> = {
   date: { type: "item.set", item, field: "date", value: "2020", base: on(null) },
   given: { type: "item.set", item, field: "title", value: "Given up", base: on("seed") },
   lost: { type: "item.set", item, field: "place", value: "Lost", base: on(null) },
+  back: { type: "item.set", item, field: "pages", value: "12", base: on(null) },
   file: { type: "attachment.set_file", attachment: paper, ...file, base: on(null) } as Draft,
   attach: {
     type: "attachment.set_file",
@@ -83,6 +84,7 @@ function row(name: string, state: string, more: Partial<EditRow> = {}): EditRow 
     number: null,
     version: state === "applied" ? id(name) : null,
     command: kept ? JSON.stringify({ id: name, ...drafts[name] }) : null,
+    again: 0,
     ...more,
   };
 }
@@ -860,6 +862,7 @@ test("the database of a device is read with its ids as text", () => {
     cause: null,
     successor: null,
     command: "{}",
+    again: 0,
   };
   expect(dumpOf(driver)).toEqual({
     uploads: [],
@@ -949,49 +952,189 @@ describe("after a restore", () => {
     end.chosen.push({ device: "ann", attachment: scan, sha256: gone, word: "crane" });
     editOf(end, "file").epoch = before;
     found(end.held[0]).words = "";
-    annOf(end).edits.push(row("lost", "applied", { cell: "place", epoch: before, number: 7 }));
+    annOf(end).edits.push(row("lost", "refused", { cell: "place", cause: "conflict" }));
+    end.log.push(outcome("lost", "conflict"));
+    end.wire.push(answered("ann", outcome("lost", "conflict")));
     editOf(end, "second").epoch = before;
-    const draft = drafts["lost"] as Draft;
-    end.told.push({ device: "ann", library: home, id: id("lost"), fate: "saved", draft });
+    for (const name of ["lost", "attach"]) {
+      const draft = drafts[name] as Draft;
+      end.told.push({ device: "ann", library: home, id: id(name), fate: "saved", draft });
+    }
     end.wire.unshift(
       { ...answered("ann", outcome("lost", "applied", 7)), epoch: before },
       { ...answered("ann", outcome("attach", "applied", 8)), epoch: before },
       { ...answered("bob", outcome("tag", "conflict")), epoch: before },
     );
+    back(end);
     return end;
   }
+
+  function back(end: End) {
+    found(end.past).lost.push(write("back", 9, item, "pages", "12"), outcome("back", "applied", 9));
+    end.wire.unshift({ ...answered("ann", outcome("back", "applied", 9)), epoch: before });
+    end.log.push(write("back", 8, item, "pages", "12"), outcome("back", "applied", 8));
+    end.wire.push(answered("ann", outcome("back", "applied", 8)));
+    found(end.heads[0]).head = 8;
+    const cell = { library: home, record: item, value: '"12"', number: 8, account: ann };
+    end.cells.push({ ...cell, field: "pages", command: id("back") });
+    for (const { dump } of end.devices) {
+      found(dump).cells.push({ ...cell, name: "pages", version: id("back") });
+      found(found(dump).copies[0]).cursor = 8;
+    }
+    annOf(end).edits.push(row("back", "applied", { cell: "pages", number: 8, again: 1 }));
+    end.witness = id("back");
+  }
+
+  const stayed = (end: End) => {
+    drop(end.log, ({ command }) => command === "lost");
+    drop(end.wire, ({ epoch: of, commands }) => of === epoch && commands[0]?.id === "lost");
+    Object.assign(editOf(end, "lost"), { state: "applied", cause: null, epoch: before, number: 7 });
+    Object.assign(editOf(end, "lost"), { version: id("lost") });
+  };
+
+  test("an edit whose place a later one took stays applied in the old epoch", () => {
+    const end = restored();
+    stayed(end);
+    const later = { ...drafts["lost"], value: "Later", base: on("lost") } as Draft;
+    drafts["later"] = later;
+    const decided = outcome("later", "applied", 9);
+    found(end.past).lost.push(write("later", 9, item, "place", "Later"), decided);
+    annOf(end).edits.push(row("later", "refused", { cell: "place", cause: "conflict" }));
+    Object.assign(editOf(end, "later"), { base: id("lost") });
+    end.log.push(outcome("later", "conflict"));
+    end.told.push({ device: "ann", library: home, id: id("later"), fate: "saved", draft: later });
+    end.wire.unshift({ ...answered("ann", decided), epoch: before });
+    end.wire.push(answered("ann", outcome("later", "conflict")));
+    delete drafts["later"];
+    expect(check(end).map(({ rule }) => rule)).not.toContain(
+      "an applied edit that the backup lost goes again",
+    );
+  });
+
+  test("an edit that went again for a lost earlier one writes over the base of that one", () => {
+    const end = restored();
+    stayed(end);
+    const later = { ...drafts["lost"], value: "Later", base: on("lost") } as Draft;
+    drafts["later"] = later;
+    const first = outcome("later", "applied", 10);
+    const again = outcome("later", "applied", 9);
+    found(end.past).lost.push(write("later", 10, item, "place", "Later"), first);
+    end.log.push(write("later", 9, item, "place", "Later"), again);
+    found(end.heads[0]).head = 9;
+    const cell = { library: home, record: item, value: '"Later"', number: 9, account: ann };
+    end.cells.push({ ...cell, field: "place", command: id("later") });
+    for (const { dump } of end.devices) {
+      found(dump).cells.push({ ...cell, name: "place", version: id("later") });
+      found(found(dump).copies[0]).cursor = 9;
+    }
+    annOf(end).edits.push(row("later", "applied", { cell: "place", base: id("lost"), number: 9 }));
+    end.told.push({ device: "ann", library: home, id: id("later"), fate: "saved", draft: later });
+    end.wire.unshift({ ...answered("ann", first), epoch: before });
+    end.wire.push(answered("ann", again));
+    const rules = check(end).map(({ rule }) => rule);
+    delete drafts["later"];
+    expect(rules).toEqual([]);
+  });
 
   test("an edit was kept by the backup, lost with it or decided again", () => {
     expect(check(restored())).toEqual([]);
     expect(across(restored())).toEqual({
       applied: 6,
       "lost with the backup": 1,
-      "ended otherwise": 5,
-      "sent again": 1,
-      "decided again": 1,
+      "ended otherwise": 6,
+      "sent again": 2,
+      "decided again": 2,
+      "applied again": 1,
       "files lost with the backup": 1,
       "texts of files lost with the backup": 1,
     });
   });
 
+  const isBack = (row: { command: CommandId }) => row.command === id("back");
   const wrong: [string, string, (end: End) => void][] = [
+    [
+      "the change that the backup lacks was in it after all",
+      "the restore puts back a value that the backup lost",
+      (end) => {
+        const { lost } = found(end.past);
+        drop(lost, isBack);
+        drop(lost, isBack);
+      },
+    ],
+    [
+      "the device never heard that the old server applied the change",
+      "the restore puts back a value that the backup lost",
+      (end) =>
+        drop(end.wire, ({ epoch: of, commands }) => of === before && commands[0]?.id === "back"),
+    ],
+    [
+      "the device did not send the change again",
+      "the restore puts back a value that the backup lost",
+      (end) => {
+        editOf(end, "back").again = 0;
+      },
+    ],
+    [
+      "the restored server refused the change",
+      "the restore puts back a value that the backup lost",
+      (end) => {
+        drop(end.log, isBack);
+        drop(end.log, isBack);
+        end.log.push(outcome("back", "conflict"));
+        drop(end.cells, isBack);
+      },
+    ],
+    [
+      "the restored server holds another value under the id of the change",
+      "the restore puts back a value that the backup lost",
+      (end) => {
+        const other = '"13"';
+        for (const row of end.log.filter(isBack)) {
+          row.value = row.what === "write" ? other : row.value;
+        }
+        for (const cell of end.cells.filter(isBack)) {
+          cell.value = other;
+        }
+        for (const { dump } of end.devices) {
+          for (const cell of found(dump).cells.filter(({ version }) => version === id("back"))) {
+            cell.value = other;
+          }
+        }
+      },
+    ],
+    [
+      "the run names no change to put back",
+      "the restore puts back a value that the backup lost",
+      (end) => {
+        delete end.witness;
+      },
+    ],
+    [
+      "an applied edit that the backup lost stays applied in the old epoch",
+      "an applied edit that the backup lost goes again",
+      stayed,
+    ],
     [
       "an edit is gone that nobody acknowledged",
       "device and server agree on the outcome",
-      (end) => drop(found(end.past).lost, ({ what }) => what === "outcome"),
+      (end) =>
+        drop(
+          found(end.past).lost,
+          ({ what, command }) => what === "outcome" && command === "attach",
+        ),
     ],
     [
       "a late answer of the old epoch counts in the new one",
       "device and server agree on the outcome",
       (end) => {
-        editOf(end, "lost").epoch = epoch;
+        editOf(end, "attach").epoch = epoch;
       },
     ],
     [
       "an edit has an epoch that nobody knows",
       "device and server agree on the outcome",
       (end) => {
-        editOf(end, "lost").epoch = "another epoch" as Epoch;
+        editOf(end, "attach").epoch = "another epoch" as Epoch;
       },
     ],
     [
@@ -1003,7 +1146,7 @@ describe("after a restore", () => {
       "the server had stored another value of a lost edit",
       "no edit is lost",
       (end) => {
-        found(found(end.past).lost.find(({ what }) => what === "write")).value = '"Another"';
+        lostWriteOf(end, "attach").value = JSON.stringify({ ...file, sha256: kept });
       },
     ],
     [

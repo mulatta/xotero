@@ -1,5 +1,16 @@
 import type { Driver } from "./db.ts";
 
+// SQLite adds a column on the line of the last one, so a copy that gets these columns later has this text.
+const columns = [
+  "names text not null default '[]'",
+  "again int not null default 0 check(again in (0, 1))",
+  "second text check(second is null or cell is not null)",
+];
+const taken = [
+  "taken int not null default 0 check(taken >= 0)",
+  "taken_for int not null default 0 check(taken_for >= 0)",
+];
+
 const kept = `
 create table meta(
   key text primary key,
@@ -56,7 +67,7 @@ create table edit(
   successor blob references edit(id) deferrable initially deferred,
   epoch int references epoch(rank),
   number int check(number > 0),
-  version blob check(length(version) = 16),
+  version blob check(length(version) = 16), ${columns.join(", ")},
   check(case state
     when 'replaced' then command is null
     when 'dismissed' then command is null
@@ -160,29 +171,9 @@ create trigger edit_home before insert on edit
 create trigger edit_closed before insert on edit
   when exists(select 1 from meta where key = 'erase')
   begin select raise(abort, 'the copy is being deleted'); end;
-create trigger edit_fixed before update of seq, id, library, time, record, cell, base on edit
-  begin select raise(abort, 'an edit does not change'); end;
-create trigger edit_text before update of command on edit
-  when new.command is not null and new.command is not old.command
-  begin select raise(abort, 'an edit does not change'); end;
 create trigger edit_sent before update of sent on edit
   when old.sent > new.sent
   begin select raise(abort, 'a sent edit stays sent'); end;
-create trigger edit_result before update of epoch, number, version on edit
-  when old.state = 'applied' and (new.epoch is not old.epoch or new.version is not old.version
-    or (old.number is not null and new.number is not old.number))
-  begin select raise(abort, 'a result does not change'); end;
-create trigger edit_step before update of state on edit
-  when old.state <> new.state and not case old.state
-    when 'waiting' then new.state in ('aside', 'applied', 'expired', 'refused')
-      or (new.state = 'replaced' and old.sent = 0)
-      or (new.state = 'dismissed'
-        and (select state from library where id = old.library) = 'lost')
-    when 'aside' then new.state in ('applied', 'expired', 'refused', 'dismissed')
-    when 'expired' then new.state in ('applied', 'refused', 'dismissed')
-    when 'refused' then new.state = 'dismissed'
-    else 0 end
-  begin select raise(abort, 'no such step of an edit'); end;
 create trigger edit_stays before delete on edit
   begin select raise(abort, 'the id of an edit stays known'); end;
 create trigger write_fixed before update on write
@@ -213,6 +204,46 @@ create trigger upload_stays before delete on upload
 insert into meta(key, value) values('life', lower(hex(randomblob(16))));
 `;
 
+const held = `
+create table held(
+  edit integer primary key references edit(seq),
+  rank int not null references epoch(rank),
+  time int not null,
+  command text not null,
+  writes text not null,
+  names text not null,
+  version blob not null check(length(version) = 16)
+) strict;
+create index held_rank on held(rank);
+create index held_time on held(time);
+
+create index edit_cell on edit(record, cell, seq) where state = 'applied';
+create index edit_second on edit(record, second, seq) where state = 'applied' and second is not null;
+create trigger edit_fixed before update of seq, id, library, time, record, cell, second, base, names on edit
+  begin select raise(abort, 'an edit does not change'); end;
+create trigger edit_text before update of command on edit
+  when new.command is not null and new.command is not old.command
+    and not exists(select 1 from held where edit = new.seq and command = new.command)
+  begin select raise(abort, 'an edit does not change'); end;
+create trigger edit_result before update of epoch, number, version on edit
+  when old.state = 'applied' and new.state = 'applied' and (new.epoch is not old.epoch or new.version is not old.version
+    or (old.number is not null and new.number is not old.number))
+  begin select raise(abort, 'a result does not change'); end;
+create trigger edit_step before update of state on edit
+  when old.state <> new.state and not case old.state
+    when 'waiting' then new.state in ('aside', 'applied', 'expired', 'refused')
+      or (new.state = 'replaced' and old.sent = 0)
+      or (new.state = 'dismissed'
+        and (select state from library where id = old.library) = 'lost')
+    when 'aside' then new.state in ('applied', 'expired', 'refused', 'dismissed')
+    when 'expired' then new.state in ('applied', 'refused', 'dismissed')
+    when 'refused' then new.state = 'dismissed'
+    when 'applied' then new.state in ('waiting', 'aside')
+      and exists(select 1 from held where edit = old.seq)
+    else 0 end
+  begin select raise(abort, 'no such step of an edit'); end;
+`;
+
 const loaded = `
 create table copy(
   id integer primary key autoincrement,
@@ -223,7 +254,7 @@ create table copy(
   cursor int not null default 0 check(cursor >= 0),
   goal int check(goal >= 0),
   bulk int not null check(bulk in (0, 1)),
-  cut int not null default 0 check(cut in (0, 1)),
+  cut int not null default 0 check(cut in (0, 1)), ${taken.join(", ")},
   check(cursor = 0 or goal is not null)
 ) strict;
 create index copy_library on copy(library, id);
@@ -297,7 +328,7 @@ create virtual table search using fts5(
 );
 `;
 
-export const steps: readonly string[] = [kept + loaded];
+export const steps: readonly string[] = [kept + held + loaded];
 
 export const VERSION = steps.length;
 
@@ -311,13 +342,61 @@ update library set shown = null;
 ${tables.map((name) => `drop table ${name};`).join("\n")}
 ${loaded}`;
 
+const tookPlace = (statement: string) => `
+with recursive link(edit, first) as (
+  select l.seq, f.seq from edit l cross join held lh on lh.edit = l.seq
+    cross join edit f on f.id = unhex(l.command ->> '$.base', '-') and f.record = l.record and f.cell = l.cell
+    cross join held fh on fh.edit = f.seq
+  where l.cell is not null and l.version = l.id
+    and json_array_length(lh.writes) = 1 and json_array_length(fh.writes) = 1),
+down(edit, root) as (
+  select edit, first from link
+  union all
+  select d.edit, k.first from down d cross join link k on k.edit = d.root),
+took(edit, root) as (select edit, root from down where root not in (select edit from link))
+${statement};`;
+
+const heldAgain = `
+${columns.map((column) => `alter table edit add column ${column};`).join("\n")}
+${taken.map((column) => `alter table copy add column ${column};`).join("\n")}
+insert or replace into meta(key, value) values('lists due', 1);
+update edit set names = (
+  select json_group_array(value) from json_each(json_array(command ->> '$.base', command ->> '$.to_base'))
+  where value is not null)
+where command is not null and command ->> '$.type' <> 'record.purge';
+update edit set names = (
+  select json_group_array(distinct e.command ->> '$.id')
+  from write p cross join write w on w.record = p.record cross join edit e on e.seq = w.edit
+  where p.edit = edit.seq and w.edit < edit.seq and e.command is not null)
+where command is not null and command ->> '$.type' = 'record.purge';
+update edit set second = (
+  select w.cell from write w where w.edit = edit.seq and w.record = edit.record and w.cell <> edit.cell)
+where cell is not null;
+drop trigger edit_fixed;
+drop trigger edit_text;
+drop trigger edit_result;
+drop trigger edit_step;
+${held}
+insert into held(edit, rank, time, command, writes, names, version)
+select e.seq, e.epoch, e.time, e.command,
+  (select json_group_array(json_array(w.record, w.cell, w.value)) from write w where w.edit = e.seq),
+  e.names, e.version
+from edit e where e.state = 'applied' and e.command is not null;
+${tookPlace("update held set command = json_set(held.command, '$.base', r.command ->> '$.base'), names = r.names from took t cross join held r on r.edit = t.root where held.edit = t.edit")}
+${tookPlace("delete from held where edit in (select first from link)")}
+`;
+
+const isOf = (driver: Driver, sql: string) => driver.prepare(sql).all([]).length > 0;
+
 // Until a schema is released the first step changes in place, so a copy with its number can hold the tables of an earlier build.
-function isOfThisBuild(driver: Driver): boolean {
-  const tables = driver.prepare(
+function earlierBuild(driver: Driver): string[] {
+  const hasHeld = isOf(driver, "select 1 from sqlite_schema where name = 'held'");
+  const isLoaded = isOf(
+    driver,
     `select 1 from sqlite_schema where name = 'search' and sql like 'create virtual table%'
        and exists(select 1 from pragma_table_info('copy') where name = 'cut')`,
   );
-  return tables.all([]).length > 0;
+  return [...(hasHeld ? [] : [heldAgain]), ...(isLoaded ? [] : [loadedAgain])];
 }
 
 export function migrate(driver: Driver, to = steps): void {
@@ -325,7 +404,7 @@ export function migrate(driver: Driver, to = steps): void {
   if (at > to.length) {
     throw new NewerSchema(`the database has schema ${at}, and this client knows ${to.length}`);
   }
-  const missing = at === to.length && !isOfThisBuild(driver) ? [loadedAgain] : to.slice(at);
+  const missing = at === to.length ? earlierBuild(driver) : to.slice(at);
   if (missing.length === 0) {
     return;
   }

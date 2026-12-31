@@ -62,6 +62,7 @@ export interface EditRow {
   number: number | null;
   version: CommandId | null;
   command: string | null;
+  again: number;
 }
 
 export interface CopyCell {
@@ -135,6 +136,7 @@ export interface End {
   held: { attachment: RecordId; sha256: Sha256 | null; words: string }[];
   settled: CommandId[];
   devices: { device: string; libraries: LibraryId[]; dump: Dump | null }[];
+  witness?: CommandId;
 }
 
 export interface Fault {
@@ -358,7 +360,9 @@ export function check(end: End): Fault[] {
       if (at === null || passed.has(at)) {
         return false;
       }
-      if (rows.get(at)?.state !== "replaced" && !writtenOver(at, field)) {
+      const edit = rows.get(at);
+      const isUndone = edit !== undefined && edit.state === "applied" && isLost(edit);
+      if (edit?.state !== "replaced" && !writtenOver(at, field) && !isUndone) {
         return false;
       }
       passed.add(at);
@@ -436,6 +440,61 @@ export function check(end: End): Fault[] {
       } else if (edit.state !== "replaced" && edit.state !== "refused") {
         fault("every edit is decided at the end", edit.id, edit.state);
       }
+    }
+  }
+
+  function everyLostEdit() {
+    const wroteOwn = (id: CommandId) =>
+      [...(lostOutcomes.get(id) ?? []), ...(outcomes.get(id) ?? [])].some(wrote);
+    for (const edit of rows.values()) {
+      const tookPlace = [...rows.values()].some(
+        (later) =>
+          later.device === edit.device &&
+          later.base === edit.id &&
+          later.record === edit.record &&
+          later.cell !== null &&
+          later.cell === edit.cell &&
+          wroteOwn(later.id),
+      );
+      if (edit.state === "applied" && isLost(edit) && !tookPlace && edit.cell !== "file") {
+        fault("an applied edit that the backup lost goes again", edit.id, edit);
+      }
+    }
+  }
+
+  function aValueBack() {
+    const { witness } = end;
+    if (past === undefined) {
+      return;
+    }
+    const isApplied = ({ result }: { result: string | null }) => result === "applied";
+    const heard = end.wire.some(
+      ({ epoch, outcomes }) =>
+        epoch === past.epoch &&
+        outcomes?.some(({ id, result }) => id === witness && result === "applied"),
+    );
+    const lost = witness !== undefined && (lostOutcomes.get(witness) ?? []).some(isApplied);
+    const again = witness !== undefined && rows.get(witness)?.again === 1;
+    const were = (witness !== undefined && lostWrites.get(witness)) || [];
+    const back =
+      were.length > 0 &&
+      were.every((write) =>
+        end.cells.some(
+          (cell) =>
+            cell.command === witness &&
+            cell.library === write.library &&
+            cell.record === write.record &&
+            cell.field === write.field &&
+            cell.value === write.value,
+        ),
+      );
+    if (!heard || !lost || !again || !back) {
+      fault("the restore puts back a value that the backup lost", String(witness), {
+        heard,
+        lost,
+        again,
+        back,
+      });
     }
   }
 
@@ -660,6 +719,8 @@ export function check(end: End): Fault[] {
   onceOnly();
   nothingUnseen();
   everyEdit();
+  everyLostEdit();
+  aValueBack();
   everyText();
   everyCopy();
   return faults;
@@ -674,6 +735,7 @@ export function across(end: End): Record<string, number> {
     "ended otherwise": 0,
     "sent again": 0,
     "decided again": 0,
+    "applied again": 0,
     "files lost with the backup": chosen.filter((file) => isFileLost(end, file)).length,
     "texts of files lost with the backup": files.filter((cell) => isTextLost(end, cell)).length,
   };
@@ -683,6 +745,11 @@ export function across(end: End): Record<string, number> {
   const decided = (rows: Logged[] = []) =>
     new Set(rows.filter(({ what }) => what === "outcome").map(({ command }) => command));
   const [lost, kept] = [decided(past?.lost), decided(log)];
+  const appliedAgain = new Set(
+    log
+      .filter(({ what, result }) => what === "outcome" && result === "applied")
+      .map(({ command }) => command),
+  );
   const sentIn = (of: Epoch | undefined) =>
     new Set(
       wire
@@ -697,6 +764,7 @@ export function across(end: End): Record<string, number> {
     counts[isLost ? "lost with the backup" : isApplied ? "applied" : "ended otherwise"] += 1;
     counts["sent again"] += before.has(id) && after.has(id) ? 1 : 0;
     counts["decided again"] += lost.has(id) && kept.has(id) ? 1 : 0;
+    counts["applied again"] += lost.has(id) && appliedAgain.has(id) ? 1 : 0;
   }
   return counts;
 }
@@ -739,7 +807,7 @@ export function dumpOf(driver: Driver): Dump {
     ),
     edits: all(
       `select d.id, l.uid as library, r.uid as record, d.cell, d.base, d.state, d.cause,
-         d.successor, e.uid as epoch, d.number, d.version, d.command
+         d.successor, e.uid as epoch, d.number, d.version, d.command, d.again
        from edit d join library l on l.id = d.library join record r on r.id = d.record
          left join epoch e on e.rank = d.epoch
        order by d.seq`,

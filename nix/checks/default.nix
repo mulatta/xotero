@@ -140,6 +140,7 @@ in
         ../../Cargo.lock
         ../../Cargo.toml
         ../../client/src/core/copy.test.ts
+        ../../client/src/core/held.test.ts
         ../../client/src/core/log.test.ts
         ../../client/src/core/read.test.ts
         ../../client/src/core/sync.test.ts

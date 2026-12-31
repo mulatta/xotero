@@ -4,10 +4,11 @@ import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
-import type { Command, Epoch, RecordId } from "../src/api/generated.ts";
+import type { Command, CommandId, Epoch, RecordId } from "../src/api/generated.ts";
+import type { Base } from "../src/core/command.ts";
 import { next, nextEdits } from "../test/migrations/next.ts";
 import type { Tab } from "./browser.ts";
-import type { Logged } from "./check.ts";
+import type { End, Logged } from "./check.ts";
 import { patient, until as untilIn, within } from "./limits.ts";
 import type { Device, DeviceName, Scenario, World } from "./run.ts";
 import { update } from "./update.ts";
@@ -126,7 +127,7 @@ export function scenario(seed: number): Scenario {
     return found;
   };
 
-  async function play(world: World): Promise<{ past: { epoch: Epoch; lost: Logged[] } }> {
+  async function play(world: World): Promise<Pick<End, "past" | "witness">> {
     const { all, seconds, sql, use, note, count, wrong, proxy, home, server } = world;
     const part = (share: number) => sleep(seconds * 1000 * share);
     const [late, early, away] = [0, 1, 2].map((n) => all[(seed + n) % all.length]) as [
@@ -190,15 +191,47 @@ export function scenario(seed: number): Scenario {
       return note;
     }
 
+    async function changeAfter(item: RecordId, made: CommandId): Promise<void> {
+      note("a device changes a record that the backup holds");
+      const draft = { type: "item.set", item, field: "title", value: "After the backup" } as const;
+      const said = await use(
+        shownTab(late),
+        "edit",
+        world.library,
+        [{ ...draft, base: { version: made } as Base }],
+        [],
+      );
+      witness = said.saved ? said.fates[0]?.id : undefined;
+      if (witness === undefined) {
+        wrong("the trial did its work", "a change after the backup was not saved", said);
+        return;
+      }
+      await until(`${late.name} hears that the server applied a change after the backup`, () =>
+        proxy.wire.some(
+          ({ device, outcomes }) =>
+            device === late.name &&
+            (outcomes ?? []).some(({ id, result }) => id === witness && result === "applied"),
+        ),
+      );
+    }
+
     async function restore(): Promise<{ epoch: Epoch; lost: Logged[] }> {
       const file = join(home, "backup");
       const place = ["--host", home, "--username", "postgres"];
       const text = holdOn(late.name, front(late), noteText);
       const large = await largeNote();
+      const [kept, made] = [world.mint() as string as RecordId, world.mint()];
+      await change({
+        id: made,
+        type: "item.create",
+        item: kept,
+        values: { type: "book", title: "In the backup" },
+      });
       await caught(text, "a device asks for the text of the large note");
       world.pool.push(large);
       note("back the database up");
       await run("pg_dump", [...place, "--format=custom", "--file", file, "xotero"]);
+      await changeAfter(kept, made);
       await part(0.3);
 
       note("a device goes offline and its outbox fills");
@@ -274,6 +307,7 @@ export function scenario(seed: number): Scenario {
       return past;
     }
     let past: { epoch: Epoch; lost: Logged[] } = { epoch: "" as Epoch, lost: [] };
+    let witness: CommandId | undefined;
     const isApplied = ({ what, result }: Logged) => what === "outcome" && result === "applied";
 
     function askForUpdate(): void {
@@ -381,7 +415,7 @@ export function scenario(seed: number): Scenario {
       await updateAll();
       await part(0.2);
     }
-    return { past };
+    return witness === undefined ? { past } : { past, witness };
   }
 
   return {

@@ -13,8 +13,8 @@ drop table temp.slow;
 const updated = (step: string): readonly [file: RegExp, from: string, to: string][] => [
   [
     /core\/schema\.ts$/,
-    "[kept + loaded]",
-    `[kept + loaded, ${JSON.stringify(longEnoughToDieIn(step))}]`,
+    "[kept + held + loaded]",
+    `[kept + held + loaded, ${JSON.stringify(longEnoughToDieIn(step))}]`,
   ],
   [
     /core\/schema\.ts$/,

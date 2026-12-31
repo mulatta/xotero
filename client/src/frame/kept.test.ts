@@ -41,6 +41,9 @@ function kept(command: object, more: Partial<KeptEdit> = {}): KeptEdit {
     made: 0 as ServerMs,
     before: [],
     known: [more.server ?? null, more.second ?? null],
+    wentAgain: false,
+    nowUnknown: false,
+    purging: false,
     ...more,
   };
 }
@@ -251,6 +254,35 @@ describe("the line of a kept change", () => {
     ]);
   });
 
+  test("shows what the server has of a field and of a note, and marks an edit of the field that waits", () => {
+    const at = (value: unknown, version: string): Cell<unknown> => ({
+      text: "here",
+      value,
+      base: { version } as unknown as Base,
+      from: "server",
+      kept: [],
+    });
+    const set = { type: "item.set", item, field: "title", value: "Mine" };
+    expect(
+      line(set, { server: at("Later", "waits"), known: [at("Theirs", "server"), null] }),
+    ).toEqual(["Title of “A paper”", "Mine", "Theirs (your change that waits: Later)"]);
+    const trash = { type: "record.trash", record: item, trashed: true };
+    expect(line(trash, { server: at(true, "waits"), known: [at(false, "server"), null] })).toEqual([
+      "Trash state of “A paper”",
+      "in the trash",
+      "not in the trash (your change that waits: in the trash)",
+    ]);
+    const text = { type: "note.set_text", note: item, text: "<p>mine</p>" };
+    const { note } = lineOf(
+      kept(text, {
+        server: at("<p>later</p>", "waits"),
+        known: [at("<p>theirs</p>", "server"), null],
+      }),
+      names,
+    );
+    expect(note).toEqual({ mine: "<p>mine</p>", now: "<p>theirs</p>", waits: "<p>later</p>" });
+  });
+
   test("names both tags of a rename whole, also two long ones that differ at the end", () => {
     const [tag, to] = ["y", "z"].map((end) => `${"x".repeat(limits.nameBytes - 1)}${end}`) as [
       string,
@@ -326,12 +358,12 @@ describe("the line of a kept change", () => {
       ),
       names,
     );
-    expect(made.note).toEqual({ mine: "<p>mine</p>", now: "<p>now</p>" });
+    expect(made.note).toEqual({ mine: "<p>mine</p>", now: "<p>now</p>", waits: null });
     const coming = { text: "on its way" } as const;
     expect(
       lineOf(kept({ type: "note.set_text", note: item, text: "x" }, { server: coming }), names)
         .note,
-    ).toEqual({ mine: "x", now: null });
+    ).toEqual({ mine: "x", now: null, waits: null });
   });
 
   test("takes the directions out of a name", () => {

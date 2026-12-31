@@ -32,15 +32,22 @@ function daysBefore(year: number, month: number): number {
 
 const epochDay = daysBefore(1970, 0);
 
-export function skewFrom(date: string, sent: DeviceMs, received: DeviceMs): Skew | null {
+export function dateOf(date: string): ServerMs | null {
   const [, day, name = "", ...rest] = httpDate.exec(date) ?? [];
   const month = months.indexOf(name) / 3;
-  if (day === undefined || !Number.isInteger(month) || month < 0 || received < sent) {
+  if (day === undefined || !Number.isInteger(month) || month < 0) {
     return null;
   }
   const [year = 0, hours = 0, minutes = 0, seconds = 0] = rest.map(Number);
   const days = daysBefore(year, month) - epochDay + Number(day) - 1;
-  const shown = days * DAY + ((hours * 60 + minutes) * 60 + seconds) * 1000;
+  return (days * DAY + ((hours * 60 + minutes) * 60 + seconds) * 1000) as ServerMs;
+}
+
+export function skewFrom(date: string, sent: DeviceMs, received: DeviceMs): Skew | null {
+  const shown = dateOf(date);
+  if (shown === null || received < sent) {
+    return null;
+  }
   return Math.round(shown + 500 - (sent + received) / 2) as Skew;
 }
 

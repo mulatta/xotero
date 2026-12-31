@@ -152,12 +152,20 @@ function follow(at: Home, server: Feed, entries = 1000): void {
   } while (now(at).cursor < server.head);
 }
 
-function own(tx: Tx, home: LocalLibrary, n: number, at: LocalRecord, values: Values): Seq {
+function own(
+  tx: Tx,
+  home: LocalLibrary,
+  n: number,
+  at: LocalRecord,
+  values: Values,
+  command: Values = {},
+): Seq {
   const names = Object.keys(values);
   tx.run(
-    "insert into edit(id, library, time, command, record, cell, state) values(?, ?, 1000, '{}', ?, ?, 'waiting')",
+    "insert into edit(id, library, time, command, record, cell, state) values(?, ?, 1000, ?, ?, ?, 'waiting')",
     bytes(commandId(n)),
     home,
+    JSON.stringify(command),
     at,
     names.length === 1 ? (names[0] ?? null) : null,
   );
@@ -1028,7 +1036,10 @@ test("no statement reads more of a table than its work needs", () => {
   const server = feed();
   const version = server.write(1, { purged: false, text: "large one" }, { kind: "note" });
   server.write(2, { purged: false, title: "Two", "tag:a": true });
-  at.db.change((tx) => own(tx, at.home, 1, record(tx, at.home, 2), { "tag:b": true }));
+  const tag = { id: commandId(1), type: "item.tag", item: recordId(2), tag: "b", present: true };
+  at.db.change((tx) =>
+    own(tx, at.home, 1, record(tx, at.home, 2), { "tag:b": true }, { ...tag, base: null }),
+  );
   server.write(2, { "tag:b": true }, { command: commandId(1) });
   follow(at, server);
   at.db.look((look) => missingText(look, at.home));
@@ -1068,6 +1079,7 @@ test("no statement reads more of a table than its work needs", () => {
     "insert into record(library, uid,: SCAN edit",
     "insert into record(library, uid,: SCAN file_use USING INDEX file_use_of",
     "insert into record(library, uid,: SCAN upload",
+    "select e.seq, e.library, e.record,: SCAN l USING COVERING INDEX sqlite_autoindex_library_1",
     "select name, record from: SEARCH member USING PRIMARY KEY (copy=?)",
     "select r.uid, c.version from: SEARCH c USING INDEX cell_missing (copy=?)",
     "select record from cell: SEARCH cell USING PRIMARY KEY (copy=?)",

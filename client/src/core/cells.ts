@@ -1,10 +1,10 @@
 import type { CommandId, Fields, Kind } from "../api/generated.ts";
 import type { Base, Seen } from "./command.ts";
 import type { Look } from "./db.ts";
-import { type EpochRank, type LocalRecord, uuid } from "./ids.ts";
-import { continued } from "./log.ts";
+import { type LocalRecord, type Seq, uuid } from "./ids.ts";
+import { continued, overtaken } from "./log.ts";
 import type { Id, ShownCopy } from "./question.ts";
-import { type CellRow, shown, type WriteRow } from "./view.ts";
+import { type CellRow, isOver, shown, type WriteRow } from "./view.ts";
 
 export type Cell<V> =
   | {
@@ -26,20 +26,24 @@ interface CellsOf {
 
 export type RawCell = Omit<CellRow, "version"> & { readonly version: Id };
 export interface RawWrite {
+  readonly edit: Seq;
   readonly id: Id;
   readonly cell: string;
   readonly state: string;
   readonly version: Id | null;
   readonly continued: number;
+  readonly again: number;
+  readonly overtaken: number;
 }
 
 export const writeColumns = `w.edit, d.id, w.cell, w.value, d.state, d.epoch as rank, d.number, d.version,
-  ${continued} as continued`;
+  ${continued} as continued, d.again, ${overtaken("d", "w")} as overtaken`;
 
 export function cellsFrom(
-  rank: EpochRank,
+  at: Pick<ShownCopy, "rank" | "taken">,
   raw: readonly RawCell[],
   own: readonly RawWrite[],
+  apart: Seq | null = null,
 ): CellsOf {
   const cells = raw.map((row): CellRow => ({ ...row, version: uuid(row.version) }));
   const writes = own.map((row) => ({
@@ -47,9 +51,11 @@ export function cellsFrom(
     id: uuid<CommandId>(row.id),
     version: row.version && uuid<CommandId>(row.version),
   }));
-  const covers = ({ state }: { state: string }) => state === "waiting" || state === "applied";
-  const known = shown(cells, writes.filter(covers) as unknown as WriteRow[], rank);
-  const kept = writes.filter((row) => !covers(row));
+  const over = writes
+    .filter((row) => isOver(row) && row.edit !== apart)
+    .map((row) => (row.state === "aside" ? { ...row, state: "waiting" } : row));
+  const known = shown(cells, over as unknown as WriteRow[], at);
+  const kept = writes.filter((row) => row.state !== "waiting" && row.state !== "applied");
   return {
     names: [...new Set([...known.keys(), ...kept.map((row) => row.cell)])],
     seen: [...known].map(([name, { version }]) => [name, version] as const) as unknown as Seen,
@@ -73,27 +79,45 @@ export function cellsFrom(
   };
 }
 
+export type Named = (name: string) => string;
+const every: Named = () => "1";
+
+export function ownWrites(
+  look: Look,
+  records: readonly LocalRecord[],
+  { isPendingShown = true, named = every }: { isPendingShown?: boolean; named?: Named } = {},
+): ReadonlyMap<LocalRecord, RawWrite[]> {
+  const left = isPendingShown
+    ? "('replaced', 'dismissed')"
+    : "('replaced', 'dismissed', 'waiting', 'aside')";
+  return Map.groupBy(
+    look.all<RawWrite & { record: LocalRecord }>(
+      `select w.record, ${writeColumns} from json_each(?) i
+         cross join write w on w.record = i.value and ${named("w.cell")}
+         cross join edit d on d.seq = w.edit
+       where d.state not in ${left} order by w.edit`,
+      JSON.stringify(records),
+    ),
+    ({ record }) => record,
+  );
+}
+
 export function cellsOf(
   look: Look,
   at: ShownCopy,
   record: LocalRecord,
-  isWaitingShown = true,
+  isPendingShown = true,
+  apart: Seq | null = null,
 ): CellsOf {
-  const left = isWaitingShown
-    ? "('replaced', 'dismissed')"
-    : "('replaced', 'dismissed', 'waiting')";
   return cellsFrom(
-    at.rank,
+    at,
     look.all<RawCell>(
       "select name, value, version, number from cell where copy = ? and record = ?",
       at.copy,
       record,
     ),
-    look.all<RawWrite>(
-      `select ${writeColumns} from write w cross join edit d on d.seq = w.edit
-       where w.record = ? and d.state not in ${left} order by w.edit`,
-      record,
-    ),
+    ownWrites(look, [record], { isPendingShown }).get(record) ?? [],
+    apart,
   );
 }
 
@@ -105,7 +129,7 @@ export function membersOf(
   look: Look,
   at: ShownCopy,
   records: readonly LocalRecord[],
-  named = isMember,
+  named: Named = isMember,
 ) {
   const chosen = JSON.stringify(records);
   const cells = Map.groupBy(
@@ -117,18 +141,9 @@ export function membersOf(
     ),
     ({ record }) => record,
   );
-  const writes = Map.groupBy(
-    look.all<RawWrite & { record: LocalRecord }>(
-      `select w.record, ${writeColumns} from json_each(?) i
-         cross join write w on w.record = i.value and ${named("w.cell")}
-         cross join edit d on d.seq = w.edit
-       where d.state in ('waiting', 'applied') order by w.edit`,
-      chosen,
-    ),
-    ({ record }) => record,
-  );
+  const writes = ownWrites(look, records, { named });
   return (local: LocalRecord) => {
-    const { seen, cell } = cellsFrom(at.rank, cells.get(local) ?? [], writes.get(local) ?? []);
+    const { seen, cell } = cellsFrom(at, cells.get(local) ?? [], writes.get(local) ?? []);
     const held = seen.filter(([name]) => {
       const shown = cell<boolean>(name);
       return shown.text === "here" && shown.value === true;

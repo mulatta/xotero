@@ -138,7 +138,7 @@ export function openDb(driver: Driver, project: Project, to = steps): Db {
   if (life === undefined) {
     throw new Error("the database has no life");
   }
-  return {
+  const db: Db = {
     life: life.value,
     get commits() {
       return commits;
@@ -202,4 +202,14 @@ export function openDb(driver: Driver, project: Project, to = steps): Db {
     },
     close: () => driver.close(),
   };
+  if (look.one("select 1 from meta where key = 'lists due'") !== undefined) {
+    db.change((tx) => {
+      const edited = tx.numbers("select distinct record from write") as Iterable<LocalRecord>;
+      for (const record of edited) {
+        tx.touch(record);
+      }
+      tx.run("delete from meta where key = 'lists due'");
+    });
+  }
+  return db;
 }
