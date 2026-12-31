@@ -1823,9 +1823,10 @@ files only while it is open. A selection without a file copies in such a tab too
 In a tab with a stored copy, the tab and the owner run the copy in three steps. From `copy` until the
 transaction or the end of the holds, the copy is one write of `host/room.ts`.
 
-1. `copy` in `host/tab.ts` sends `copy` with the commands of the copy, the target, the source, and
-   for each file the copied attachment, the source attachment, the file and a new id for its upload.
-   The ids of the commands name the copy. The owner prepares the files
+1. `copy` in `host/tab.ts` sends `copy` with the commands of the copy, the target, the source, the
+   16 ids that a copy of each entry at the top can have, and for each file the copied attachment,
+   the source attachment, the file and a new id for its upload. The ids of the commands name the
+   copy. The owner prepares the files
    of the attachments in the selection. It holds the bytes of each file for the copy, opens the bytes
    that the table `file` names, and compares their SHA-256. A row whose bytes are gone or differ does
    not count as held. For such a file, and for one that the table does not name, the owner downloads
@@ -1849,16 +1850,21 @@ transaction or the end of the holds, the copy is one write of `host/room.ts`.
    meanwhile that an admin restricted the files of the group, or that its owner removed the member,
    the transaction saves nothing and the owner answers `rights`. Without a shown copy of the target,
    as while the device loads a group again after the group let the member back in, it answers
-   `not shown`. Then it asks `lives` about each record that the copy creates in the target, as the
-   question `life` did before the preparation. When one of them is there by then, because another
+   `not shown`. Then it asks `lives` about the 16 ids of each entry at the top, as the question
+   `life` did before the preparation. When one of them is live by then, because another member
+   restored a copy from the trash while a file downloaded, the transaction saves nothing and the
+   owner answers `there` with that id, before it adds any edit. Then it asks `lives` about each
+   record that the copy creates in the target. When one of them is there by then, because another
    tab of the device saved a copy of the same entry or a page brought one, the transaction saves
    nothing and the owner answers `there` with that record. When the view has no entry of a record,
    `lives` answers `undecided` while this device holds a creation of it that the server has not
    settled, one that waits, is put aside, expired, or was refused and is not dismissed yet, or an
-   upload of it that has not been sent, in any state but `over` and `text`. A restore of the server
-   can drop an entry whose creation the server had applied while its file still waits on this
-   device. For an `undecided` record the transaction saves nothing and the owner answers `undecided`
-   with that record. A second creation of the record would wait behind the first while `choose`
+   upload of it that has not been sent, in any state but `over` and `text`, that
+   [Changes to decide](#changes-to-decide) lists. It answers `uploading` for an upload that has not
+   been sent and is not listed there, because it has no cause yet. A restore of the server can drop
+   an entry whose creation the server had applied while its file still waits on this device. For
+   an `undecided` or `uploading` record the transaction saves nothing and the owner answers the
+   same with that record. A second creation of the record would wait behind the first while `choose`
    ended the first one's upload, and the next cleanup would delete its bytes. Otherwise the
    transaction saves the commands in the target and, for each file, the row in `upload` that
    `choose` writes, and the owner answers `saved` after the commit. It answers `not prepared` when
@@ -2708,6 +2714,14 @@ addition at once, because the item has another edit of that collection waiting, 
 the dialog or a drop counts what was added and the changes that were not taken, which wait under
 "Changes to decide". A question names what it got and acts on exactly that. A drag carries the
 picked rows with the order of its list, so the drop asks `chosen` of that order when the rows land.
+The sidebar takes only a drag of its own library. A row of the list and a collection of the sidebar
+name their library in a type of the drag, `application/x-xotero-library-<library>`, beside the type
+of what they carry, because `dragover` can read the types of a drag and not its data. A collection,
+the list of collections and a tag take a drag only when that type names the library shown, so they
+do not light up under a drag from a window that shows another library, and its drop adds, tags or
+moves nothing. An entry or a collection of the shown library has the id of the dragged one only
+when an API client made it so: a new record gets a UUID of version 7 from `mint` in
+`core/time.ts`, and a copy into another library below gets a UUID of version 8 of its own.
 When the edit is stored, `tagAll` and `collect` look at each item once more, only to leave out an
 item that already is as wanted, as every edit of many records does. A move to the trash and back
 reads the cell `trashed` and the family then.
@@ -3049,24 +3063,35 @@ and the copy of the first book keeps its file without that highlight. `copyRecor
 makes the id, and the question `life` says whether the
 target holds a record of that id, live, in the trash, waiting to be deleted for good or deleted for
 good, or whether this device holds a creation or an upload of it that waits for the user's
-decision (`undecided`, as [Files](#files) says). A second
-copy finds the first under number 0 and copies nothing, and the message counts it as there already.
-An `undecided` number stays taken: the copy leaves that entry out, and the message counts it apart,
-"1 entry copied there before has not reached the server and waits under “Changes to decide”.", so
-that a copy that the server denied is not called there already when nobody in the group sees it.
-When the first copy is in the trash or deleted for good, the next number gives a new one, as in
-Zotero. Two devices that copy the same item at once make one copy: the server applies the
+decision (`undecided`), or an upload of it that waits to be sent (`uploading`), as
+[Files](#files) says. The copy asks about all 16 numbers of an entry. When any of them is live, the
+entry is there already, and the copy leaves it out. Otherwise any `undecided` number, and then any
+`uploading` number, stays taken: the copy leaves that entry out, and the message counts it apart,
+"1 entry copied there before has not reached the server and waits under “Changes to decide”." or
+"1 entry copied there before has a file that still waits to upload.", so that a copy that the
+server denied is not called there already when nobody in the group sees it. Only then does the copy
+take the first number that is free. A second copy finds the first under number 0 and copies
+nothing, and the message counts it as there already. When the first copy is in the trash or deleted
+for good, the next number gives a new one, as in Zotero. A later number can be live while an
+earlier one is free again: the user gave up the first copy and its trash under
+[Changes to decide](#changes-to-decide) after the group removed them and let them back in. The
+repeat still counts the entry as there already, and a note added to the original since stays out
+of the group. Two devices that copy the same item at once make one copy: the server applies the
 creations of the first and refuses those of the second as conflicts, which the second device lists
 under [Changes to decide](#changes-to-decide). A note that only the second device had, because it
 made the note offline, joins the first copy, because its parent is there. Two tabs of one device
 share its database, so a copy that another tab saved while this one prepared its files stops this
 one at its transaction, as [Files](#files) says, and the message names the entry: "A copy of
-“Rivers” got there meanwhile, so nothing was copied. Copy again to add the rest." The first copy
-keeps its files, and a repeat counts that entry as there already and copies the others. When the
+“Rivers” got there meanwhile, so nothing was copied. Copy again to add the rest." The same happens
+when another member restores an earlier copy from the trash of the group while this one prepares
+its files, since the transaction asks about all 16 numbers again. The first copy keeps its files,
+and a repeat counts that entry as there already and copies the others. When the
 creation of the other tab's copy was put aside, the entry is gone from the screen until the user
 decides on it under [Changes to decide](#changes-to-decide), and the message says so: "An earlier
 copy of “Rivers” has not reached the server and waits under “Changes to decide”, so nothing was
-copied. Decide on it, then copy again." After 16
+copied. Decide on it, then copy again." When only the upload of a file of the earlier copy holds
+the entry, the message says that the file "still waits to upload, so nothing was copied. Copy again
+once it has uploaded." After 16
 copies of one entry that went to the trash, the next copy leaves that entry out and the message
 counts it. The other entries of the selection are copied.
 

@@ -251,6 +251,13 @@ another member replaced the file of Rivers, and its upload of the newer file wai
 save is then refused by the name of Rivers, the target gets the newer file, and a repeat of the
 first tab copies Seas and counts Rivers as there already.
 
+One test repeats a copy while another member restores the first. The device copies Rivers into a
+group, moves that copy to the trash and adds a note to Rivers. A copy of Rivers and Seas then takes
+number 1 for Rivers and holds the download of the PDF of Seas. Meanwhile another member restores
+the first copy from the trash of the group, and the device sees it. When the download ends, the
+copy is refused by the name of Rivers, the device holds no new edit, and the group has one Rivers
+without the note and no Seas.
+
 Four more tests change the target while the download of a copy is held. In one, an admin restricts
 the files of the group while the device downloads the PDF of Rivers. Once the device knows it, the
 copy saves nothing and says that the rights changed, and a repeat copies Rivers without its file and
@@ -267,18 +274,34 @@ and the digest of the newer file. After the member is back, or after the server'
 the creation goes again, the target holds Rivers with the newer file, and the device has no other
 upload of it.
 
-Another test repeats a copy after a restore. The server is saved with a standalone Rivers whose file
-A this device uploaded, and another member replaces the file with B. The device copies Rivers into
-the personal library. The server applies the creation, and the bucket refuses each post of B until B
-waits under "Changes to decide". The server is then restored, and the device loads both libraries
-again: the group shows A and the personal library has no Rivers. A repeat of the copy saves nothing
-and counts Rivers as an earlier copy that waits, B keeps its upload id and digest, and after the
-next cleanup B can still be read on the device.
+Two tests repeat a copy after a restore. The server is saved with the book Rivers and its PDF A,
+which this device uploaded, and another member replaces the file with B. The device copies Rivers
+into the personal library. The server applies the creations, and B's upload waits: in one test the
+bucket refuses each post of B until B waits under "Changes to decide", in the other the uploads
+route of the personal library does not answer, so B waits without a cause. The server is then
+restored, and the device loads both libraries again: the group shows A and the personal library has
+no Rivers. The book's number is free, so the repeat reaches its confirmation, and only the upload of
+the PDF under it stops the transaction. It saves nothing, its message says that the earlier copy of
+Rivers waits under "Changes to decide" or that its file still waits to upload, B keeps its upload id
+and digest, and after the next cleanup B can still be read on the device.
+
+A standalone PDF copied into a group offline, whose creation the user gives up under "Changes to
+decide" after the group removed the member, keeps its upload. The group lets the member back in
+while its uploads route does not answer, so the upload has no cause and is not listed. A repeat
+saves nothing and says that the earlier copy has a file that still waits to upload.
 
 A copy of a book without files into a group, made offline, counts the book as there already when
 it is repeated offline. The admin then restricts editing, the device reconnects and the server
 denies the creation. After the admin gives the right back, a repeat saves nothing, is not counted
 as there already, and counts the book as an earlier copy under "Changes to decide".
+
+Two tests copy a book into a group offline, move that copy to the trash, and copy the book again,
+which takes number 1. In one, the owner removes the member, and in the other the admin restricts
+editing. The device reconnects, and the user gives up the first copy and its trash under "Changes to
+decide". After the member is let in again, number 0 is free and number 1 is live. After the right
+comes back in the other test, number 1 is a refused creation. A note is added to the book, and a
+repeat counts the book as there already in the first test and as an earlier copy under "Changes to
+decide" in the second. It saves nothing, and the group gets neither a second book nor the note.
 
 **Random orders for an edit put aside.** `client/test/aside.ts` plays one device with edits that
 were put aside, in a random order that a seed fixes. A list names a build, the lane asks for its
@@ -2295,14 +2318,20 @@ writes through the API makes what a scenario starts with.
 - **A copy without the box.** A tab without "Remember this device" holds an item and a PDF that the
   user adds. "Copy to library" of both says that this tab copies no files, and the group gets
   nothing. The item alone is copied into the group.
-- **A copy of the rows that the list shows.** In Unfiled, Gamma with a PDF and Yew are picked, and
-  another device files Gamma in a collection, so the list and the entry beside it show Yew alone. The
-  group has a Gamma of its own under the id of the personal Gamma. A drop on the group of the
-  group's Gamma, as the list of the group in another tab would drag it, copies nothing, and the
-  group keeps its own Gamma and no file. The menu of Yew offers
-  "Duplicate", and its "Copy to library" brings Yew alone into the group, without the PDF. A drag of
-  Yew onto the group says that it was there already, and the group still holds Yew alone. Shift+F10
-  offers "Duplicate" too, which duplicates Yew and not Gamma.
+- **A copy of the rows that the list shows.** The group has a Gamma and a collection Shelf of its
+  own under the ids of the personal ones. A drag of the group's Gamma, as the list of the group in
+  another window would start it, passes over the personal Shelf and the tag ice, and a drag of the
+  group's Shelf passes over the personal Box and the list of collections. None of them takes the
+  drag or lights up. After the drops on the tag and on Box, Gamma has no tag ice and the personal
+  Shelf stays at the top. The user then drags the personal Shelf under Box, and a drop of the
+  group's Shelf on the list of collections leaves it there. A drop of the group's Gamma on the
+  personal Shelf adds no Gamma to it. In Unfiled, Gamma with a PDF and Yew are picked, and another device files
+  Gamma in a collection, so the list and the entry beside it show Yew alone. A drop on the group of
+  the group's Gamma, as the list of the group in another tab would drag it, copies nothing, and the
+  group keeps its own Gamma and no file. The menu of Yew offers "Duplicate", and its "Copy to
+  library" adds Yew alone to the group's Gamma, without the PDF. A drag of Yew onto the group says
+  that it was there already, and the group still holds only Gamma and Yew. Shift+F10 offers "Duplicate" too, which
+  duplicates Yew and not Gamma.
 - **A menu and a copy that wait for the list.** Alpha is selected in First, and Beta Two with its
   PDF in Second. The trial holds the question `chosen` of the tab about Beta Two. The menu of Beta
   Two waits for it, Back shows Alpha in First, and the answer then opens no menu. Then the trial
