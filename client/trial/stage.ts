@@ -37,6 +37,7 @@ const driver = /chrome:\/\/juggler\//;
 export const options = {
   browser: { type: "string", default: "chromium" },
   only: { type: "string", multiple: true, default: [] as string[] },
+  part: { type: "string", default: "1/1" },
   client: { type: "string" },
   pictures: { type: "string" },
   out: { type: "string" },
@@ -45,6 +46,7 @@ export const options = {
 interface Given {
   readonly browser: string;
   readonly only: readonly string[];
+  readonly part: string;
   readonly client?: string | undefined;
   readonly pictures?: string | undefined;
   readonly out?: string | undefined;
@@ -180,7 +182,10 @@ export class Stage {
     scenarios: Readonly<Record<string, ((at: T) => Promise<void>) | undefined>>,
     make: (name: string) => T,
   ): Promise<void> {
-    const waiting = this.play.names.filter((name) => scenarios[name] && isAsked(this.given, name));
+    const inPart = partOf(this.given);
+    const waiting = this.play.names.filter(
+      (name, n) => scenarios[name] && isAsked(this.given, name) && inPart(n),
+    );
     const lane = async () => {
       for (let name = waiting.shift(); name !== undefined; name = waiting.shift()) {
         const at = make(name);
@@ -219,6 +224,14 @@ const siteOf = ({ sites = 1 }: Play, n: number, at: number) => addressOf(10 + n 
 
 export const isAsked = ({ only }: Given, name: string) =>
   only.length === 0 || only.some((part) => name.includes(part));
+
+export function partOf({ part }: Pick<Given, "part">): (n: number) => boolean {
+  const [one, of] = part.split("/").map(Number) as [number, number];
+  if (!(Number.isInteger(one) && Number.isInteger(of) && one >= 1 && one <= of)) {
+    throw new Error(`--part takes one part of several, such as 2/3, not ${part}`);
+  }
+  return (n) => n % of === one - 1;
+}
 
 async function certificate(folder: string, addresses: readonly string[]) {
   const [key, cert] = [join(folder, "key.pem"), join(folder, "cert.pem")];

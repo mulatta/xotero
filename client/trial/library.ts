@@ -152,6 +152,11 @@ const mayClose = (tab: Tab) =>
 
 const calm = (tab: Tab) => tab.locator('[role=grid][aria-busy="false"]').waitFor();
 
+const askLibraries = async (tab: Tab) => {
+  await say(tab, false);
+  await say(tab, true);
+};
+
 async function shows(tab: Tab, ...titles: string[]): Promise<void> {
   let found: string[] = [];
   await until(`the list ${JSON.stringify(titles)}`, async () => {
@@ -4145,6 +4150,7 @@ async function inTheAddress(at: Trial): Promise<void> {
   await synced(tab);
 
   await send({ type: "record.trash", record: alpha, trashed: true, base: null });
+  await askLibraries(tab);
   await linesOf(tab)
     .filter({ hasText: "Alpha" })
     .waitFor({ state: "detached", timeout: limits.sync });
@@ -4180,6 +4186,7 @@ async function inTheAddress(at: Trial): Promise<void> {
     trashed: false,
     base: trashedBy as CommandId,
   });
+  await askLibraries(tab);
   await linesOf(tab)
     .filter({ hasText: "Alpha" })
     .waitFor({ state: "detached", timeout: limits.sync });
@@ -4218,6 +4225,7 @@ async function inTheAddress(at: Trial): Promise<void> {
   const trashInner = async (trashed: boolean) => {
     const base = await cellOf(inner, "trashed");
     await send({ type: "record.trash", record: inner, trashed, base });
+    await askLibraries(tab);
     await shelfOf(tab, "Inner").waitFor({
       state: trashed ? "detached" : "visible",
       timeout: limits.sync,
@@ -5442,6 +5450,10 @@ async function questionThatWaits(at: Trial): Promise<void> {
   await device.signIn(tab, at.user);
   await synced(tab);
   const { keyboard } = tab;
+  const change = async (...commands: Sent[]) => {
+    await send(...commands);
+    await askLibraries(tab);
+  };
   const dialog = tab.getByRole("dialog");
   const asks = (name: string) => tab.getByRole("dialog", { name, exact: true }).waitFor();
   const confirm = (name: string) => dialog.getByRole("button", { name, exact: true }).click();
@@ -5457,7 +5469,7 @@ async function questionThatWaits(at: Trial): Promise<void> {
   await keyboard.press("Delete");
   await asks("Remove 1 item from “Shelf”?");
   const before = await versionOf(gamma, filed);
-  await send({
+  await change({
     type: "item.collect",
     item: gamma,
     collection: shelf,
@@ -5466,7 +5478,7 @@ async function questionThatWaits(at: Trial): Promise<void> {
   });
   await shows(tab, "Beta");
   const between = await versionOf(gamma, filed);
-  await send({
+  await change({
     type: "item.collect",
     item: gamma,
     collection: shelf,
@@ -5494,7 +5506,7 @@ async function questionThatWaits(at: Trial): Promise<void> {
   await asks("Move “Rack” to the trash?");
   await dialog.getByText("1 collection inside it goes with it.").waitFor();
   const [pegAbove, looseAbove] = [await cellOf(peg, "parent"), await cellOf(loose, "parent")];
-  await send(
+  await change(
     { type: "record.move", record: peg, parent: null, base: pegAbove },
     { type: "record.move", record: loose, parent: rack, base: looseAbove },
   );
@@ -5521,7 +5533,7 @@ async function questionThatWaits(at: Trial): Promise<void> {
   await shows(tab, "Beta", "Gamma");
   const swap = async (out: RecordId, into: RecordId) => {
     const [outAbove, intoAbove] = [await cellOf(out, "parent"), await cellOf(into, "parent")];
-    await send(
+    await change(
       { type: "record.move", record: out, parent: null, base: outAbove },
       { type: "record.move", record: into, parent: crate, base: intoAbove },
     );
@@ -5604,10 +5616,15 @@ async function questionThatWaits(at: Trial): Promise<void> {
   await keyboard.press("Delete");
   await asks("Move “Box” to the trash?");
   const shown = await versionOf(box, "trashed");
-  await send({ type: "record.trash", record: box, trashed: true, base: shown as CommandId | null });
+  await change({
+    type: "record.trash",
+    record: box,
+    trashed: true,
+    base: shown as CommandId | null,
+  });
   await shelfOf(tab, "Box").waitFor({ state: "hidden", timeout: limits.sync });
   const trashed = await versionOf(box, "trashed");
-  await send({ type: "record.trash", record: box, trashed: false, base: trashed as CommandId });
+  await change({ type: "record.trash", record: box, trashed: false, base: trashed as CommandId });
   await shelfOf(tab, "Box").waitFor({ timeout: limits.sync });
   const restored = await versionOf(box, "trashed");
   await confirm("Move to the trash");
@@ -5962,6 +5979,10 @@ async function rowThatLeaves(at: Trial): Promise<void> {
   await device.signIn(tab, at.user);
   await synced(tab);
   const pane = paneOf(tab);
+  const change = async (...commands: Sent[]) => {
+    await send(...commands);
+    await askLibraries(tab);
+  };
   const many = () => pane.getByText(/entries selected$/).allInnerTexts();
   const gotTag = (tag: string) =>
     tagsSent(device)
@@ -5973,7 +5994,7 @@ async function rowThatLeaves(at: Trial): Promise<void> {
   await lineOf(tab, "Rivers").click();
   await lineOf(tab, "Zeta").click({ modifiers: ["Control"] });
   await pane.getByText("2 entries selected").waitFor();
-  await send(into("Rivers", false, await cellOf(item("Rivers"), filed)));
+  await change(into("Rivers", false, await cellOf(item("Rivers"), filed)));
   await shows(tab, "Gamma", "Yew", "Zeta");
   await at.becomesEqual(many, [], "a row that leaves the list leaves the selection", "look");
   await lineOf(tab, "Zeta").dragTo(tagOf(tab, "ice, 1 item"));
@@ -5989,7 +6010,7 @@ async function rowThatLeaves(at: Trial): Promise<void> {
   await lineOf(tab, "Yew").click({ modifiers: ["Control"] });
   await lineOf(tab, "Zeta").click({ modifiers: ["Control"] });
   await pane.getByText("3 entries selected").waitFor();
-  await send(into("Gamma", false, await cellOf(item("Gamma"), filed)), into("Oak", true, null));
+  await change(into("Gamma", false, await cellOf(item("Gamma"), filed)), into("Oak", true, null));
   await shows(tab, "Oak", "Yew", "Zeta");
   await at.becomesEqual(
     many,
@@ -6008,7 +6029,7 @@ async function rowThatLeaves(at: Trial): Promise<void> {
     "sync",
   );
   await field.fill("sl");
-  await send(into("Oak", false, await cellOf(item("Oak"), filed)));
+  await change(into("Oak", false, await cellOf(item("Oak"), filed)));
   await shows(tab, "Yew", "Zeta");
   await sleep(500);
   at.equal(
@@ -6027,14 +6048,13 @@ async function rowThatLeaves(at: Trial): Promise<void> {
     ["", []],
     "Escape then takes the tag back and sends nothing",
   );
-  await send(into("Oak", true, await cellOf(item("Oak"), filed)));
+  await change(into("Oak", true, await cellOf(item("Oak"), filed)));
   await shows(tab, "Oak", "Yew", "Zeta");
 
-  const title = () =>
-    pane
-      .getByLabel("Title", { exact: true })
-      .inputValue()
-      .catch(() => null);
+  const title = async () => {
+    const field = pane.getByLabel("Title", { exact: true });
+    return (await field.count()) > 0 ? await field.inputValue().catch(() => null) : null;
+  };
   const bar = tab.getByRole("toolbar", { name: "Actions for the selection", exact: true });
   const isOff = (name: string) =>
     bar
@@ -6042,7 +6062,7 @@ async function rowThatLeaves(at: Trial): Promise<void> {
       .evaluate((button) => (button as HTMLButtonElement).disabled);
   await lineOf(tab, "Oak").click();
   await at.becomesEqual(title, "Oak", "a click shows the row beside the list", "look");
-  await send(
+  await change(
     into("Oak", false, await cellOf(item("Oak"), filed)),
     into("Gamma", true, await cellOf(item("Gamma"), filed)),
   );
@@ -6132,7 +6152,7 @@ async function rowThatLeaves(at: Trial): Promise<void> {
   await lineOf(tab, "Gamma").click();
   await lineOf(tab, "Yew").click({ modifiers: ["Control"] });
   await pane.getByText("2 entries selected").waitFor();
-  await send(into("Gamma", false, await cellOf(item("Gamma"), filed)));
+  await change(into("Gamma", false, await cellOf(item("Gamma"), filed)));
   await shows(tab, "Yew", "Zeta");
   await at.becomesEqual(title, "Yew", "the row that is left is the entry beside the list", "look");
   await lineOf(tab, "Yew").click({ modifiers: ["Control"] });
@@ -6142,12 +6162,12 @@ async function rowThatLeaves(at: Trial): Promise<void> {
     [[], null, true],
     "a click with the control key on the last row that the list shows leaves nothing picked",
   );
-  await send(into("Gamma", true, await cellOf(item("Gamma"), filed)));
+  await change(into("Gamma", true, await cellOf(item("Gamma"), filed)));
   await shows(tab, "Gamma", "Yew", "Zeta");
   await lineOf(tab, "Gamma").click();
   await lineOf(tab, "Zeta").click({ modifiers: ["Control"] });
   await pane.getByText("2 entries selected").waitFor();
-  await send(into("Gamma", false, await cellOf(item("Gamma"), filed)));
+  await change(into("Gamma", false, await cellOf(item("Gamma"), filed)));
   await shows(tab, "Yew", "Zeta");
   await at.becomesEqual(title, "Zeta", "the row that is left is the entry beside the list", "look");
   await gridOf(tab).focus();
@@ -6167,7 +6187,7 @@ async function rowThatLeaves(at: Trial): Promise<void> {
   await hold(tab, "edit");
   await tab.keyboard.press("Delete");
   await keeps(tab, "edit");
-  await send({
+  await change({
     ...{ type: "record.trash", record: item("Rivers"), trashed: true },
     base: await cellOf(item("Rivers"), "trashed"),
   });
@@ -6197,6 +6217,10 @@ async function hiddenCollection(at: Trial): Promise<void> {
   );
   const tab = await at.device(0).open(at.user);
   await synced(tab);
+  const change = async (...commands: Sent[]) => {
+    await send(...commands);
+    await askLibraries(tab);
+  };
   const dialog = tab.getByRole("dialog", { name: "Move “Shelf” to the trash?", exact: true });
 
   await shelfOf(tab, "Parent").locator(".twist").click();
@@ -6204,7 +6228,7 @@ async function hiddenCollection(at: Trial): Promise<void> {
   await tab.keyboard.press("Delete");
   await dialog.waitFor();
   const before = await cellOf(shelf, "trashed");
-  await send(
+  await change(
     { type: "record.move", record: loose, parent: shelf, base: await cellOf(loose, "parent") },
     { type: "record.trash", record: parent, trashed: true, base: await cellOf(parent, "trashed") },
   );
@@ -6224,7 +6248,7 @@ async function hiddenCollection(at: Trial): Promise<void> {
   );
   await sleep(500);
   at.equal(await cellOf(shelf, "trashed"), before, "a hidden collection does not go to the trash");
-  await send({
+  await change({
     ...{ type: "record.trash", record: parent, trashed: false },
     base: await cellOf(parent, "trashed"),
   });
@@ -6264,6 +6288,10 @@ async function typedDuringSave(at: Trial): Promise<void> {
   const tab = await device.newTab();
   await device.signIn(tab, at.user);
   await synced(tab);
+  const change = async (...commands: Sent[]) => {
+    await send(...commands);
+    await askLibraries(tab);
+  };
   await shows(tab, ...titles);
   const pane = paneOf(tab);
   const field = pane.getByLabel("Add a tag");
@@ -6303,9 +6331,9 @@ async function typedDuringSave(at: Trial): Promise<void> {
   await letGo(tab, "edit");
   await tagOf(tab, "hail, 3 items").waitFor();
   await at.becomesEqual(() => mayClose(tab), true, "Escape during a save leaves nothing open");
-  await send({ type: "item.tag", item: beta, tag: "sleet", present: true, base: null });
+  await change({ type: "item.tag", item: beta, tag: "sleet", present: true, base: null });
   await tagOf(tab, "sleet, 1 item").waitFor({ timeout: limits.sync });
-  await send({
+  await change({
     ...{ type: "item.tag", item: beta, tag: "sleet" },
     ...{ present: false, base: await cellOf(beta, "tag:sleet") },
   });
@@ -6353,9 +6381,9 @@ async function typedDuringSave(at: Trial): Promise<void> {
   await tab.keyboard.type("s");
   await letGo(tab, "edit");
   await tagOf(tab, "art, 3 items").waitFor();
-  await send({ type: "item.tag", item: beta, tag: "artist", present: true, base: null });
+  await change({ type: "item.tag", item: beta, tag: "artist", present: true, base: null });
   await tagOf(tab, "artist, 1 item").waitFor({ timeout: limits.sync });
-  await send({
+  await change({
     ...{ type: "item.tag", item: beta, tag: "artist" },
     ...{ present: false, base: await cellOf(beta, "tag:artist") },
   });
@@ -6387,7 +6415,7 @@ async function typedDuringSave(at: Trial): Promise<void> {
   await tab.keyboard.type("s");
   await letGo(tab, "edit");
   await tagOf(tab, "hue, 3 items").waitFor();
-  await send({
+  await change({
     ...{ type: "item.tag", item: beta, tag: "hue" },
     ...{ present: false, base: await cellOf(beta, "tag:hue") },
   });
@@ -6536,6 +6564,10 @@ async function deletionReadOnce(at: Trial): Promise<void> {
   const tab = await device.newTab();
   await device.signIn(tab, at.user);
   await synced(tab);
+  const change = async (...commands: Sent[]) => {
+    await send(...commands);
+    await askLibraries(tab);
+  };
   const pane = paneOf(tab);
   const reads = ["ids", "chosen"];
   const title = () => pane.getByLabel("Title", { exact: true }).inputValue();
@@ -6545,7 +6577,7 @@ async function deletionReadOnce(at: Trial): Promise<void> {
   await lineOf(tab, "Gamma").click();
   await lineOf(tab, "Yew").click({ modifiers: ["Control"] });
   await pane.getByText("2 entries selected").waitFor();
-  await send(await into(true));
+  await change(await into(true));
   await shows(tab, "Yew");
   await at.becomesEqual(
     async () => [await selectedOf(tab), await title()],
@@ -6561,7 +6593,7 @@ async function deletionReadOnce(at: Trial): Promise<void> {
   await keepsOne(tab, reads);
   await letOne(tab, reads);
   await sleep(300);
-  await send(await into(false));
+  await change(await into(false));
   await until("the row that came back", async () => (await titlesOf(tab)).includes("Gamma"));
   for (const name of reads) {
     await letGo(tab, name);
@@ -6593,6 +6625,10 @@ async function tagReadOnce(at: Trial): Promise<void> {
   const tab = await device.newTab();
   await device.signIn(tab, at.user);
   await synced(tab);
+  const change = async (...commands: Sent[]) => {
+    await send(...commands);
+    await askLibraries(tab);
+  };
   const pane = paneOf(tab);
   const field = pane.getByLabel("Add a tag");
   const reads = ["ids", "chosen", "tagsOf"];
@@ -6602,7 +6638,7 @@ async function tagReadOnce(at: Trial): Promise<void> {
     );
   const takenOff = async (tag: string) => {
     const before = await cellOf(gamma, `tag:${tag}`);
-    await send({ type: "item.tag", item: gamma, tag, present: false, base: before });
+    await change({ type: "item.tag", item: gamma, tag, present: false, base: before });
     await tagOf(tab, `${tag}, 1 item`).waitFor({ state: "hidden", timeout: limits.sync });
     return { before, after: await cellOf(gamma, `tag:${tag}`) };
   };
@@ -6774,6 +6810,7 @@ async function soleRowLeft(at: Trial): Promise<void> {
   const away = async (is: boolean) => {
     const base = await cellOf(twig, "trashed");
     await send({ type: "record.trash", record: twig, trashed: is, base });
+    await askLibraries(tab);
     await lineOf(tab, "Twig").waitFor({ state: is ? "hidden" : "visible", timeout: limits.sync });
   };
   const trashed = async (is: boolean) => {

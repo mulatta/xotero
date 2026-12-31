@@ -76,6 +76,17 @@ let
         inherit more;
       }
     );
+  inParts =
+    count: name: arguments: more:
+    lib.concatMapAttrs (
+      check: trial:
+      lib.genAttrs' (lib.range 1 count) (
+        part:
+        lib.nameValuePair "${check}-${toString part}" (
+          trial // { runs = map (run: run ++ [ "--part=${toString part}/${toString count}" ]) trial.runs; }
+        )
+      )
+    ) (inBothBrowsers name arguments more);
   packaged = [ "--client=${xotero-client}" ];
 
   withoutRows = "rm \"$out\"/*/end.json";
@@ -97,7 +108,7 @@ lib.mapAttrs' (name: trial: lib.nameValuePair "client-${name}" (check name trial
   inBothBrowsers "accounts" [ ] { }
   // inBothBrowsers "frame" packaged { }
   // inBothBrowsers "groups" packaged { }
-  // inBothBrowsers "library" packaged { }
+  // inParts 3 "library" packaged { }
   // inBothBrowsers "lookup" packaged { TRANSLATION_SERVER = lib.getExe translation-server; }
   // inBothBrowsers "notes" packaged { }
   // inBothBrowsers "reader" [ ] { }
