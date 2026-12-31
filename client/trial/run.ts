@@ -20,7 +20,7 @@ import type { Draft, Many } from "../src/core/command.ts";
 import type { AccountDir } from "../src/host/disk.ts";
 import { askPage, type Context, killBrowser as killOwn, openBrowser, type Tab } from "./browser.ts";
 import { across, check, type End, type Fault, isExpected } from "./check.ts";
-import { limits, patient, STILL, until } from "./limits.ts";
+import { limits, patient, STILL, standsStill, until } from "./limits.ts";
 import {
   bundle as bundleOf,
   childrenOf,
@@ -66,7 +66,7 @@ if (expected === undefined) {
 const isDropped =
   /^Failed to load resource|Cross-Origin Request Blocked: .*CORS request did not succeed/;
 const isRoutine =
-  /^d\d (OPTIONS|GET (libraries|groups)|POST auth\/refresh) |^bucket PUT \/trial\/xotero-mark /;
+  /^(d\d (OPTIONS \S+|GET (libraries|groups)|POST auth\/refresh)|bucket (GET|PUT) \/trial\/xotero-mark) 200$/;
 const work = mkdtempSync(join(tmpdir(), "trial-"));
 const pages = join(work, "pages");
 const bundle = (outDir: string, plugins?: () => Plugin[]) => bundleOf("page.ts", outDir, plugins);
@@ -916,18 +916,31 @@ async function trial(
 
   async function filesArrive(): Promise<boolean> {
     const tabs = all.flatMap((device) => device.tabs.flatMap((tab) => tab ?? []));
-    const isEmpty = async () => {
-      const states = await Promise.all(tabs.map((tab) => use(tab, "state")));
-      return states.every(({ files }) => files === 0);
-    };
+    const from = Date.now();
+    const outboxes = () =>
+      Promise.all(
+        tabs.map(async (tab) => ({ ...(await use(tab, "state")), aside: await use(tab, "aside") })),
+      );
     let isLost = false;
+    let isStill = false;
     try {
-      const isOver = async () => (await isEmpty()) || (isLost = await lostNumbers());
+      const isOver = async () => {
+        const now = await outboxes();
+        if (now.every(({ files }) => files === 0)) {
+          return true;
+        }
+        isLost = await lostNumbers();
+        const quiet = { for: Date.now() - Math.max(moved, from), open: proxy.open };
+        isStill = standsStill(library, quiet, now);
+        return isLost || isStill;
+      };
       await until("the end of the files", isOver, "file");
       if (isLost) {
         note("the server lacks a change that it numbered, and no device sends anything");
+      } else if (isStill) {
+        note("a device keeps files for a library that it stopped, and no device sends anything");
       }
-      return !isLost;
+      return !isLost && !isStill;
     } catch (failure) {
       note(`${failure}`);
       return false;

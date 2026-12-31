@@ -16,7 +16,7 @@ import type { Asks, Store } from "./owner.ts";
 import type { Room } from "./room.ts";
 
 const AGAIN = 5_000;
-const RETRY = 60_000;
+export const RETRY = 60_000;
 const LOGOUT = 5_000;
 const ORDER = 3_600_000;
 const SOON = 30_000;

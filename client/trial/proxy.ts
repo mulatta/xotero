@@ -62,6 +62,7 @@ export interface Options {
 export interface Proxy {
   readonly wire: Exchanged[];
   readonly counts: Record<string, number>;
+  readonly open: number;
   faults: boolean;
   origin(device: string): string;
   offline(device: string, ms: number): void;
@@ -275,16 +276,23 @@ export async function openProxy(options: Options): Promise<Proxy> {
     }
   }
 
+  let open = 0;
   async function handle(
     device: string,
     request: http.IncomingMessage,
     response: http.ServerResponse,
   ): Promise<void> {
-    const chunks: Buffer[] = [];
-    for await (const chunk of request) {
-      chunks.push(chunk);
+    open += 1;
+    let answer: Answer | null;
+    try {
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) {
+        chunks.push(chunk);
+      }
+      answer = await answerOf(device, request, Buffer.concat(chunks));
+    } finally {
+      open -= 1;
     }
-    const answer = await answerOf(device, request, Buffer.concat(chunks));
     const what = request.url?.replace(/^\/v1\/(libraries\/[^/]+\/)?/, "");
     note(`${device} ${request.method} ${what} ${answer?.status ?? "dropped"}`);
     if (answer === null) {
@@ -298,6 +306,9 @@ export async function openProxy(options: Options): Promise<Proxy> {
   const proxy: Proxy = {
     wire,
     counts,
+    get open() {
+      return open;
+    },
     faults: false,
     origin: (device) => {
       const server = servers.get(device);

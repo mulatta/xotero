@@ -6,7 +6,7 @@ import { type Line, send } from "./send.ts";
 import type { Sessions } from "./session.ts";
 
 const SLICE = 100;
-const RETRY = 60_000;
+export const RETRY = 60_000;
 const LISTED = 5_000;
 const LONGEST = 2_147_483_647;
 

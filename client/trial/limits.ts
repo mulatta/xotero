@@ -1,4 +1,8 @@
 import { setTimeout as sleep } from "node:timers/promises";
+import type { LibraryId } from "../src/api/generated.ts";
+import { LISTS_EVERY, LONGEST_PAUSE } from "../src/core/sync.ts";
+import { RETRY as REFRESH_AGAIN } from "../src/host/session.ts";
+import { RETRY as SYNC_AGAIN } from "../src/host/sync.ts";
 
 export const limits = {
   page: 120_000,
@@ -10,8 +14,24 @@ export const limits = {
 } as const;
 export type Limit = keyof typeof limits;
 
-// A client asks for its libraries every 30 seconds, and waits up to 60 before it repeats a request.
-export const STILL = 90_000;
+export const STILL = Math.max(LISTS_EVERY, LONGEST_PAUSE, SYNC_AGAIN, 2 * REFRESH_AGAIN);
+
+export interface Outbox {
+  readonly halted: readonly LibraryId[];
+  readonly waiting: number;
+  readonly files: number;
+  readonly aside: number;
+}
+
+export function standsStill(
+  library: LibraryId,
+  quiet: { readonly for: number; readonly open: number },
+  tabs: readonly Outbox[],
+): boolean {
+  const sendsNothing = ({ halted, waiting, files, aside }: Outbox) =>
+    halted.includes(library) || waiting + files + aside === 0;
+  return quiet.for > STILL && quiet.open === 0 && tabs.every(sendsNothing);
+}
 
 export const bounds = {
   noteOpens: 10_000,

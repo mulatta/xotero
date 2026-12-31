@@ -107,7 +107,7 @@ export interface Learnt {
 
 type Refused = Extract<ReplyTo<Asked>, { kind: "refused" }>;
 
-const LISTS_EVERY = 30_000;
+export const LISTS_EVERY = 30_000;
 export const FIRST_PAUSE = 2000;
 export const LONGEST_PAUSE = 60_000;
 export const IN_A_ROW = 3;
