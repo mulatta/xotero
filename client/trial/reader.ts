@@ -22,7 +22,7 @@ import { bounds, limits, until, within } from "./limits.ts";
 import { childrenOf } from "./place.ts";
 import type { ReaderTrial } from "./reader-screen.tsx";
 import { buildClient } from "./site.ts";
-import { Device, options, report, Stage, Trial } from "./stage.ts";
+import { askLibraries, Device, options, report, Stage, Trial } from "./stage.ts";
 
 const { values: given } = parseArgs({
   options: { ...options, numbers: { type: "string", default: "0" } },
@@ -718,6 +718,26 @@ async function purge(device: Reader, question: string): Promise<void> {
   await dialog.getByText("Nobody can bring it back, on any device.").waitFor();
   await dialog.getByRole("button", { name: "Delete permanently", exact: true }).click();
 }
+
+async function share(
+  from: Reader,
+  attachment: RecordId,
+  to: readonly Reader[],
+  isMade: (rows: readonly AnnotationRow[]) => boolean = () => true,
+): Promise<void> {
+  await until(
+    "the change at the server",
+    async () =>
+      isMade(await from.annotations(attachment)) && (await from.use("state")).waiting === 0,
+    "sync",
+  );
+  for (const device of to) {
+    await askLibraries(device.tab);
+  }
+}
+
+const commented = (text: string) => (rows: readonly AnnotationRow[]) =>
+  rows.some((row) => own(row, "comment") === text);
 
 async function comment(device: Reader, record: RecordId, text: string): Promise<void> {
   const area = rowOf(device, record).getByRole("textbox");
@@ -1615,8 +1635,10 @@ async function twoDevices(at: Trial): Promise<void> {
     highlight(one, attachment, "columns"),
     highlight(two, attachment, "vertical"),
   ]);
+  await Promise.all([share(one, attachment, [two]), share(two, attachment, [one])]);
   await same(2, "two marks that were made at once");
   await comment(one, first, "One wrote this");
+  await share(one, attachment, [two], commented("One wrote this"));
   await same(2, "a comment on both devices");
   await rowOf(two, first).getByText("One wrote this").waitFor({ timeout: limits.sync });
 
@@ -1629,11 +1651,14 @@ async function twoDevices(at: Trial): Promise<void> {
   await act(one, "Move to the trash").click();
   await comment(two, second, "Two wrote this under a mark that One deletes");
   await one.setOffline(false);
+  await askLibraries(one.tab);
   await until(
     "the work of the first device at the server",
     async () => !(await one.annotations(attachment)).some(({ waiting }) => waiting),
   );
   await two.setOffline(false);
+  await askLibraries(two.tab);
+  await share(two, attachment, [one]);
   await same(4, "the same marks on both devices after both were offline");
 
   const rows = new Map((await two.annotations(attachment)).map((row) => [row.record, row]));
@@ -1660,6 +1685,7 @@ async function twoDevices(at: Trial): Promise<void> {
   await one.picture("a-deleted-mark");
   await openOf(one, second).click();
   await purge(one, "Delete this annotation permanently?");
+  await share(one, attachment, [two], (rows) => rows.length === 3);
   await same(3, "a mark that is deleted permanently");
 
   await two.setOffline(true);
@@ -1679,6 +1705,7 @@ async function twoDevices(at: Trial): Promise<void> {
     return waiting === 0 && (await one.annotations(attachment)).length === 2;
   });
   await two.setOffline(false);
+  await askLibraries(two.tab);
   await same(2, "another mark that is deleted permanently");
   const isNamed = async () => {
     await two.tab
@@ -2858,6 +2885,7 @@ async function aGroup(at: Trial): Promise<void> {
   await other.tab.locator(".pages").press("Delete");
   const mine = await highlight(other, attachment, "vertical");
   await comment(other, mine, "From the member");
+  await share(other, attachment, [owner], commented("From the member"));
   await rowOf(owner, mine).getByText("From the member").waitFor({ timeout: limits.sync });
   at.holds(
     !isDeleted(
@@ -2881,6 +2909,7 @@ async function aGroup(at: Trial): Promise<void> {
     "a new device knows the marks of its user",
   );
   await comment(fresh, mine, "From a new device");
+  await share(fresh, attachment, [owner], commented("From a new device"));
   await rowOf(owner, mine).getByText("From a new device").waitFor({ timeout: limits.sync });
 
   const spare = await highlight(other, attachment, "right to left");
@@ -2909,9 +2938,11 @@ async function aGroup(at: Trial): Promise<void> {
   const trashed = async (device: Reader) =>
     (await device.annotations(attachment)).filter(isDeleted).map(({ record }) => record);
   at.equal(await trashed(other), [spare], "and moves only the mark of the user to the trash");
+  await share(other, attachment, [owner]);
   await at.becomesEqual(() => trashed(owner), [spare], "which the other device learns", "sync");
 
   await groups("PATCH", `/${groupID}`, { libraryEditing: "admins" });
+  await askLibraries(other.tab);
   await other.tab
     .getByText("You may read this library and not change it")
     .waitFor({ timeout: limits.sync });
@@ -3123,11 +3154,14 @@ async function anotherVersion(at: Trial): Promise<void> {
   const two = await new Reader(at).start(at.user);
   await one.open(attachment);
   const made = [await highlight(one, attachment), await highlight(one, attachment, "cropped")];
+  await share(one, attachment, [two]);
   await until(
     "the marks on the other device",
     async () => (await two.annotations(attachment).catch(() => [])).length === 2,
   );
   await two.use("give", attachment, "another version");
+  await until("the other version at the server", () => two.use("isSent", attachment), "file");
+  await askLibraries(one.tab);
   await one.tab
     .getByText("Another version of this file is there.")
     .waitFor({ timeout: limits.sync });

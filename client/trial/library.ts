@@ -28,7 +28,7 @@ import {
 } from "./devices.ts";
 import { limits, until } from "./limits.ts";
 import { buildClient } from "./site.ts";
-import { logIn, options, report, Stage, say, synced, toLogin } from "./stage.ts";
+import { askLibraries, logIn, options, report, Stage, say, synced, toLogin } from "./stage.ts";
 
 declare global {
   interface Window {
@@ -71,7 +71,7 @@ const names = [
   "a deletion in parts",
   "a full item",
   "quick hands",
-  "a file in the reader",
+  "a narrow window",
   "the place in the address",
   "Back past a selection and a draft",
   "the place of each account",
@@ -96,7 +96,7 @@ const names = [
   "a paragraph that comes back beside another",
   "a paragraph in a note with other parts",
   "typing while another tab signs out",
-  "a narrow window",
+  "a file in the reader",
   "a tag that is renamed",
   "a new name that is not taken",
   "a change of place",
@@ -152,11 +152,6 @@ const mayClose = (tab: Tab) =>
 
 const calm = (tab: Tab) => tab.locator('[role=grid][aria-busy="false"]').waitFor();
 
-const askLibraries = async (tab: Tab) => {
-  await say(tab, false);
-  await say(tab, true);
-};
-
 async function shows(tab: Tab, ...titles: string[]): Promise<void> {
   let found: string[] = [];
   await until(`the list ${JSON.stringify(titles)}`, async () => {
@@ -166,6 +161,20 @@ async function shows(tab: Tab, ...titles: string[]): Promise<void> {
   }).catch((failure) => {
     throw new Error(`${failure.message}, but ${JSON.stringify(found)}`, { cause: failure });
   });
+}
+
+const headOf = (user: string) =>
+  server.sql(
+    `select l.head from library l join personal_libraries p on p.library_id = l.id
+     join users u on u.id = p.user_id where u.username = '${user}'`,
+  );
+
+async function told(user: string, from: Tab, to: Tab, change: () => Promise<void>): Promise<void> {
+  const before = await headOf(user);
+  await change();
+  await until("the change at the server", async () => (await headOf(user)) !== before, "sync");
+  await synced(from);
+  await askLibraries(to);
 }
 
 const create = (tab: Tab, type: string, title: string) => createBy(tab, type, title, press);
@@ -2985,7 +2994,7 @@ async function lateDeletion(at: Trial): Promise<void> {
   };
   await press(tab, "Trash");
   await lineOf(tab, "Lakes").click();
-  await restore("Lakes");
+  await told(at.user, second, tab, () => restore("Lakes"));
   await shows(tab, "Rivers");
   await tab
     .locator(".content .alert")
@@ -3011,7 +3020,7 @@ async function lateDeletion(at: Trial): Promise<void> {
   await one.connect(tab, true);
   await until("a deletion that is refused", async () => (await undecided(tab)) > 0, "sync");
   await press(tab, "All entries");
-  await create(tab, "Book", "Added later");
+  await told(at.user, tab, second, () => create(tab, "Book", "Added later"));
   await press(second, "All entries");
   await lineOf(second, "Added later").waitFor();
   for (const [device, name] of [
@@ -3136,7 +3145,7 @@ async function lateDeletion(at: Trial): Promise<void> {
     },
     "sync",
   );
-  await one.connect(tab, true);
+  await told(at.user, tab, second, () => one.connect(tab, true));
   await until("two deletions that are refused", async () => (await undecided(tab)) > 0, "sync");
   await asked(at, tab, [refused(kept[0]), refused("Coves")], earlier);
   await giveUp(tab);
@@ -3621,9 +3630,10 @@ async function entryParts(at: Trial): Promise<void> {
   const related = pane.getByRole("button", { name: "Show Moon tables", exact: true });
   const toTrash = async (title: string) => {
     await lineOf(second, title).click();
-    await press(second, "Move to the trash");
-    await lineOf(second, title).waitFor({ state: "hidden" });
-    await synced(second);
+    await told(at.user, second, tab, async () => {
+      await press(second, "Move to the trash");
+      await lineOf(second, title).waitFor({ state: "hidden" });
+    });
   };
   await toTrash("Moon tables");
   await at.becomesEqual(
@@ -3681,9 +3691,10 @@ async function entryParts(at: Trial): Promise<void> {
   );
   await press(second, "Trash");
   await lineOf(second, "Moon tables").click();
-  await press(second, "Restore");
-  await lineOf(second, "Moon tables").waitFor({ state: "hidden" });
-  await synced(second);
+  await told(at.user, second, tab, async () => {
+    await press(second, "Restore");
+    await lineOf(second, "Moon tables").waitFor({ state: "hidden" });
+  });
   await at.becomesEqual(
     async () => [await named(), await related.count()],
     [["Top", "Files and notes 1", "Tags 1", "Related 1"], 1],
@@ -3929,7 +3940,7 @@ async function inReader(at: Trial): Promise<void> {
   await isBack(second, "on the other device");
   await second.keyboard.press("Enter");
   await read(second, 2);
-  await press(tab, "Move Rivers.pdf to the trash");
+  await told(at.user, tab, second, () => press(tab, "Move Rivers.pdf to the trash"));
   const gone = { state: "detached", timeout: limits.sync } as const;
   await second.locator("dialog.reader").waitFor(gone);
   at.equal(
@@ -3956,9 +3967,10 @@ async function inReader(at: Trial): Promise<void> {
   const dialog = tab.getByRole("dialog");
   await dialog.getByText("2 files or links").waitFor();
   await dialog.getByText("2 annotations").waitFor();
-  await dialog.getByRole("button", { name: "Delete permanently" }).click();
-  await shows(tab);
-  await synced(tab);
+  await told(at.user, tab, second, async () => {
+    await dialog.getByRole("button", { name: "Delete permanently" }).click();
+    await shows(tab);
+  });
   await lineOf(second, "Rivers").waitFor(gone);
   await shows(second);
   await press(second, "All entries");
@@ -3984,6 +3996,7 @@ async function inReader(at: Trial): Promise<void> {
     },
     "sync",
   );
+  await askLibraries(second);
   await searchOf(second).fill("stands");
   await press(second, "Search in files");
   const results = (n: number) => `${n === 1 ? "1 entry" : `${n} entries`} with “stands” in a file`;
@@ -3992,7 +4005,7 @@ async function inReader(at: Trial): Promise<void> {
   await paneOf(second).getByRole("button", { name: "Open Lone.pdf" }).click();
   await second.getByRole("dialog", { name: "Lone.pdf" }).waitFor();
   await lineOf(tab, "Lone.pdf").click();
-  await press(tab, "Move to the trash");
+  await told(at.user, tab, second, () => press(tab, "Move to the trash"));
   const screen = async () => {
     const { list, selected } = await shownIn(second);
     const reader = await second.locator("dialog.reader").count();
@@ -5865,12 +5878,14 @@ async function tagForSeveral(at: Trial): Promise<void> {
 
   await field.fill("sl");
   await (await program(at.user)).send(tagged(beta, "sleet"));
+  await askLibraries(tab);
   await tagOf(tab, "sleet, 1 item").waitFor({ timeout: limits.sync });
   const added = await versionOf(beta, "sleet");
   await (await program(at.user)).send({
     ...{ type: "item.tag", item: beta, tag: "sleet" },
     ...{ present: false, base: added as CommandId },
   });
+  await askLibraries(tab);
   await tagOf(tab, "sleet, 1 item").waitFor({ state: "hidden", timeout: limits.sync });
   const removed = await versionOf(beta, "sleet");
   await keyboard.type("eet");
@@ -8852,7 +8867,7 @@ async function renamedTag(at: Trial): Promise<void> {
   await chip.waitFor();
   await synced(first);
 
-  await other.connect(second, true);
+  await told(at.user, second, first, () => other.connect(second, true));
   for (const tab of [first, second]) {
     await at.becomesEqual(
       () => tagsOf(tab),
@@ -8872,8 +8887,10 @@ async function renamedTag(at: Trial): Promise<void> {
     refused,
   );
   await at.picture(second, "tag-to-decide");
-  await second.locator(".decide-entry").getByRole("button", { name: "Use my version" }).click();
-  await second.getByText("No change needs your decision.").waitFor();
+  await told(at.user, second, first, async () => {
+    await second.locator(".decide-entry").getByRole("button", { name: "Use my version" }).click();
+    await second.getByText("No change needs your decision.").waitFor();
+  });
   await press(second, "My library");
   await gridOf(second).waitFor();
   for (const tab of [second, first]) {
@@ -8956,7 +8973,7 @@ async function renamedTag(at: Trial): Promise<void> {
   await next.fill("methods");
   await next.press("Enter");
   await first.getByRole("dialog").getByText("is already a tag").waitFor();
-  await press(first, "Save");
+  await told(at.user, first, second, () => press(first, "Save"));
   for (const tab of [first, second]) {
     await at.becomesEqual(
       () => tagsOf(tab),
@@ -8971,8 +8988,10 @@ async function renamedTag(at: Trial): Promise<void> {
   await question.getByText("“methods” is taken off 3 items, also in the trash.").waitFor();
   await at.named(first, "the question before a tag is deleted");
   await at.picture(first, "tag-delete");
-  await question.getByRole("button", { name: "Delete the tag", exact: true }).click();
-  await first.getByText("The tag methods is taken off 3 items").waitFor();
+  await told(at.user, first, second, async () => {
+    await question.getByRole("button", { name: "Delete the tag", exact: true }).click();
+    await first.getByText("The tag methods is taken off 3 items").waitFor();
+  });
   for (const tab of [first, second]) {
     await at.becomesEqual(() => tagsOf(tab), [], "a deleted tag is on no item of any device");
   }
@@ -8980,6 +8999,7 @@ async function renamedTag(at: Trial): Promise<void> {
 
   const twins = ["y", "z"].map((end) => `${"x".repeat(counts.nameBytes - 1)}${end}`);
   await to.send(...twins.map((tag, n) => tagged(n, tag)));
+  await askLibraries(first);
   const rows = first.locator(".tag-button");
   await until("two tags with long names", async () => (await rows.count()) === 2, "sync");
   await rows.first().press("F2");
@@ -9016,6 +9036,7 @@ async function renamedTag(at: Trial): Promise<void> {
       (item): Sent => ({ type: "item.tag", item, tag: "many", present: true, base: null }),
     ),
   );
+  await askLibraries(first);
   await tagOf(first, "many, 1,500 items").press("F2");
   await next.fill("most");
   await next.press("Enter");
@@ -9097,8 +9118,10 @@ async function nameNotTaken(at: Trial): Promise<void> {
     );
   }
   await press(second, /^Changes to decide/);
-  await second.locator(".decide-entry").getByRole("button", { name: "Use my version" }).click();
-  await second.getByText("No change needs your decision.").waitFor();
+  await told(at.user, second, first, async () => {
+    await second.locator(".decide-entry").getByRole("button", { name: "Use my version" }).click();
+    await second.getByText("No change needs your decision.").waitFor();
+  });
   await press(second, "My library");
   for (const tab of [second, first]) {
     await at.becomesEqual(
@@ -9169,6 +9192,7 @@ async function nameNotTaken(at: Trial): Promise<void> {
     { type: "item.create", item: beta, values: { type: "book", title: "Beta" } },
     { type: "item.tag", item: beta, tag: "hail", present: true, base: null },
   );
+  await askLibraries(second);
   await tagOf(second, "hail, 1 item").waitFor({ timeout: limits.sync });
   const versionOf = (tag: string) =>
     at.stage.server.sql(
@@ -9180,10 +9204,11 @@ async function nameNotTaken(at: Trial): Promise<void> {
   await select(first, "Beta");
   const field = paneOf(first).getByLabel("Add a tag");
   await field.fill("sleet");
-  await field.press("Enter");
   const sleet = paneOf(first).getByRole("button", { name: "Remove the tag sleet" });
-  await sleet.waitFor();
-  await synced(first);
+  await told(at.user, first, second, async () => {
+    await field.press("Enter");
+    await sleet.waitFor();
+  });
   const hasSleet = async () => (await tagsOf(second)).includes("sleet, 1 item");
   await at.becomesEqual(
     hasSleet,
@@ -9191,9 +9216,10 @@ async function nameNotTaken(at: Trial): Promise<void> {
     "the page with the new name comes under the dialog",
     "sync",
   );
-  await push(first, sleet);
-  await sleet.waitFor({ state: "hidden" });
-  await synced(first);
+  await told(at.user, first, second, async () => {
+    await push(first, sleet);
+    await sleet.waitFor({ state: "hidden" });
+  });
   await at.becomesEqual(hasSleet, false, "the page without it comes under the dialog", "sync");
   const taken = await versionOf("sleet");
   other.way.keeps = /^POST .*\/commands$/;
@@ -9326,11 +9352,13 @@ async function copiedAsShown(at: Trial): Promise<void> {
        where library_id = '${theirs}' and field = 'title'`,
     );
 
-  const filed = async (present: boolean) =>
-    send({
+  const filed = async (present: boolean) => {
+    await send({
       ...{ type: "item.collect", item: gamma, collection: shelf, present },
       base: await cellOf(gamma, `collection:${shelf}`),
     });
+    await askLibraries(tab);
+  };
   const hidden = async () => {
     await shows(tab, "Gamma", "Yew");
     await lineOf(tab, "Gamma").click();

@@ -25,7 +25,7 @@ import {
   write,
 } from "./devices.ts";
 import { bounds, limits, until } from "./limits.ts";
-import { options, report, Stage, synced } from "./stage.ts";
+import { askLibraries, options, report, Stage, synced } from "./stage.ts";
 
 declare global {
   interface Window {
@@ -1028,6 +1028,15 @@ async function newer(at: Trial): Promise<void> {
   });
   const tab = await one.open(at.user);
   const other = await two.open(at.user);
+  const reader = await programOf(at.user);
+  const shared = async (text: string) => {
+    await until(
+      `the text${text} at the server`,
+      async () => ((await textOf(reader, to.library, note)) ?? "").includes(text),
+      "sync",
+    );
+    await askLibraries(tab);
+  };
   await openNote(tab, "Shared note");
   await openNote(other, "Shared note");
   await editorOf(tab).waitFor();
@@ -1035,6 +1044,7 @@ async function newer(at: Trial): Promise<void> {
 
   await typeAtEnd(other, " by two");
   await saved(other);
+  await shared(" by two");
   await until(
     "a note without a cursor follows the newer version",
     async () => (await textOfEditor(tab)).includes("by two"),
@@ -1046,6 +1056,7 @@ async function newer(at: Trial): Promise<void> {
   await tab.keyboard.press(`${MOD}+End`);
   await typeAtEnd(other, " again");
   await saved(other);
+  await shared(" again");
   await paneOf(tab)
     .getByText("Another device changed this note. The text below is your version.")
     .waitFor();
@@ -1070,6 +1081,7 @@ async function newer(at: Trial): Promise<void> {
   await paneOf(tab).getByText("This note is too long to be saved").waitFor();
   await typeAtEnd(other, " once more");
   await saved(other);
+  await shared(" once more");
   const show = paneOf(tab).getByRole("button", { name: "Show the newer version" });
   await show.click();
   await sleep(1_500);
@@ -1096,8 +1108,7 @@ async function newer(at: Trial): Promise<void> {
   await saved(other);
   await until(
     "the text of the second device at the server",
-    async () =>
-      ((await textOf(await programOf(at.user), to.library, note)) ?? "").includes("theirs"),
+    async () => ((await textOf(reader, to.library, note)) ?? "").includes("theirs"),
     "sync",
   );
   await one.connect(tab, true);
@@ -1151,7 +1162,7 @@ async function newer(at: Trial): Promise<void> {
   await tab.getByRole("button", { name: "Use my version" }).click();
   await at.becomesEqual(() => waitingOf(tab), 0, "one decision ends the change with all its texts");
   await synced(tab);
-  const chosen = (await textOf(await programOf(at.user), to.library, note)) ?? "";
+  const chosen = (await textOf(reader, to.library, note)) ?? "";
   at.holds(chosen.includes("Written anew"), "the server has the latest text of the user", chosen);
 }
 

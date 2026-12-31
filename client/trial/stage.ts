@@ -493,5 +493,10 @@ export const say = (tab: Tab, isOnline: boolean) =>
     window.dispatchEvent(new Event(isOnline ? "online" : "offline"));
   }, isOnline);
 
+export const askLibraries = async (tab: Tab) => {
+  await say(tab, false);
+  await say(tab, true);
+};
+
 export const synced = (tab: Tab) =>
   tab.getByText("Nothing waits for the server").waitFor({ timeout: limits.sync });

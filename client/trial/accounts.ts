@@ -21,7 +21,7 @@ import { until } from "./limits.ts";
 import type { Trial as TrialPage } from "./page.ts";
 import { administrator, bundle, password } from "./place.ts";
 import { chances } from "./proxy.ts";
-import { Device, logIn, options, report, Stage, Trial } from "./stage.ts";
+import { askLibraries, Device, logIn, options, report, Stage, Trial } from "./stage.ts";
 
 const { values: given } = parseArgs({
   options: { ...options, kills: { type: "string", default: "8" } },
@@ -890,6 +890,7 @@ async function disabledAccount(at: Scenario): Promise<void> {
   await at.signIn(one, user);
   const { word } = await at.unsent(one, library);
   await setDisabled(user, true);
+  await Promise.all([one, guest].map(askLibraries));
   await at.untilState(one, "deleted");
   await at.isGone(one, accountOf(library));
   await at.untilState(guest, "ended", { stored: false });
@@ -904,6 +905,7 @@ async function disabledAccount(at: Scenario): Promise<void> {
   await at.signIn(away, user);
   const lost = await at.unsent(away, library);
   await (await accountPage(user)).end();
+  await askLibraries(away);
   await at.untilState(away, "ended", { waiting: 1, files: 1 });
   await at.closeBrowser();
   await stage.programOf(user);

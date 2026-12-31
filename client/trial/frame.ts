@@ -12,7 +12,7 @@ import { type Limit, limits, until } from "./limits.ts";
 import { addressOf } from "./place.ts";
 import { closeServer, listen, originOf } from "./proxy.ts";
 import { buildClient, Way } from "./site.ts";
-import { Device, options, report, Stage, say, synced, Trial } from "./stage.ts";
+import { askLibraries, Device, options, report, Stage, say, synced, Trial } from "./stage.ts";
 import type { Screen } from "./test-screen.tsx";
 import { update } from "./update.ts";
 
@@ -850,8 +850,7 @@ async function notReadyYet(at: Scenario): Promise<void> {
   const groups = await stage.groupsOf(at.user);
   const rules = { libraryEditing: "members", fileEditing: "members" };
   await groups("POST", "", { groupID: crypto.randomUUID(), name: "Rivers", ...rules });
-  await say(tab, false);
-  await say(tab, true);
+  await askLibraries(tab);
   await more.caught;
   await tab.getByRole("button", { name: /^Rivers Loading/ }).waitFor();
   at.holds((await notReady(tab).count()) === 0, "a new library does not bring the line back");
@@ -1012,6 +1011,7 @@ async function theEnd(at: Scenario): Promise<void> {
   at.way.cut = /\/commands$/;
   await at.fill(tab, "mine", 2);
   await (await accountPage(at.user)).end();
+  await askLibraries(tab);
   await at.notice(tab, "You are signed out, and 2 changes wait");
   await at.picture(tab, "signed-out-with-work");
   await tab.goto(at.site.origin);
@@ -1045,6 +1045,7 @@ async function theEnd(at: Scenario): Promise<void> {
   await tab.keyboard.press("Escape");
   await tab.getByRole("dialog").waitFor({ state: "hidden" });
   await (await accountPage(at.user)).order();
+  await Promise.all([tab, two].map(askLibraries));
   for (const each of [tab, two]) {
     await each.getByText(/2 changes had not reached the server/).waitFor();
   }
@@ -1399,8 +1400,7 @@ async function cutInstall(at: Scenario): Promise<void> {
   const tab = await firstInstallFails(at);
   await notReady(tab).waitFor();
   at.site.missing = null;
-  await say(tab, false);
-  await say(tab, true);
+  await askLibraries(tab);
   await at.kept(tab);
   await notReady(tab).waitFor({ state: "hidden" });
   at.killBrowser();

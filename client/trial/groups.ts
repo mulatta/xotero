@@ -32,7 +32,7 @@ import {
 } from "./devices.ts";
 import { line, pdf } from "../test/pdf.ts";
 import { limits, until } from "./limits.ts";
-import { options, report, say, Stage, synced } from "./stage.ts";
+import { askLibraries, options, report, Stage, synced } from "./stage.ts";
 
 const { values: given } = parseArgs({ options });
 
@@ -203,8 +203,7 @@ async function asksForGroups(device: Device, tab: Tab): Promise<void> {
   const list = /^GET \/v1\/groups( 200)?$/;
   const count = (all: readonly string[]) => all.filter((what) => list.test(what)).length;
   const before = count(asked);
-  await say(tab, false);
-  await say(tab, true);
+  await askLibraries(tab);
   await until("the list of the groups", async () => count(answers) > before);
   await synced(tab);
 }
@@ -557,6 +556,7 @@ async function byKeyboard(at: Trial): Promise<void> {
   await tab.keyboard.press("Enter");
   await done("the server has the new member", memberId, "member");
   await at.becomesEqual(() => person.inputValue(), "", "the field is empty after the change");
+  await askLibraries(other);
   await entryOf(other, /^Lakes and seas/).waitFor({ timeout: limits.sync });
 
   const picks = personIn(dialog, member);
@@ -654,6 +654,7 @@ async function byKeyboard(at: Trial): Promise<void> {
       (await server.sql(`select owner_user_id from groups where id = '${group}'`)) === memberId
     );
   });
+  await askLibraries(other);
   await dialog.getByText(/^Only the owner adds, removes and promotes members/).waitFor({
     timeout: limits.sync,
   });
@@ -698,6 +699,7 @@ async function byKeyboard(at: Trial): Promise<void> {
   await until("the group is deleted", async () => {
     return (await server.sql(`select count(*) from groups where id = '${group}'`)) === "0";
   });
+  await askLibraries(tab);
   await dialogOf(other).waitFor({ state: "detached" });
   await entryOf(other, "Lakes and seas").waitFor({ state: "detached", timeout: limits.sync });
   await at.focused(other, "after the deletion");
@@ -840,6 +842,7 @@ async function changing(at: Trial): Promise<void> {
   const title = paneOf(tab).getByLabel("Title", { exact: true });
   await title.fill("Typed before the rule");
   await rule(made, { libraryEditing: "admins" });
+  await askLibraries(tab);
   const line =
     "You may read this library and not change it. In this group only the owner and the admins change entries.";
   await until(
@@ -875,6 +878,7 @@ async function changing(at: Trial): Promise<void> {
   await at.named(tab, "a denied change");
 
   await rule(made, { libraryEditing: "members" });
+  await askLibraries(tab);
   await entryOf(tab, /^Shores Member$/).waitFor({ timeout: limits.sync });
   await entryOf(tab, "Shores").click();
   await lineOf(tab, "A shared title").click();
@@ -895,6 +899,7 @@ async function changing(at: Trial): Promise<void> {
   at.holds(both.includes("1999") && both.includes("Typed before the rule"), "both are kept", both);
 
   await admit(made, member, "admin");
+  await askLibraries(tab);
   await entryOf(tab, /^Shores Admin$/).waitFor({ timeout: limits.sync });
   await entryOf(tab, "Shores").click();
   await lineOf(tab, "A shared title").click();
@@ -1798,7 +1803,7 @@ async function besideAnAddress(at: Trial): Promise<void> {
   const editor = Promise.withResolvers<void>();
   at.device(1).site.slow = (path) => (/\/assets\/note-/.test(path) ? editor.promise : null);
   const every = { libraryEditing: "members", fileEditing: "members" } as const;
-  const { made, device, item } = await withItem(at, every);
+  const { made, device, item, tab: first } = await withItem(at, every);
   const create = {
     id: newId<CommandId>(),
     type: "note.create",
@@ -1808,6 +1813,7 @@ async function besideAnAddress(at: Trial): Promise<void> {
   } as const;
   const body = { epoch: await epochOf(made.owner), commands: [create] };
   await settled(call(made.owner, "commands", { params: { library: made.library }, body }));
+  await askLibraries(first);
   await mayHoldSaves(device);
   const tab = await device.newTab();
   const pane = paneOf(tab);
