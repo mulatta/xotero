@@ -31,6 +31,8 @@ const lanes = 3;
 const dropped =
   /^Failed to load resource|favicon\.ico|Cross-Origin Request Blocked: .*CORS request did not succeed/;
 const cut = /ERR_CONNECTION|NetworkError|service ?worker/i;
+// Playwright's Firefox driver logs aborted loads of the scripts it injects.
+const driver = /chrome:\/\/juggler\//;
 
 export const options = {
   browser: { type: "string", default: "chromium" },
@@ -260,7 +262,7 @@ export class Trial {
   readonly user: string;
   readonly places: readonly Place[];
   readonly devices: Device[] = [];
-  readonly #expected = [dropped];
+  readonly #expected = [dropped, driver];
 
   constructor(stage: Stage, name: string) {
     this.stage = stage;
