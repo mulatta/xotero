@@ -1472,7 +1472,8 @@ the trial, and the files of `client/trial` and `client/test` that this file impo
 path to such a file in another way fails when it starts, because the file is not there.
 
 `--only` takes a part of the name of a scenario and can be given several times. A part that no
-name has makes the trial fail. `--out` names a folder for the logs of the servers, the requests of each
+name has makes the trial fail. `--part=2/3` plays the second of three parts: every third scenario of
+the list, from the second on. A check uses it to split a long trial. `--out` names a folder for the logs of the servers, the requests of each
 scenario and a screenshot of each tab at a failure. [`load.ts`](#the-first-load-of-a-large-library) uses
 none of these files, because it drives the browser without Playwright and starts no server of xotero.
 
@@ -1661,11 +1662,21 @@ for the files that the device still keeps for the server. The program prints bot
 its objects during the restore, and its proxy makes no faults.
 
 `client-restore-variants` proves that the trial can fail. It puts the old epoch back after
-`xotero restored`, and the trial has to find copies that differ from the server. The devices then wait
-for changes whose numbers the server lost, so their files never arrive. The trial stops this wait when
-two things hold. The head of the library is below a number that the server gave out in the present
-epoch. For 90 seconds no device has sent anything except its regular questions for the libraries and
-the groups.
+`xotero restored`, and the trial has to find copies that differ from the server. A device that then
+asks for changes after the head of the server stops the library. It sends nothing more for that
+library until a new epoch, so its files never arrive. The trial stops this wait in two cases. Both
+need two minutes in which nothing was sent but answered questions for the libraries and the groups
+and the marks that the server writes in the bucket. In the first case the head of the library is
+below a number that the server gave out in the present epoch. In the second no request is open, and
+each device has stopped the library or has no edit and no file left to send. The same two cases end
+the wait in every run of `run.ts`.
+
+Two minutes is the longest that a client with nothing to send waits before it acts again.
+`limits.ts` takes it from the constants of the client: the time between two lists of the libraries,
+the longest pause of a request after a miss, the pause after a round of sync that failed, and twice
+the pause of a refresh that failed, because a refresh waits up to twice its pause. The pauses of a
+file and of an edit with an early clock reach an hour, but they only run while a device has a file
+or an edit to send.
 
 These cases are not covered:
 
@@ -1840,12 +1851,18 @@ node trial/frame.ts --browser=firefox --only="many items" --items=10000 --starts
 
 #### The library in a browser
 
-`checks.x86_64-linux.client-library-chromium` and `client-library-firefox` run
+`checks.x86_64-linux.client-library-chromium-1` to `-3` and `client-library-firefox-1` to `-3` run
 [`library.ts`](../client/trial/library.ts) against xotero, PostgreSQL and RustFS, with the package
-`xotero-client`. The trial does what a user does, by the names of the controls.
+`xotero-client`. Each check of a browser plays a third of the scenarios, so that no check takes
+much longer than the others. The trial does what a user does, by the names of the controls.
 It shares `devices.ts` with the trials of the [lookups](#identifiers-files-and-export-in-a-browser),
 the [notes](#notes-in-a-browser) and the [groups](#groups-and-roles-in-a-browser). A program that
-writes through the API makes what a scenario starts with.
+writes through the API makes what a scenario starts with. A scenario that waits for the screen to
+show what a program or another device wrote takes the tab offline and online once the write is at
+the server (`askLibraries` in [`stage.ts`](../client/trial/stage.ts)). The client then asks for
+its libraries at once, not 30 seconds after the last list. The trials of the reader, the notes,
+the groups, the accounts and the frame do the same. "A long list" and the scenarios under a minute
+still wait for that list.
 
 - **The scope, online and offline.** One device creates, changes, sorts into collections, tags,
   relates, deletes, restores and deletes permanently, and adds files and a link. It does the
@@ -3196,8 +3213,12 @@ The flake registers these checks on x86_64-linux:
 - `checks.x86_64-linux.client-frame-firefox`
 - `checks.x86_64-linux.client-groups-chromium`
 - `checks.x86_64-linux.client-groups-firefox`
-- `checks.x86_64-linux.client-library-chromium`
-- `checks.x86_64-linux.client-library-firefox`
+- `checks.x86_64-linux.client-library-chromium-1`
+- `checks.x86_64-linux.client-library-chromium-2`
+- `checks.x86_64-linux.client-library-chromium-3`
+- `checks.x86_64-linux.client-library-firefox-1`
+- `checks.x86_64-linux.client-library-firefox-2`
+- `checks.x86_64-linux.client-library-firefox-3`
 - `checks.x86_64-linux.client-lookup-chromium`
 - `checks.x86_64-linux.client-lookup-firefox`
 - `checks.x86_64-linux.client-notes-chromium`
