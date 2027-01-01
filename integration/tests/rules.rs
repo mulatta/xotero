@@ -10,6 +10,7 @@ pub enum Side {
 type TestOfTheClient = (&'static str, &'static str, &'static str);
 
 const COPY: &str = include_str!("../../client/src/core/copy.test.ts");
+const HELD: &str = include_str!("../../client/src/core/held.test.ts");
 const LOG: &str = include_str!("../../client/src/core/log.test.ts");
 const READ: &str = include_str!("../../client/src/core/read.test.ts");
 const SYNC: &str = include_str!("../../client/src/core/sync.test.ts");
@@ -379,6 +380,11 @@ pub const RULES: &[(&str, Side)] = &[
                 "a conflict that the device knows",
                 "is an edit from a text that was put aside",
             ),
+            (
+                HELD,
+                "the screen while the second copy of a restore loads",
+                "refuses on the device an edit of a note text that the server refused, and keeps that text on the screen",
+            ),
         ]),
     ),
     (
@@ -448,6 +454,132 @@ pub const RULES: &[(&str, Side)] = &[
             "the text of a large note",
             "comes from the own edit that wrote it",
         )]),
+    ),
+    (
+        "resend",
+        Side::Client(&[(
+            HELD,
+            "an edit that the server applied, after a restore",
+            "goes again under its id before the edits made after it, and no new edit takes its place",
+        )]),
+    ),
+    (
+        "resendInPlace",
+        Side::Client(&[(
+            HELD,
+            "an edit that the server applied, after a restore",
+            "goes again under its id before the edits made after it, and no new edit takes its place",
+        )]),
+    ),
+    (
+        "resendSent",
+        Side::Client(&[(
+            HELD,
+            "an edit that the server applied, after a restore",
+            "goes again under its id before the edits made after it, and no new edit takes its place",
+        )]),
+    ),
+    (
+        "resendNeeds",
+        Side::Client(&[
+            (
+                HELD,
+                "an edit that names one that goes again",
+                "waits behind it, a purge by the versions that it stored, and goes aside with it",
+            ),
+            (
+                HELD,
+                "an edit that names one that goes again",
+                "waits for it also when it was put aside before the restore",
+            ),
+        ]),
+    ),
+    (
+        "resendShown",
+        Side::Client(&[(
+            HELD,
+            "the screen after a restore",
+            "shows the value of an edit that went again while it is put aside",
+        )]),
+    ),
+    (
+        "coverOnlyResent",
+        Side::Client(&[
+            (
+                HELD,
+                "an edit that the server applied, after a restore",
+                "gives way to a later edit of its cell that names it and wrote, which goes on its base",
+            ),
+            (
+                HELD,
+                "an edit that the server applied, after a restore",
+                "goes again beside a later edit that the server applied with another version",
+            ),
+        ]),
+    ),
+    (
+        "lostKeepsHeld",
+        Side::Client(&[(
+            HELD,
+            "an edit of a library that the device lost before the restore",
+            "goes again when the list of the new epoch names the library",
+        )]),
+    ),
+    (
+        "compareInEpoch",
+        Side::Client(&[
+            (
+                HELD,
+                "a change to decide after a restore",
+                "has no known present value while the second copy loads",
+            ),
+            (
+                HELD,
+                "a change to decide after a restore",
+                "has no known present value while the copy holds a large note without its text",
+            ),
+        ]),
+    ),
+    (
+        "storesBelow",
+        Side::Client(&[(
+            HELD,
+            "an edit that names one that goes again",
+            "waits behind an edit of a record below whose version it stored, and goes aside with it",
+        )]),
+    ),
+    (
+        "laterHidesWaiting",
+        Side::Client(&[(
+            HELD,
+            "the screen after a restore",
+            "shows no waiting edit over a later one of its cell that is applied, whatever version it names",
+        )]),
+    ),
+    (
+        "firstCopyStands",
+        Side::Client(&[
+            (
+                HELD,
+                "the screen after a restore",
+                "shows the last text of the user until the second copy is shown, and then the final text that only that copy holds",
+            ),
+            (
+                HELD,
+                "the screen after a restore",
+                "copies a note as the copy on the screen holds it, and not its text from the second copy and its trash from the first",
+            ),
+            (
+                HELD,
+                "the screen while the second copy of a restore loads",
+                "shows an edit of the user on such a text at once, and the last text again when the server refuses it",
+            ),
+            (
+                HELD,
+                "the screen while the second copy of a restore loads",
+                "shows the text of another user again when the server refuses the two edits made on it, also beside a file that the device attached, whose edit does not go again",
+            ),
+        ]),
     ),
 ];
 
@@ -787,7 +919,7 @@ fn every_rule_of_the_model_has_a_side_and_a_test() {
     let client = RULES
         .iter()
         .filter(|(_, side)| matches!(side, Side::Client(_)));
-    assert_eq!((server.count(), client.count()), (25, 31));
+    assert_eq!((server.count(), client.count()), (25, 42));
 }
 
 #[test]

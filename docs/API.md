@@ -1195,7 +1195,8 @@ A file whose bytes a restore lost does not count as a file with this
 SHA-256. A command that sets the lost file again on its attachment, with
 the version of the cell as `base`, is decided like the command of a new
 file. With another `base` it is `conflict`, and never `applied` for an equal
-value.
+value. [Commands that go again](#commands-that-go-again) says what a client
+does with such a `conflict` after a restore.
 
 Two commands that set different files on one attachment with the same
 `base` get `applied` and `conflict`, as two edits of any cell do. The
@@ -1621,11 +1622,15 @@ are not final. `early` says that the server has decided nothing yet.
 A command with a final result other than `applied` is refused. A refused text
 goes to a local list until the user decides, and so do a text that was put
 aside and an expired one. The screen then shows the value of the server for
-that cell, with a mark that a text of one's own is kept. Keeping one's own
+that cell, with a mark that a text of one's own is kept. A command that
+[went again](#commands-that-go-again) after a restore and was put aside is
+the exception: the screen goes on showing its value, because the server had
+applied it. Keeping one's own
 version is a new command with a new ID, whose base is the version that was
-shown beside the text. The client sends a refused, an expired or an applied
-command never again under its ID. Of the results only `early` is answered
-with the same command.
+shown beside the text. The client sends a refused or an expired command never
+again under its ID, and an applied one only after a restore, as
+[commands that go again](#commands-that-go-again) says. Of the results only
+`early` is answered with the same command.
 
 A refused rename wrote neither cell, and its outcome does not say which cell
 stood against it. The client keeps it as one text with both names and shows
@@ -1663,8 +1668,8 @@ puts the cell that it carries into the copy with its number. It holds no
 value for the other cell of a rename, and a later command names no number of
 the command. So the client shows no value of the command over a cell of the
 copy. The other cell of a rename shows the copy, which can be older than the
-rename. A command that is known to be applied is never sent again, and its
-text is not offered.
+rename. A command that is known to be applied is not sent again in its epoch,
+and its text is not offered.
 
 So the screen can show a cell that is older than the server, also older than
 an applied rename of the client. An edit of it names the version that is on
@@ -1806,13 +1811,16 @@ it from `GET /v1/libraries`. Then it does this:
 
 1. It keeps its outbox as it is. The IDs and the bases stay valid, because a
    version is never given twice.
-2. It loads the library from 0 into a second copy. It shows the first copy
-   with its own edits until a page of the second copy ends at the `head`
+2. It puts back into the outbox each applied command of an older epoch that
+   it holds, as [commands that go again](#commands-that-go-again) says.
+3. It loads the library from 0 into a second copy. It shows the first copy
+   as the user last saw it, and the edits that the user makes from then on,
+   until a page of the second copy ends at the `head`
    that the page names. A page leaves out a cell that changed again later,
    so a second copy that ends below that `head` can lack a value that the
    first copy shows. A page that arrives late can name a lower `head` than
    an earlier one, so the highest one counts.
-3. It sends its outbox. The user can edit during all of this.
+4. It sends its outbox. The user can edit during all of this.
 
 A command that the server applied after the backup is lost with the restore,
 and so is its outcome. When the client sends such a command again in the new
@@ -1821,11 +1829,140 @@ epoch, the server decides it anew.
 A client whose cursor is above `head` in the same epoch has met a restore
 without a new epoch. It stops syncing and reports it.
 
+#### Commands that go again
+
+A client that keeps a copy holds what it needs to send each command that the
+server applied once more, apart from its outbox and its copy: the command,
+the values of its cells, and every version that the command names. For a
+purge those are the versions of its digest, of the record and of the records
+below. The client stores them when the user makes the edit, because the
+digest does not show them. Neither the copy, nor the end of a value on the
+screen, nor the loss of the library ends what it holds.
+
+- It holds a command for 90 days after the time in its ID. A command of that
+  age is `expired` on a server that lost its outcome, and a server that kept
+  the outcome answers with it. The end of the 90 days ends only that the
+  command can go again. A value of the command on the screen stays until the
+  copy holds its cell, as [pages of changes](#pages-of-changes) says. The
+  client counts the 90 days by the
+  [time of the library](#time-of-the-library-and-the-ticket-of-a-command) in
+  the `Date` of a `200` of that library, never by its own clock or the time
+  of another library, because the end cannot be undone. A list of the
+  libraries carries no such time, so a command of an older epoch goes again
+  at a new epoch whatever its age.
+- It holds a command no longer when a later command of its own takes its
+  place. Both set the same one cell, the later one names the earlier one as
+  its `base`, and the later one is applied with its own ID as the `version`.
+  The later command then stands for both.
+- When the client learns a new epoch, each command of an older epoch that it
+  holds goes back into the outbox. It keeps its ID and its place among the
+  commands of the client, which are sent oldest first. It counts as sent, so
+  no new edit replaces it. Every waiting or put aside command that names one
+  of its versions, by what the client stored, or that changes a record that
+  it creates, now builds on it. So such a command goes after it, and goes
+  aside with it when it fails alone. One that names a command that the
+  client holds as put aside, or one that waits behind it, goes aside behind
+  it, also a command of the outbox that did not go again. So the wait goes
+  down the whole chain, and a command that the user made offline on the
+  version of a held rename goes after the rename.
+- When the list of the libraries names a new epoch and leaves the library
+  out, the client puts the commands that it holds of that library with the
+  other waiting commands of the lost library, before it deletes the copy.
+  It does not send them. The user can copy them or give them up. They go out
+  when a later list names the same library again.
+- Its `base` is the one that it had, unless it took the place of earlier
+  commands. Then its `base` is the one of the first of them, as for a
+  command that [replaces an unsent one](#the-outbox). The server leaves
+  `base` and `to_base` out when it compares a repeated ID, so the ID stays
+  valid.
+- The server decides it like any other command. A server that kept the
+  outcome answers with it and writes nothing. One that lost it decides the
+  command anew, with the permission and the cells of that moment.
+- Until the second copy is shown, the screen keeps each value that it showed
+  when the client learned the epoch, also the value of a command that was in
+  the outbox then. No outcome of such a command, no page that names it and no
+  decision of the user to give it up changes the screen before that. A
+  command that the user makes later shows over the first copy at once, and
+  its `base` is the version on the screen.
+- Once the second copy is shown, a command that still waits shows its value
+  over it, as any waiting edit does, also while it is put aside. It does
+  not show over a record
+  that the copy holds as purged, nor over a later command of the client for
+  the same cell that the server applied, whatever `version` the outcome names:
+  the user made the later one last, and the cell holds its value. A later
+  command whose place a still later one took counts too, because the client
+  holds it as applied once, without its text.
+- A page of the second copy that names a waiting command as a version proves
+  it, as its `applied` outcome would. The client shows nothing of the second
+  copy before it shows that copy. So a command that did not go again, and
+  that only the second copy names, is not on the screen until then.
+- For `attachment.set_file` the client keeps the bytes as an upload of its
+  own in the library from the moment that it learns the new epoch, also in a
+  library that the list leaves out. The restored server has no upload from
+  before the restore, so it answers `file_missing` when no file of the
+  library has these bytes either. The client then uploads the file and sends a
+  new command with the same `base`. When another attachment of the library
+  has them, the server applies the command anew.
+- An `applied` outcome of such a command, also one that the server kept, and a
+  page that names it prove the command and not the bytes, because the backup
+  of the bucket can be older than that of the database. So the client keeps
+  the upload until the second copy is shown. When the copy names the same
+  `sha256` and `size` on the attachment, the client asks for its
+  [download](#download), whatever `filename` and `content_type` the copy
+  names, because another user can have renamed the file. On `404` with
+  `file_missing` it uploads the file in the same library and sends a new
+  command with the version of the cell as `base` and the `filename` and
+  `content_type` of the copy, which the server decides like the command of a
+  new file. The new command changes no name or type that another user set.
+  When the copy names other bytes, or the download answers with an address,
+  the upload ends. A copy shown before the server applied the command anew
+  names the cell from before it, and the upload ends then too, because the
+  server took the bytes from another attachment of the library. When the new command
+  or the upload is refused, the client keeps the bytes for the user. The
+  outcome of the new command proves the bytes, because the server took them
+  from the upload. When the client learns a newer epoch before that outcome,
+  the new command goes again too, and its outcome leads to the same check,
+  because a second restore can keep the command and lose the bytes.
+- A `conflict` for such a command leads to the same check, and the refusal is
+  kept only after it. The server never applies an equal value whose bytes a
+  restore lost, so a command that took the place of earlier ones gets
+  `conflict` also when it sets the file that the backup holds: the client set
+  F, the backup holds F, the client replaced F with G and set F again, and the
+  bucket lost F. When the copy names the same bytes and the download answers
+  `404` with `file_missing`, the client uploads the file and sends the new
+  command as above, and the refusal asks the user nothing once the copy holds
+  the value of the refused command. When the download answers with an address,
+  the upload ends. When the copy names other bytes, the client keeps the bytes
+  for the user. In both cases, and when the new command or its upload fails,
+  the user decides the refusal.
+
+A command that went again and is refused is kept at once, with the text that
+the client held, like any refused text, except for the `conflict` of a file
+above. The client says that the server had lost the change in a restore, and
+says so only for a final result other than `applied`, not for a command that
+was put aside or expired. While the second copy loads, the copy on the screen
+is of the older epoch and can hold a value that the restore lost, or the text
+that the server has just refused. So the client shows the present value as not known, and offers
+to use one's own version or to keep the version of the server only once the
+second copy is shown. For a large note it waits also for the
+[text](#text-of-a-note), which the client asks for when no command that it
+holds has it.
+
+A command that goes again is a `conflict` when the restored server holds
+another version of its cell and another value. That is so when the backup
+lacks the value that its user saw, when another device wrote the cell after
+the restore, and when the command took the place of earlier ones and the
+backup holds one of them. The user then decides, except for the file whose
+bytes the restore lost, above.
+
 ### A file that the user chose
 
 - The client stores the chosen file and the base at the moment of the
   choice. It adds the command to the outbox after the upload.
-- Choosing another file cancels an upload that still waits.
+- Choosing another file cancels an upload that still waits, except one that
+  waits to upload a file again after a restore. That one stays until the
+  other file is attached, as
+  [files after a restore](DESIGN.md#files) says.
 - The client keeps the bytes until the command is applied, and shows the
   file from them.
 - Under a note the client creates an attachment for an image only, and

@@ -86,7 +86,6 @@ interface EditRow {
   readonly seq: Seq;
   readonly record: LocalRecord;
   readonly cell: string | null;
-  readonly base: Uint8Array | null;
   readonly state:
     | "waiting"
     | "aside"
@@ -102,7 +101,7 @@ interface EditRow {
 
 function find(look: Look, id: CommandId): EditRow | undefined {
   return look.one<EditRow>(
-    "select seq, record, cell, base, state, tries, epoch, number from edit where id = ?",
+    "select seq, record, cell, state, tries, epoch, number from edit where id = ?",
     bytes(id),
   );
 }
@@ -111,6 +110,21 @@ export const continued = `(d.state = 'refused' and d.cell is 'text' and exists(
   select 1 from record note cross join write later on later.record = note.id and later.cell = 'text'
     cross join edit upon on upon.seq = later.edit
   where note.id = d.record and note.kind = 'note' and upon.base = d.id and upon.state = 'refused'))`;
+
+export const purging = (record: string) => `exists(
+  select 1 from write w cross join edit e on e.seq = w.edit
+  where w.record = ${record} and w.cell = 'purged' and w.value = 'true' and e.state = 'waiting')`;
+
+export const overtaken = (edit: string, write: string) => `(exists(
+  select 1 from edit later indexed by edit_cell
+  where later.record = ${write}.record and later.cell = ${write}.cell and later.state = 'applied'
+    and later.seq > ${edit}.seq) or exists(
+  select 1 from edit later indexed by edit_second
+  where later.record = ${write}.record and later.second = ${write}.cell and later.state = 'applied'
+    and later.seq > ${edit}.seq) or exists(
+  select 1 from write written cross join edit later on later.seq = written.edit
+  where written.record = ${write}.record and written.cell = ${write}.cell
+    and written.edit > ${edit}.seq and later.cell is null and later.state = 'applied'))`;
 
 function open(row: EditRow | undefined): row is EditRow {
   return row?.state === "waiting" || row?.state === "aside" || row?.state === "expired";
@@ -130,6 +144,15 @@ function dropText(
   state: "applied" | "dismissed" | "replaced",
   successor: CommandId | null = null,
 ): void {
+  for (const written of tx.numbers("select record from write where edit = ?", seq)) {
+    tx.touch(written as LocalRecord);
+  }
+  tx.run(
+    `delete from member where (copy, name, record) in (
+       select c.id, w.cell, w.record from write w cross join copy c
+       where w.edit = ?1 and c.library = (select library from edit where seq = ?1))`,
+    seq,
+  );
   tx.run(
     "update edit set state = ?, command = null, due = null, successor = ? where seq = ?",
     state,
@@ -228,8 +251,11 @@ function lastWaiting(tx: Tx, record: LocalRecord, cell: CellName): Last | undefi
     `select e.seq, e.id, e.base,
         e.sent = 0 and e.cell is not null and (select count(*) from write o where o.edit = e.seq) = 1
           as free
-      from write w join edit e on e.seq = w.edit
-      where w.record = ? and w.cell = ? and e.state = 'waiting'
+      from write w join edit e on e.seq = w.edit join library l on l.id = e.library
+        left join copy s on s.id = l.shown
+      where w.record = ? and w.cell = ? and e.state = 'waiting' and not ${overtaken("e", "w")}
+        and (e.seq > coalesce(s.taken, 0) or e.id = (
+          select version from cell where copy = s.id and record = w.record and name = w.cell))
       order by e.sent = 0 and e.cell is not null desc, w.edit desc limit 1`,
     record,
     cell,
@@ -246,12 +272,8 @@ function seatsOf(tx: Tx, record: LocalRecord, drafted: Drafted, writes: Many<Wri
 function conflicts(tx: Tx, record: LocalRecord, drafted: Drafted, seats: readonly Seat[]): boolean {
   const saw = sawBy(drafted);
   const ends = ["replaced", "aside", ...(drafted.type === "note.set_text" ? ["refused"] : [])];
-  const purge = tx.one(
-    "select 1 from write w join edit e on e.seq = w.edit where w.record = ? and w.cell = 'purged' and w.value = 'true' and e.state = 'waiting'",
-    record,
-  );
   return (
-    purge !== undefined ||
+    tx.one(`select 1 where ${purging("?")}`, record) !== undefined ||
     seats.some(({ base, last }) => last !== undefined && uuid(last.id) !== base) ||
     saw.some((version) => ends.includes(find(tx, version)?.state ?? ""))
   );
@@ -311,17 +333,20 @@ function store(tx: Tx, library: LocalLibrary, drafted: Drafted): Cause | null {
   const needs = refused ? [] : needsOf(tx, library, saw, [record, ...namesOf(command)]);
   const behind = needs.some(({ state }) => state === "aside");
   const cause = refused ? "device" : behind ? "behind" : null;
+  const [, then] = writesOf(command, home);
   tx.run(
-    "insert into edit(id, library, time, command, record, cell, base, state, cause) values(?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    "insert into edit(id, library, time, command, record, cell, second, base, state, cause, names) values(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     bytes(id),
     library,
     timeOf(id),
     JSON.stringify(command),
     at,
     cell,
+    cell === null ? null : (then?.cell ?? null),
     base && bytes(base),
     refused ? "refused" : behind ? "aside" : "waiting",
     cause,
+    JSON.stringify(saw),
   );
   const { seq } = find(tx, id) as EditRow;
   const below = "seen" in drafted ? (drafted.below ?? []) : [];
@@ -436,6 +461,7 @@ function withhold(tx: Tx, outcome: Exclude<Outcome, { result: "applied" }>): End
     tx.run("update edit set due = time - ? where seq = ?", limits.aheadMillis, row.seq);
     return [];
   }
+  tx.run("delete from held where edit = ?", row.seq);
   if (result === "expired") {
     tx.run("update edit set state = 'expired', cause = null, due = null where seq = ?", row.seq);
     return [{ id, state: "expired" }];
@@ -462,6 +488,10 @@ function apply(
     return [];
   }
   const [cells = 0] = tx.numbers("select count(*) from write where edit = ?", row.seq);
+  const sent = tx.one<{ base: CommandId | null }>(
+    "select iif(cell is null, null, command ->> '$.base') as base from edit where seq = ?",
+    row.seq,
+  )?.base;
   tx.run(
     "update edit set state = 'applied', cause = null, due = null, epoch = ?, number = ?, version = ? where seq = ?",
     rank,
@@ -469,39 +499,159 @@ function apply(
     bytes(version),
     row.seq,
   );
+  versionOnScreen(tx, row.seq, rank, version);
   changed(tx, row);
-  if (isProof && row.cell !== null && cells === 2) {
-    tx.run(
-      `delete from member where copy in (select c.id from copy c cross join edit e on c.library = e.library
-          where e.seq = ?1)
-        and name in (select cell from write where edit = ?1) and record = ?2`,
-      row.seq,
-      row.record,
-    );
+  hold(tx, row.seq, rank);
+  if (isProof && row.cell !== null && cells === 2 && isNewestShown(tx, row.seq)) {
     dropText(tx, row.seq, "applied");
   }
-  const base = version === id && row.base !== null && cells === 1 ? [row.base] : [];
-  const proved = [...base, ...creationsUnder(tx, row)];
-  return [
+  const base = version === id && sent && cells === 1 ? sent : null;
+  const ended: Ended[] = [
     { id, state: "applied" },
-    ...proved.flatMap((before) => prove(tx, rank, uuid(before), null)),
+    ...(base === null ? [] : prove(tx, rank, base, null)),
   ];
+  if (base !== null) {
+    takePlace(tx, row, base);
+  }
+  return ended;
 }
 
-function creationsUnder(tx: Tx, { seq, record }: EditRow): Uint8Array[] {
-  return tx
-    .all<{ id: Uint8Array }>(
-      `select e.id from write w cross join edit e on e.seq = w.edit
-      where w.cell = 'purged' and w.value = 'false'
-        and w.record in (select ?2 union
-          select o.record from need cross join edit o on o.seq = need.on_edit where need.edit = ?1)
-        and e.state in ('waiting', 'aside', 'expired')
-        and not exists(select 1 from edit d where d.library = e.library and d.state = 'dismissed'
-          and d.seq < e.seq and d.record = e.record)`,
+function versionOnScreen(tx: Tx, seq: Seq, rank: EpochRank, now: CommandId): void {
+  tx.run(
+    `update cell set version = ?3
+     where version = coalesce(
+         (select version from held where edit = ?1), (select id from edit where seq = ?1))
+       and (copy, record, name) in (
+         select s.id, w.record, w.cell from edit e cross join library l on l.id = e.library
+           cross join copy s on s.id = l.shown and s.epoch < ?2
+           cross join write w on w.edit = e.seq where e.seq = ?1)`,
+    seq,
+    rank,
+    bytes(now),
+  );
+}
+
+function isNewestShown(look: Look, seq: Seq): boolean {
+  const shown = look.one(
+    `select 1 from edit e cross join library l on l.id = e.library
+     where e.seq = ? and l.shown = (select max(id) from copy where library = l.id)`,
+    seq,
+  );
+  return shown !== undefined;
+}
+
+function hold(tx: Tx, seq: Seq, rank: EpochRank): void {
+  tx.run(
+    `insert into held(edit, rank, time, command, writes, names, version)
+     select e.seq, ?2, e.time, e.command,
+       (select json_group_array(json_array(w.record, w.cell, w.value)) from write w where w.edit = e.seq),
+       e.names, e.version
+     from edit e where e.seq = ?1
+     on conflict do update set rank = excluded.rank, version = excluded.version`,
+    seq,
+    rank,
+  );
+}
+
+function takePlace(tx: Tx, { seq, record, cell }: EditRow, base: CommandId): void {
+  const first = tx.one<{ edit: Seq; base: string | null; names: string }>(
+    `select h.edit, h.command ->> '$.base' as base, h.names from edit e cross join held h on h.edit = e.seq
+     where e.id = ? and e.record = ? and e.cell = ? and json_array_length(h.writes) = 1`,
+    bytes(base),
+    record,
+    cell,
+  );
+  if (first !== undefined) {
+    tx.run(
+      "update held set command = json_set(command, '$.base', ?), names = ? where edit = ?",
+      first.base,
+      first.names,
       seq,
-      record,
-    )
-    .map(({ id }) => id);
+    );
+    tx.run("delete from held where edit = ?", first.edit);
+  }
+}
+
+export function outlive(tx: Tx, library: LocalLibrary, now: ServerMs): void {
+  const ended = tx.all<{ seq: Seq; record: LocalRecord }>(
+    "select seq, record from edit indexed by edit_state where library = ? and state = 'aside' and time <= ?",
+    library,
+    now - limits.validMillis,
+  );
+  for (const row of ended) {
+    tx.run("update edit set state = 'expired', cause = null, due = null where seq = ?", row.seq);
+    changed(tx, row);
+  }
+  tx.run(
+    `delete from held where edit in (
+       select h.edit from held h indexed by held_time cross join edit e on e.seq = h.edit
+       where h.time <= ?2 and e.library = ?1 and e.state in ('applied', 'expired'))`,
+    library,
+    now - limits.validMillis,
+  );
+}
+
+export function goAgain(tx: Tx, rank: EpochRank): void {
+  const again = tx.all<{ seq: Seq; record: LocalRecord; command: string; writes: string }>(
+    `select e.seq, e.record, h.command, h.writes from held h indexed by held_rank
+       cross join edit e on e.seq = h.edit
+     where h.rank < ? and e.state = 'applied' and h.command ->> '$.type' <> 'attachment.set_file'
+     order by e.seq`,
+    rank,
+  );
+  for (const row of again) {
+    tx.run(
+      `update edit set state = 'waiting', sent = 1, again = 1, epoch = null, number = null,
+         version = null, command = ? where seq = ?`,
+      row.command,
+      row.seq,
+    );
+    for (const [record, cell, value] of JSON.parse(row.writes) as [LocalRecord, string, string][]) {
+      tx.run(
+        "insert or ignore into write(edit, record, cell, value) values(?, ?, ?, ?)",
+        row.seq,
+        record,
+        cell,
+        value,
+      );
+    }
+    changed(tx, row);
+  }
+  if (again.length === 0) {
+    return;
+  }
+  const waiting = tx.all<{
+    seq: Seq;
+    library: LocalLibrary;
+    record: LocalRecord;
+    state: "waiting" | "aside";
+    command: string;
+    names: string;
+  }>(
+    `select e.seq, e.library, e.record, e.state, e.command, coalesce(h.names, e.names) as names
+     from library l cross join edit e indexed by edit_state
+       on e.library = l.id and e.state in ('waiting', 'aside')
+       left join held h on h.edit = e.seq
+     order by e.seq`,
+  );
+  for (const edit of waiting) {
+    const command: Command = JSON.parse(edit.command);
+    const { record } = recordOf(command, uidOf(tx, edit.library));
+    const names = JSON.parse(edit.names) as CommandId[];
+    const needs = needsOf(tx, edit.library, names, [record, ...namesOf(command)]).filter(
+      (need) => need.seq < edit.seq,
+    );
+    for (const need of needs) {
+      tx.run("insert or ignore into need(edit, on_edit) values(?, ?)", edit.seq, need.seq);
+    }
+    if (edit.state === "waiting" && needs.some(({ state }) => state === "aside")) {
+      tx.run(
+        "update edit set state = 'aside', cause = 'behind', due = null where seq = ?",
+        edit.seq,
+      );
+      changed(tx, edit);
+    }
+  }
 }
 
 export function prove(
@@ -616,6 +766,7 @@ export function dismiss(tx: Tx, ids: readonly CommandId[]): void {
     );
     if (row !== undefined) {
       changed(tx, row);
+      tx.run("delete from held where edit = ?", row.seq);
       dropText(tx, row.seq, "dismissed");
     }
   }

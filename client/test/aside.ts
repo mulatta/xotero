@@ -366,11 +366,8 @@ export function play(seed: number, steps: number): ReadonlySet<string> {
     const exchange: Exchange = { ...times(), build: sentWith, to: "commands", call, reply };
     memory = learn(db, exchange, memory, moment()).value.memory;
     if (reply === applied) {
-      say(`${edit.name} is applied${edit.on ? `, which proves ${edit.on.name}` : ""}`);
+      say(`${edit.name} is applied`);
       edit.state = "done";
-      if (edit.on !== null) {
-        edit.on.state = "done";
-      }
     } else if (reply.kind === "refused" && reply.status !== 503) {
       say(`${edit.name} fails with ${cause}, sent to ${sentTo} after a list of ${listed}`);
       if (sentTo !== listed) {

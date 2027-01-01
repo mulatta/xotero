@@ -1,7 +1,11 @@
 # ADR 1002: Sync with commands and a change feed
 
 - Status: Accepted on conditions on 2026-12-18. The
-  [roadmap](../ROADMAP.md#conditions-of-the-acceptance) lists them
+  [roadmap](../ROADMAP.md#conditions-of-the-acceptance) lists them.
+  [ADR 1008](1008-restore-across-database-bucket-and-clients.md#commands-that-go-again)
+  supersedes two passages below, marked where they stand: a client sends again what the server
+  had applied and the restore lost, so a restore loses such a change only when no device holds
+  it. The rest stands
 - Date: 2026-12-17
 
 ## Context
@@ -83,7 +87,10 @@ whole-item documents do not allow.
   only.
 - A client that learns of a new epoch keeps its commands as they are. It loads
   the library again into a second copy, shows the first until the second is
-  complete, and lets the user edit in the meantime.
+  complete, and lets the user edit in the meantime. Superseded in part by
+  [ADR 1008](1008-restore-across-database-bucket-and-clients.md#commands-that-go-again):
+  the client also puts back into its outbox each command that the server had
+  applied and that it still holds.
 
 ### Files
 
@@ -130,15 +137,16 @@ whole-item documents do not allow.
 loses and repeats messages. A user may edit from any value that their client ever
 showed, which stands for editors left open. The model has the rule of the ticket with
 the clocks of both sides, a restore, commands put aside, a second record with a parent,
-and a note whose text the feed leaves out. It states fourteen properties.
+a note whose text the feed leaves out, a rename of a tag, the commands that a client
+sends again after a restore. It states eighteen properties.
 
 - No command is decided twice in one history of the server.
 - A command whose outcome the server holds is never called expired.
 - A valid command that builds on no `early` one is decided when it arrives.
 - No write replaces a value that its user was not looking at.
 - Every edit stays in the log of its client with its text. One that the client holds as
-  applied or refused was decided so by the server, and one that was replaced was never
-  applied.
+  applied or refused was decided so by the server, with that text, and one that was
+  replaced was never applied.
 - The server decides no command while one that it builds on still waits at its client.
 - A client does not hold a command as waiting or expired when its copy, a later command
   of its own or an answer that it received shows that the command was applied.
@@ -146,13 +154,23 @@ and a note whose text the feed leaves out. It states fourteen properties.
   holds at that number.
 - A copy is complete up to its number.
 - A client never shows less than a saved change of its own, unless a restore or a purge
-  undid that change.
+  undid that change, and never shows a waiting edit of its own over a later one that the
+  server confirmed. An edit that waits to go again after a restore stays on its screen.
+- While a second copy loads, each cell on the screen of a client shows what it showed when the
+  client learned the new epoch, unless the user has written it since.
 - A copy holds the text of a large note that its own client wrote, as long as the client
-  has kept that text.
+  has kept that text. A client keeps no text of an edit whose place a later one took.
 - A client that knows of a purge shows nothing else of the record, and no waiting edit
   of it.
 - No live record is inside a purged one.
 - A child is purged only with the record that it was in.
+- No decision takes both names of a tag from an item that had one, unless an edit of the
+  user removed the name that it saw.
+- An applied rename leaves both cells with its id, its values and one number.
+- For each command that the server applied and whose history a restore lost, a client that
+  knows the new epoch holds it with its text, as waiting, refused or expired, or its user gave
+  it up beside a value that the restored server has, with its text. A command whose place a
+  later one took has that later one in the decisions of the server.
 
 The base check makes the first and the fourth true where time plays no part. The others
 depend on how the rules work together. One more property says that the copies become
@@ -160,7 +178,7 @@ equal once edits stop.
 
 Each of [the instances](../../spec/sync_instances.qnt) allows one case, because TLC
 cannot search the model with every case at once. The Nix check searches every state of
-these twenty-six and finds no violation.
+these thirty-eight and finds no violation.
 
 | Instance | Case | States |
 | --- | --- | --- |
@@ -169,27 +187,39 @@ these twenty-six and finds no violation.
 | `syncRecords` | a purge against an edit | 51,812 |
 | `syncCreation` | a creation put aside with an edit of the new record | 73,068 |
 | `syncEqual` | two clients set the same value | 21,668 |
-| `syncEqualEdit` | an edit on a value that was applied as equal | 100,186 |
-| `syncAside` | a command put aside and one that builds on it | 62,794 |
-| `syncAsideConverges` | the same, with convergence | 31,965 |
-| `syncOvertake` | an answer or a page delivered before an earlier one | 217,098 |
-| `syncRestore` | a restore, with convergence | 20,937 |
-| `syncRestoreTwoEdits` | a restore with two edits | 74,409 |
-| `syncPagesAfterRestore` | pages of the feed after a restore, while the other client writes two cells | 324,100 |
-| `syncTwoRestores` | two restores with an edit between them | 498,270 |
+| `syncEqualEdit` | an edit on a value that was applied as equal | 70,349 |
+| `syncAside` | a command put aside and one that builds on it | 54,922 |
+| `syncAsideConverges` | the same, with convergence | 28,012 |
+| `syncOvertake` | an answer or a page delivered before an earlier one | 177,728 |
+| `syncRestore` | a restore, with convergence | 28,133 |
+| `syncRestoreTwoEdits` | a restore with two edits | 86,757 |
+| `syncPagesAfterRestore` | pages of the feed after a restore, while the other client writes two cells | 1,693,916 |
+| `syncTwoRestores` | two restores with an edit between them | 1,028,632 |
+| `syncResendAfterRestore` | a write that the restore lost goes again, while the other client can write | 163,785 |
+| `syncResendPurge` | an edit and the purge that names its version, both lost and sent again | 140,253 |
+| `syncResendSplit` | an edit of a child and the purge of the family, with requests that fail alone, before and after the restore | 2,706,351 |
+| `syncResendCreation` | a creation and an edit of its record go again and can go aside | 398,693 |
+| `syncResendLost` | a list after the restore that leaves the library out, and a later one that names it | 1,212 |
+| `syncResendDecide` | a chain of two edits of a large note that the backup cut, refused while the second copy loads | 247,529 |
+| `syncResendDraft` | a draft, a revision of the other client, a final text and an edit of a second cell, all sent again after a restore, from the state right after it | 355,117 |
+| `syncResendEqual` | a draft and a final text that the server applied with the version of the other client, who made the same fix first, sent again after a restore, from the state right after it | 17,267 |
+| `syncResendCovered` | a draft, a revision of the other client and a final text of a large note in the backup, and a correction after it that took the place of the final text, sent again after a restore, from the state right after it | 536,775 |
+| `syncResendBehind` | an edit of each of two cells in the backup and a later one that took the place of the first, sent again after a restore, with the second copy in two pages, from the state right after it | 294,317 |
 | `syncTickets` | the ticket, a client clock that is off, a server clock that goes back | 71,020 |
-| `syncTicketsRestore` | the ticket with a restore | 608,630 |
-| `syncExpired` | an expired command and an edit that builds on it | 392,045 |
+| `syncTicketsRestore` | the ticket with a restore | 868,086 |
+| `syncExpired` | an expired command and an edit that builds on it | 336,317 |
 | `syncLateAnswer` | an answer that comes after `expired` | 6,638 |
-| `syncEarly` | an `early` command and an edit on it that sets the old value back | 94,924 |
+| `syncEarly` | an `early` command and an edit on it that sets the old value back | 83,036 |
 | `syncFamily` | a child created against the purge of its parent | 164,356 |
 | `syncFamilyMoved` | a child moved against the purge | 154,820 |
 | `syncFamilyWhole` | a purge of a record and its child against an edit of the record or a move of the child | 262,340 |
-| `syncFamilyCreation` | a child created in a record whose creation was put aside | 206,370 |
-| `syncMoveReplaced` | a move that another one replaces, with a creation put aside | 658,219 |
+| `syncFamilyCreation` | a child created in a record whose creation was put aside | 194,094 |
+| `syncMoveReplaced` | a move that another one replaces, with a creation put aside | 578,993 |
 | `syncNote` | the text of a large note after an edit | 98,308 |
 | `syncNotePurge` | the text after a purge | 173,764 |
-| `syncNoteRestore` | the text after a restore | 32,266 |
+| `syncNoteRestore` | the text after a restore | 43,150 |
+| `syncRename` | a rename of a tag against an edit of either name | 565,924 |
+| `syncRenameForgotten` | a rename whose outcome the server forgot, with an edit that builds on it | 1,027,120 |
 
 The copies become equal in `syncConverges`, `syncRestore` and `syncAsideConverges`.
 The property assumes that a request which is sent again and again is received and
@@ -199,10 +229,10 @@ With repeats the model can deliver the answer to an old request for ever in plac
 one that the client waits for. That comes from the one place that the model has for an
 answer, not from a rule.
 
-Ten larger instances are sampled and not searched: `syncTwoEdits`,
+Twelve larger instances are sampled and not searched: `syncTwoEdits`,
 `syncTwoEditsPages`, `syncRecordsTwoFields`, `syncCreationTwo`, `syncEqualTexts`,
-`syncReplace`, `syncParts`, `syncAsideTwo`, `syncRestorePages`, and `syncEverything`,
-which allows every case at once. A sample is 5,000 runs of 40 steps, and 10,000 for the last one.
+`syncReplace`, `syncParts`, `syncAsideTwo`, `syncRestorePages`, `syncResendConflict`,
+`syncRenameExpires`, and `syncEverything`, which allows every case at once. A sample is 5,000 runs of 40 steps, and 10,000 for the last one.
 TLC searched five of them in full by hand, which takes four to seven minutes each:
 `syncTwoEdits` and `syncParts` with 2,194,982 states, `syncReplace` with 1,913,564,
 `syncCreationTwo` with 1,301,882 and `syncAsideTwo` with 5,106,698. A part that begins
@@ -211,7 +241,10 @@ repeats requests, so `syncParts` adds no state. `syncTwoEditsPages`,
 `syncRecordsTwoFields` and `syncEqualTexts` did not end in fifteen minutes each. By
 hand TLC also searched larger forms of the instances with a restore, with answers that
 overtake, with an expired and with an `early` command, of 0.7 to 3 million states each.
-It found no violation.
+It found no violation. `syncResendRename` has a rename beside a restore, a tag that one client
+adds, renames and adds again offline, and a rename whose old name the other client puts back,
+and its traces run in the check. With the edits of one client TLC had not ended its search at six
+million states.
 
 `syncRestorePages` has a restore while the feed comes in pages and another client
 writes. TLC did not end its search in forty minutes and had found 29 million states.
@@ -223,13 +256,16 @@ restore. The backup kept a write of the first client, that client knows of the w
 and no message is on its way. A trace of the check shows that the model reaches this
 state, and the check searches every state from there. By hand, the same search without
 the rule found a client that shows less than a saved change of its own, after 10,038
-states. What the clients do before the restore, and a restore that takes the write
-away, stay in the sample of `syncRestorePages`.
+states, while clients did not send their edits again after a restore. Now the client's
+own write goes again and shows over any copy, and the search without the rule finds no
+such state in 1,255,312 states. `rebuild_test` shows the rule on the copy itself. What
+the clients do before the restore, and a restore that takes the write away, stay in the
+sample of `syncRestorePages`.
 
 For each searched instance the check also shows that it reaches its case, with a trace
 or with a sample.
 
-[Fifty-five more instances](../../spec/sync_variants.qnt) and two tests each drop a
+[Seventy more instances](../../spec/sync_variants.qnt) and two tests each drop a
 rule, and the check expects each to break a property.
 One rule of the model has no such instance: that the text of a note is stored only when
 its answer has the epoch of the copy. A version is the id of one command, and a command
@@ -280,14 +316,17 @@ limits, a command on several cells other than a creation and a purge, more than 
 records, the purge of a child alone, the trash, an id that is used for two commands, and time
 together with convergence. It counts three units of time where the API has 90 days and
 one where the API has a day.
-[The file protocol](../../spec/uploads.qnt) has a model of its own. The prototype has
+[The file protocol](../../spec/uploads.qnt) has a model of its own, and so has
+[the file of an edit that goes again](../../spec/held_file.qnt) after a restore. The prototype has
 to test these points.
 
 ## Consequences
 
 - A restore loses the changes that were acknowledged after the backup. The
   clients do not send them again in the first version. This is a stated exception
-  to the promise that no edit is lost.
+  to the promise that no edit is lost. Superseded by
+  [ADR 1008](1008-restore-across-database-bucket-and-clients.md#consequences): a
+  restore loses such a change only when no device holds it any more.
 - An operator who restores a backup has to follow
   [ADR 1008](1008-restore-across-database-bucket-and-clients.md). A restore
   without a new epoch can hide changes from clients.

@@ -16,7 +16,17 @@ import { whenOf } from "../ui/format.ts";
 import { useAnswer } from "../ui/live.ts";
 import { shared } from "../ui/texts.ts";
 import { whyNot } from "../ui/unsaved.ts";
-import { again, fileOf, lineOf, type Names, namedIn, retaken, whyOf } from "./kept.ts";
+import {
+  again,
+  fileOf,
+  lineOf,
+  type Names,
+  namedIn,
+  retaken,
+  waitingOn,
+  waitsOnAside,
+  whyOf,
+} from "./kept.ts";
 import { texts } from "./texts.ts";
 
 function useNames(client: Client, library: LibraryId, edits: readonly KeptEdit[]): Names {
@@ -53,7 +63,7 @@ async function copy(text: string, html: string | null): Promise<boolean> {
   }
 }
 
-type Step = "first" | "sure" | "back";
+type Step = "first" | "sure" | "back" | "replace" | "kept";
 const focused = (button: HTMLButtonElement | null) => button?.focus();
 
 export function Decide({
@@ -171,13 +181,29 @@ function Edit({
   const [step, setStep] = useState<Step>("first");
   const [isBusy, setIsBusy] = useState(false);
   const line = lineOf(edit, names);
-  const retake = again(edit, row?.rights.records === true && row.state === "open");
+  const mayWrite = row?.rights.records === true && row.state === "open";
+  const retake = again(edit, mayWrite);
   const isAside = ["400", "413", "500", "behind", "lost"].includes(edit.why);
+  const waits = edit.nowUnknown && edit.why !== "lost";
   const ids = [edit.id, ...edit.before.map(({ id }) => id)];
+  const later = waitingOn(edit);
+  useEffect(() => {
+    if (waits) {
+      setStep("first");
+    }
+  }, [waits]);
+  useEffect(() => {
+    setStep((now) => (now === "replace" ? "first" : now));
+  }, [later]);
   const useMine = async () => {
-    if (retake === null || isBusy) {
+    if (retake === null || isBusy || waits) {
       return;
     }
+    if (later !== null && step !== "replace") {
+      setStep("replace");
+      return;
+    }
+    setStep("first");
     setIsBusy(true);
     try {
       const drafts = await retaken(retake, (record) =>
@@ -191,7 +217,11 @@ function Edit({
     }
     setIsBusy(false);
   };
-  const giveUp = async () => setSaid(notDone(await client.dismiss({ edits: ids, files: [] })));
+  const giveUp = async () => {
+    if (!waits) {
+      setSaid(notDone(await client.dismiss({ edits: ids, files: [] })));
+    }
+  };
   const copyMine = async (note = line.note?.mine) => {
     const nodes = note === undefined ? null : clean(note).nodes;
     const isCopied = await (nodes === null
@@ -205,6 +235,7 @@ function Edit({
         {line.what}
       </h3>
       <p className="quiet">
+        {edit.wentAgain && `${decide.lostInRestore} `}
         {whyOf(edit.why)} {decide.made(whenOf(edit.made))}
       </p>
       {line.note !== null ? (
@@ -214,6 +245,8 @@ function Edit({
           library={edit.library}
           mine={line.note.mine}
           now={line.note.now}
+          later={line.note.waits}
+          isComing={row !== undefined && edit.nowUnknown}
           before={edit.before}
           onCopy={(text) => void copyMine(text)}
         />
@@ -233,7 +266,7 @@ function Edit({
           </dd>
         </dl>
       )}
-      {step === "sure" ? (
+      {step === "sure" && !waits ? (
         <div className="decide-actions">
           <span>{decide.sure}</span>
           <Button variant="destructive" onClick={() => void giveUp()}>
@@ -243,20 +276,41 @@ function Edit({
             {decide.cancel}
           </Button>
         </div>
+      ) : step === "replace" && !waits && retake !== null && later !== null ? (
+        <div className="decide-actions">
+          <span>{decide.sureReplace}</span>
+          <Button aria-disabled={isBusy} variant="destructive" onClick={() => void useMine()}>
+            {decide.confirmReplace}
+          </Button>
+          <Button ref={focused} variant="outline" onClick={() => setStep("kept")}>
+            {decide.cancel}
+          </Button>
+        </div>
       ) : (
         <div className="decide-actions">
-          {retake !== null && (
-            <Button aria-disabled={isBusy} onClick={() => void useMine()}>
+          {retake !== null && !waits && (
+            <Button
+              ref={step === "kept" ? focused : undefined}
+              aria-disabled={isBusy}
+              onClick={() => void useMine()}
+            >
               {decide.useMine}
             </Button>
           )}
-          <Button
-            ref={step === "back" ? focused : undefined}
-            variant="outline"
-            onClick={() => setStep("sure")}
-          >
-            {isAside || line.now === null ? decide.giveUp : decide.useTheirs}
-          </Button>
+          {!waits && waitsOnAside(edit, mayWrite) && (
+            <span className="quiet">{decide.waitsAside}</span>
+          )}
+          {waits ? (
+            <span className="quiet">{decide.waitsForNow}</span>
+          ) : (
+            <Button
+              ref={step === "back" ? focused : undefined}
+              variant="outline"
+              onClick={() => setStep("sure")}
+            >
+              {isAside || line.now === null ? decide.giveUp : decide.useTheirs}
+            </Button>
+          )}
           <Button variant="ghost" onClick={() => void copyMine()}>
             {decide.copy}
           </Button>
@@ -277,6 +331,8 @@ function Sides({
   library,
   mine,
   now,
+  later,
+  isComing,
   before,
   onCopy,
 }: {
@@ -285,6 +341,8 @@ function Sides({
   library: LibraryId;
   mine: string;
   now: string | null;
+  later: string | null;
+  isComing: boolean;
   before: KeptEdit["before"];
   onCopy: (text: string) => void;
 }) {
@@ -308,13 +366,23 @@ function Sides({
         <section aria-label={decide.now}>
           <h4>{decide.now}</h4>
           {sides === null ? (
-            <p className="quiet">{row === undefined ? decide.nowUnknown : decide.nowComing}</p>
+            <p className="quiet">{isComing ? decide.nowComing : decide.nowUnknown}</p>
           ) : (
             <Shown nodes={sides.theirs} pictures={pictures} />
           )}
         </section>
       </div>
       {sides !== null && <p className="quiet">{decide[sides.state]}</p>}
+      {later !== null && (
+        <Earlier
+          text={later}
+          latest={mine}
+          pictures={pictures}
+          onCopy={onCopy}
+          words={decide.waiting}
+          isOpen
+        />
+      )}
       {before.map(({ id, text }) => (
         <Earlier key={id} text={text} latest={mine} pictures={pictures} onCopy={onCopy} />
       ))}
@@ -327,23 +395,26 @@ function Earlier({
   latest,
   pictures,
   onCopy,
+  words = texts.decide.earlier,
+  isOpen = false,
 }: {
   text: string;
   latest: string;
   pictures: Pictures;
   onCopy: (text: string) => void;
+  words?: { readonly title: string; readonly copy: string };
+  isOpen?: boolean;
 }) {
-  const { earlier } = texts.decide;
   const { mine, hasMore } = useMemo(
     () => compared(clean(text).nodes, clean(latest).nodes),
     [text, latest],
   );
   return (
-    <details className="decide-earlier" open={hasMore}>
-      <summary>{earlier.title}</summary>
+    <details className="decide-earlier" open={isOpen || hasMore}>
+      <summary>{words.title}</summary>
       <Shown nodes={mine} pictures={pictures} />
       <Button variant="ghost" onClick={() => onCopy(text)}>
-        {earlier.copy}
+        {words.copy}
       </Button>
     </details>
   );

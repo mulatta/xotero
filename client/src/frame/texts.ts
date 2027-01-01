@@ -221,6 +221,11 @@ export const texts = {
     now: "On the server now",
     nowUnknown: "This device does not have the present version.",
     nowComing: "The present text is on its way from the server.",
+    waitsForNow:
+      "You can keep either version once this device has the present one from the server.",
+    waitsAside: "You can use your version once the server has answered your change that waits.",
+    lostInRestore:
+      "The server lost this change when it was restored from a backup, and this device sent it again.",
     empty: "empty",
     equal: "Both versions have the same text.",
     unmarked: "The two versions differ in too many places to mark them.",
@@ -235,8 +240,15 @@ export const texts = {
     },
     copied: "Your text is on the clipboard.",
     notCopied: "The browser did not let xotero copy. Select the text and copy it yourself.",
+    waiting: {
+      title: "Your later text that waits on this device. Using your version above takes its place.",
+      copy: "Copy this text",
+    },
     sure: "This deletes your version permanently.",
     confirm: "Delete my version",
+    sureReplace:
+      "Your change that waits on this device goes, and this version takes its place. Copy it first if you want to keep it.",
+    confirmReplace: "Replace my change that waits",
     cancel: "Cancel",
     save: "Save the file to the disk",
     giveUpFile: "Give up this file",

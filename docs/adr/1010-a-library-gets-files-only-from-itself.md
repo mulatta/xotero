@@ -133,8 +133,13 @@ What is left:
   the copy's upload or file row names the key, unless a restore marked that row missing.
 - An upload that a device had begun or finished before the update and not yet attached costs
   one more post after the update.
-- A restore loses a copy's command that the server applied after the backup, as it loses every
-  such command. [ADR 1008](1008-restore-across-database-bucket-and-clients.md) keeps this open.
+- A restore loses a copy's command that the server applied after the backup only when no device
+  holds it any more, as [ADR 1008](1008-restore-across-database-bucket-and-clients.md) decides for
+  every command. The device keeps the bytes of its file until the restored server serves them, as
+  long as the bytes were still on the device when it learned the new epoch: an opened file can give
+  way to make room before that. When the library as the restored server holds it names other bytes
+  on the attachment, because a later edit replaced the file, the bytes go, and after a refusal they
+  stay for the user, as ADR 1008 says.
 - [The model](../../spec/uploads.qnt) gives each attachment a library and gains two
   invariants. `filesBacked` says that an attach takes its file from a row of its own library, or
   from an upload of its own library whose own post landed and which is finished, unexpired and of

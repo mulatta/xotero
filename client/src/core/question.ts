@@ -1,6 +1,6 @@
 import type { LibraryId } from "../api/generated.ts";
 import type { Look, Notice, Settled } from "./db.ts";
-import { bytes, type CopyId, type EpochRank, type LocalLibrary } from "./ids.ts";
+import { bytes, type CopyId, type EpochRank, type LocalLibrary, type Seq } from "./ids.ts";
 import type { DeviceMs } from "./time.ts";
 
 export interface Around {
@@ -39,11 +39,12 @@ export interface ShownCopy {
   readonly uid: Id;
   readonly copy: CopyId;
   readonly rank: EpochRank;
+  readonly taken: Seq;
 }
 
 export function shownCopy(look: Look, library: LibraryId): ShownCopy | undefined {
   return look.one(
-    `select l.id as library, l.uid, c.id as copy, c.epoch as rank
+    `select l.id as library, l.uid, c.id as copy, c.epoch as rank, c.taken
      from library l cross join copy c on c.id = l.shown where l.uid = ? and l.state <> 'hidden'`,
     bytes(library),
   );

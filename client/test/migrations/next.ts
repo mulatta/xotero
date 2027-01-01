@@ -3,10 +3,9 @@ import { steps } from "../../src/core/schema.ts";
 const sql = steps.join("");
 const all = (part: RegExp) => [...sql.matchAll(part)].map(([found]) => found).join("\n");
 
-const version = "  version blob check(length(version) = 16),\n";
 const edit = all(/^create table edit\([^]*?\n\) strict;$/gm)
   .replace("'behind')", "'behind', 'locked')")
-  .replace(version, `${version}  device text,\n`);
+  .replace("\n  check(case state", "\n  device text,\n  check(case state");
 const aroundEdit = all(
   /^create (unique index|index|trigger) \w+[^;]*? on edit\b[^]*?;$(\n {2}begin.*)?/gm,
 );

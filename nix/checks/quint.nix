@@ -23,14 +23,14 @@ let
     # Apalache refuses a spec over 20 MB of JSON, so TLC gets one instance at a time, without the witnesses.
     instance() {
       mkdir -p "$TMPDIR/$2"
-      { sed "/^module $1[A-Z]/,\$d" "$specs/$1.qnt"; sed -n "/^module $2 {/,/^}$/p" "$specs/$1.qnt"; } \
+      { sed "/^module ''${3:-$1}[A-Z]/,\$d" "$specs/$1.qnt"; sed -n "/^module $2 {/,/^}$/p" "$specs/$1.qnt"; } \
         | sed '/^  \/\/ Witnesses$/,/^}$/{/^}$/!d}' > "$TMPDIR/$2/$1.qnt"
       cd "$TMPDIR/$2"
     }
   '';
 
   syncInstance = ''
-    invariants="exactlyOnce finalAnswers validIsDecided noLostUpdate nothingDropped inOrder feedComplete ownWritesStay purgeIsFinal knowsApplied appliedNamesVersion noOrphan ownTextStays wholeFamily nameStays renameStamps"
+    invariants="exactlyOnce finalAnswers validIsDecided noLostUpdate nothingDropped inOrder feedComplete ownWritesStay screenStays purgeIsFinal knowsApplied appliedNamesVersion noOrphan ownTextStays wholeFamily nameStays renameStamps noSilentLoss"
     # quint reads every module of a file, and Apalache refuses a spec over 20 MB of JSON. So each
     # instance runs alone: "whole" with the witnesses and its own traces, "alone" without both, for TLC.
     whole() {
@@ -147,12 +147,27 @@ let
         "Restore"
         "PagesAfterRestore"
         "TwoRestores"
+        "ResendConflict"
+        "ResendAfterRestore"
+        "ResendPurge"
+        "ResendSplit"
+        "ResendRename"
+        "ResendLost"
+        "ResendDecide"
+        "ResendDraft"
+        "ResendEqual"
+        "ResendCovered"
+        "ResendBehind"
+        "Everything"
         "Expired"
         "LateAnswer"
         "Early"
       ];
       sampled = ''
-        RestoreTwoEdits 2000 lateRequestAfterRestore editWhileRebuilding conflictKnown
+        RestoreTwoEdits 2000 lateRequestAfterRestore editWhileRebuilding conflictKnown wentAgain ownCovered
+        ResendConflict 5000 wentAgain againRefused againDecided againFromMemory
+        ResendCreation 2000 wentAgain chainPutAside creationPutAside
+        ResendPurge 2000 purgeAgain wentAgain
         Tickets 2000 expiredKnown forgottenAndAsked clockWentBack
         TicketsRestore 2000 expiredKnown lateRequestAfterRestore clockWentBack
         RestorePages 5000 partialPage editWhileRebuilding headMovesOn
@@ -163,6 +178,16 @@ let
         RestoreTwoEdits
         PagesAfterRestore --init=restored
         TwoRestores
+        ResendAfterRestore --init=restored
+        ResendPurge
+        ResendSplit
+        ResendLost
+        ResendDecide
+        ResendDraft --init=restored
+        ResendEqual --init=restored
+        ResendCovered --init=restored
+        ResendBehind --init=restored
+        ResendCreation
         Tickets
         TicketsRestore
         Expired
@@ -279,6 +304,30 @@ assert lib.assertMsg (
         EOF
       '';
 
+  quint-held-file = check "quint-held-file" { "held_file.qnt" = ../../spec/held_file.qnt; } ''
+    ${instance}
+    instance held_file heldFileAll heldFile
+    quint test held_file.qnt --main heldFileAll --seed=1 --max-samples=100
+    quint verify held_file.qnt --main heldFileAll --invariants fileKept noOverwrite \
+      --backend=tlc --tlc-config="$TMPDIR/tlc.json" > "$out/heldFileAll-tlc.log" 2>&1 \
+      || { cat "$out/heldFileAll-tlc.log"; exit 1; }
+    # quint exits 1 for a parse error too, so match the failure itself.
+    while read -r variant invariant; do
+      instance held_file "heldFile$variant" heldFile
+      quint verify held_file.qnt --main "heldFile$variant" --invariant="$invariant" \
+        --backend=tlc --tlc-config="$TMPDIR/tlc.json" > "$out/$variant-tlc.log" 2>&1 || true
+      grep -qF 'found a counterexample' "$out/$variant-tlc.log"
+    done <<EOF
+    NoReopen fileKept
+    ProofEndsUpload fileKept
+    AnyCell noOverwrite
+    WholeValue fileKept
+    OwnName noOverwrite
+    DropsRefused fileKept
+    CrossedEnds fileKept
+    EOF
+  '';
+
   quint-tickets = check "quint-tickets" { "tickets.qnt" = ../../spec/tickets.qnt; } ''
     ${instance}
     witnesses="decidedOnce decidedOnLastDay decidedAhead forgottenAndAsked clockWentBack decisionLost"
@@ -347,14 +396,13 @@ assert lib.assertMsg (
         NoBaseCheck noLostUpdate
         NoMemoryNoBaseCheck exactlyOnce
         BaseAtSave noLostUpdate
-        NumberAsBase noLostUpdate
         EarlyNumber feedComplete
         PageSkips feedComplete
         DropOnReply ownWritesStay
         DropAtCursor ownWritesStay
         PageAnyEpoch feedComplete
         AnswerAnyEpoch nothingDropped
-        OneCopy ownWritesStay
+        OneCopy screenStays
         TwoSnapshots feedComplete
         LastVersion noLostUpdate
         NoTombstone feedComplete
@@ -407,12 +455,26 @@ assert lib.assertMsg (
           grep -qF 'found a counterexample' "$out/sync$variant-tlc.log"
         done <<EOF
         AnyPage feedComplete
+        NumberAsBase noLostUpdate
         SameEpoch feedComplete
         NoEpoch nothingDropped
         NoFloor exactlyOnce
         LateAnswerLost knowsApplied
         AsideHeadOnly converges
         AsideBeforeOutbox inOrder
+        NoResend noSilentLoss
+        ResendLast inOrder
+        ResendUnsent nothingDropped
+        ResendAlone inOrder
+        ResendHidden ownWritesStay
+        CoverRefused noSilentLoss
+        ResendPurgeAlone inOrder
+        StoresRecordOnly inOrder
+        LostEndsHeld noSilentLoss
+        DecideBlind noSilentLoss
+        ResendDropsRefused noSilentLoss
+        DraftShows ownWritesStay
+        ResendShows screenStays
         EOF
       '';
 }

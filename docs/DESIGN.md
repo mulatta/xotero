@@ -1343,7 +1343,26 @@ of the builds before the index of the search by its table `search`, which is no 
 a copy of the builds before `cut` by its table `copy` without that column.
 It drops the copies of the libraries of such a copy and makes their tables again, in one
 transaction, as a step that drops the copies does. The edits, their texts and the session stay,
-and the device loads the libraries again. `migrate` knows no other earlier copy.
+and the device loads the libraries again.
+
+`migrate` knows a copy of the builds before [`held`](#what-a-device-holds-for-a-restore) by that
+missing table, also when it is one of the two above. It changes the tables of the edits in place,
+in the same transaction: it adds the columns `names`, `again` and `second` to `edit`, fills
+`names` from the `base` and `to_base` of each command that is no purge and `second` from the second
+write of an edit, makes the four triggers of `edit` that `held` changed again, adds the columns
+`taken` and `taken_for` to `copy`, and adds `held` and its indexes with a row for each applied edit that still has its text. The `names` of a purge are the
+ids of the earlier edits of the records that it marks, so that it waits behind those that go again.
+An applied edit of one cell that was applied under its own id on another such edit of the device
+takes the place of that edit in `held`, as an answer does in [`apply`](#what-a-device-holds-for-a-restore):
+it keeps the base and the names of the first edit of the chain, and only it goes again. The copies stay, and the
+edits of the outbox go out at the next list. The rows of `entry`, `member` and `search` can differ from
+what the present reader shows: the earlier build kept the tag of a waiting edit that a later rename had
+covered. So the transaction also writes the key `lists due` into `meta`. `openDb` then computes the rows
+of every record that an edit writes again and deletes the key, in one transaction, before any screen
+reads them. A browser that ends in between leaves the key for the next start.
+SQLite adds a column at the end of the line of the
+last one, so `schema.ts` writes the three columns of `edit` and the two of `copy` there, and the copy then has the text of the
+present schema. `migrate` knows no other earlier copy.
 
 ### The log of edits
 
@@ -1352,9 +1371,9 @@ and the device loads the libraries again. `migrate` knows no other earlier copy.
 
 | State | Meaning | Its text |
 | --- | --- | --- |
-| `waiting` | It is in the outbox, sent or not | Stays |
+| `waiting` | It is in the outbox, sent or not, or [goes again](#after-a-restore) after a restore | Stays |
 | `aside` | It failed alone, or it builds on one that did | Stays |
-| `applied` | The server has it | Stays until the copy on the screen covers it |
+| `applied` | The server has it | Stays until the copy on the screen covers it. What [goes again](#what-a-device-holds-for-a-restore) after a restore is held apart |
 | `expired` | The server no longer decides it | Stays |
 | `refused` | The server refused it, or this device did | Stays |
 | `replaced` | A later edit took its place before it was sent | Goes |
@@ -1379,7 +1398,10 @@ answers.
 The table `need` names the edits without an outcome that a new edit builds on: its base,
 the versions that a purge names, and the creations of the records in the command. When
 an edit goes aside, all waiting edits that need it go with it. An edit that takes the place
-of another one gets rows of its own, because it can name another parent.
+of another one gets rows of its own, because it can name another parent. The edit also keeps
+every version that it names, in a column that does not change, so that its rows in `need` can
+be made again [after a restore](#after-a-restore). A purge has no other place for them: its
+digest is a hash.
 
 Only an edit of one cell takes the place of an unsent one, and only such an edit is replaced.
 A rename is neither: it writes its two cells, its row names the cell of the old name, and the
@@ -1395,32 +1417,237 @@ cell `purged` of its own record and of each record in `below`, so every list hid
 family when the edit is stored and not when the page with the tombstones arrives. The stored
 command holds the digest and not the records. When the state of an edit changes, the device
 computes the rows of every record that the edit writes again. So the records below are back
-in the lists when the server refuses the purge, when the purge is put aside and when the user
-gives it up.
+in the lists when the server refuses the purge, when the user gives it up, and when the purge is
+put aside, unless it [goes again](#after-a-restore) after a restore. Such a purge hides the whole
+family while it waits, also aside, because the server had applied it, and its answer hides the
+records below as it hides its own record.
 
 An edit becomes `applied` through its own outcome, through a page that names it as the
 version of a cell, or through a later edit of one cell that has it as its base and wrote. A rename
 also writes a cell that holds its value under another version than the rename names, so it proves
-nothing of the edits that it names. A rename that a page or a later edit proves gives up its text and
-its values at once: the page holds one of its cells and no number of the other, so both show the copy,
-and the other can be older than the rename. Only the outcome of the rename puts its values over the
-copy. An applied
-edit also proves the creations of its record and of the records that it names, unless the
-user gave up an earlier edit of the created record. A proof through another edit does not
-tell the number, so the column stays empty until a page or a late answer names it.
+nothing of the edits that it names. The base is the one of the command that went out: an edit that
+went again in the place of earlier ones names the base of the first of them, which its answer proves,
+and not the one that its user saw, which the column `base` keeps. A rename that a page or a later edit proves gives up its text and
+its values at once when the newest copy is on the screen: the page holds one of its cells and no number
+of the other, so both show the copy, and the other can be older than the rename. Only the outcome of
+the rename puts its values over such a copy. While the newest copy still loads, a proved rename
+[keeps both values](#the-screen-while-the-second-copy-loads) until that copy is on the screen. Its row in
+[`held`](#what-a-device-holds-for-a-restore) stays. Nothing else proves an
+edit: not a record that a page shows and not an applied edit of the record. Two devices can make
+the same id for a record, as [a copy into another library](#the-library) does, so the record does
+not say whose creation the server applied. A creation is proved by its own entry, the one that holds
+`purged`, or by a later edit on its version. A proof through a later edit does not tell the
+number, so the column stays empty until a page or a late answer names it.
 
 An applied edit gives up its text once the newest copy is on the screen and has a value for
 every cell of the edit, each at the number of the edit or a higher one. A purge of the record
-or a newer epoch on the screen ends the text too, and so does the loss of the library.
+or a newer epoch on the screen ends the text too, and so does the loss of the library. This ends
+what the screens show and not what goes again after a restore.
+
+#### What a device holds for a restore
+
+The table `held` has a row for each edit of the device that the server applied. The row holds
+the command as it went out, the values of its cells, the rank of the epoch in which the server
+applied it, the version that its last outcome named, the time in the id of the edit, and the versions that the edit named: its base,
+`to_base`, and for a purge every version of its digest, those of the records below included. `apply` writes the row in the
+transaction of the outcome or of the proof. Nothing that reads the copy changes it: `prune`, a
+purge of the record, a newer copy and the loss of the library leave it alone.
+
+A row ends in three ways:
+
+- 90 days after the time in the id of its edit, by the time of its own library: at the first `200`
+  of that library to a request for commands, for changes or for the text of a note whose `Date` is
+  90 days or more after the time of the edit. The device ends the rows after it has read that
+  answer, in the same transaction, so a row that the answer or its page writes again ends too: a
+  page can prove an edit that the restored server answered `expired`. The edit no longer goes again. A value that it still
+  shows over the copy stays until the copy covers its cell, as above. The end is for good, so no
+  other clock decides it: not the clock of the device, not a correction that the device learned
+  earlier, and not the time of another library. A list of the libraries carries no such time, so
+  an edit of an older epoch goes again at a new epoch whatever its age, and the restored server
+  answers `expired` when it is too old.
+- When a later edit of the device takes its place: an edit of the same one cell that went out on it
+  as its base and is applied with its own id as the version. The row of the later edit takes the base and
+  the versions of the first, and stands for both, as an edit that replaces an unsent one does. The
+  edit whose place it took stays `applied` in the log, which the screen reads after a restore.
+- When its edit went again and the restored server refused it or it expired, or the user gave it
+  up. A refused or expired text is then in `kept`, as any such text is. An edit put aside, one that
+  went again included, expires on the device at the same answer of its library that ends the 90
+  days, because `readyAside` sends no edit of that age. Its value then leaves the screen, or stays
+  [until the second copy is shown](#the-screen-while-the-second-copy-loads) when one loads. Before
+  that answer comes, `kept` already gives such an edit as `expired` by the clock of the device and
+  the correction of its library, the time by which `readyAside` stopped sending it, so the line
+  promises no try that will not come.
+
+A row whose edit is applied again stays, with the epoch of that answer. A device therefore keeps
+about one row for each cell that it changed in 90 days, with its creations and its purges. A note
+that is saved every five seconds for half an hour keeps one row and not 360.
+
+#### After a restore
+
+When the list names a newer epoch, `learnLibraries` first lets each copy on the screen
+[take in what the edits of the device show over it](#the-screen-while-the-second-copy-loads). Then it reads
+`held` before it ends any text. All of this is in the transaction that begins the second copy.
+
+- In a library that the list names, each row of an older epoch makes its edit wait again. The
+  command and the values come from the row. The edit keeps its id and its `seq`, so it goes out
+  before every edit that the user made after it. It counts as sent, so no edit takes its place, and
+  its row keeps the rank of the epoch in which the server had applied it. The column `again` of the
+  edit says that it went again, which the screen and the line of a refusal read.
+- Each waiting or aside edit that names the version of such an edit, by the versions that it
+  stored, or that edits a record that such an edit creates, gets its row in `need`. So a purge
+  waits for the edits whose versions its digest names, also when it was put aside before the
+  restore, and goes aside with them when one of them fails alone. An edit of a record whose
+  creation waits again goes aside with it.
+- Each waiting edit that names an edit put aside, or one that waits behind it, goes aside behind it,
+  as a new edit of a record whose creation is put aside does. That holds also for an edit of the
+  outbox that did not go again. The transaction reads the log in the order of `seq`, so the wait
+  passes down the whole chain. The device can hold an edit as put aside that the server had
+  applied: a page proved a purge, and the answer that would have proved the edit of the child that
+  the purge names was lost before the edit went aside. Or a page proved a rename, which writes both
+  cells, and not the edit before it that added the first name, and the user then added that name
+  again offline, on the version of the rename. Without the wait that last edit would go out before
+  the rename, the restored server would refuse it, and the item would keep one of the two names.
+- For each `attachment.set_file` among them whose bytes the table `file` still names, the same
+  transaction writes a row in `upload`: state `commanded`, the edit, the SHA-256, the name and the
+  content type of the command, its base, in `first` the time in the id of the edit, and `again` set.
+  The row keeps the bytes, as the row of any upload does, so the start of the owner and making room
+  pass over them. An answer `applied` or a page that proves the edit moves a row with `again` to
+  `checking` and not to `over`, because it proves the edit and not the bytes. So does
+  `conflict` for the edit, because the restored cell can hold the same file without its bytes.
+  [Files after a restore](#files) says how the row leaves `checking`. `file_missing` makes it upload
+  the bytes and make a new edit with the same base, and the 90 days after `first` end that, as for a
+  file that the user added. The proof of a new edit that the row makes after such an upload ends the
+  row, because the server took the bytes from the upload. `kept`
+  stays empty, so once the row is over the bytes stay only while a row of `file_use` needs them.
+- The same transaction sets `again` on every other row in `commanded`. Such a row carries an edit
+  that left before the new epoch, also a new edit after an upload that the server applied before a
+  second restore and whose answer was lost. The second backup can hold that edit while its bucket
+  lacks the bytes, so the proof of the edit leads to `checking` too.
+- In a library that the list leaves out, the same rows make their edits wait in the lost library,
+  before the library is lost and its copy deleted. They are in `kept` as the edits of a library
+  that the user no longer reaches, which the device does not send, and the user can copy or give
+  them up. When a later list names the same library again, its copy begins and they go out with
+  the others. A restore can bring back a database from before the user joined a group, and the
+  operator repeats the membership only later. Without this step the first list after the restore
+  would end the only copy of what the user wrote in the group.
+- In a library that the list leaves out, the same transaction writes these rows in `upload` too,
+  before the rows of `file_use` of the lost library go. So the bytes of a file that the user
+  attached in the group stay, also when the owner starts again before the library returns, and the
+  files that the device downloaded in the group go. `kept` names such a file as one of a library
+  that the user no longer reaches, and the user can save it to the disk. Its upload waits with the
+  library, because the queue takes only the uploads of an open library.
+
+[API.md](API.md#commands-that-go-again) has what the server answers. An edit on the value of an edit
+that went aside is refused on the device, as an edit on any base put aside is.
+
+#### The screen while the second copy loads
+
+Until the second copy is shown, the screen goes on showing what it showed when the device learned the
+epoch, and over it only the edits that the user has made since. The owner chose this on 2027-01-01, and
+[ADR 1008](adr/1008-restore-across-database-bucket-and-clients.md#commands-that-go-again) has the reasons.
+
+`takeEdits` in `core/view.ts` does this in one step, before any edit waits again. It writes each value
+that an edit of the device shows over the copy on the screen into the rows of `cell` of that copy, with
+the version that the screen names. Such a row has the number 0, because no server gave it one there. It
+keeps the account and the time that the cell had, and a cell that the copy did not have gets the account
+of the user and no time. A purge that shows leaves only the cell `purged` of its record. `taken` of the
+copy then gets the highest `seq` of the log, and from then on only edits with a higher `seq` stand over
+this copy. `taken_for` gets the rank of the new epoch. A copy takes edits in only while its `taken_for` is below
+the epoch of the list, so it does so once for each epoch, whatever `held` contains. A second take-in for the
+same epoch would write the edits that the user made meanwhile into the copy, and the screen would go on
+showing them after the server refused them.
+
+So nothing that the new epoch says about an edit from before it changes the screen, whether the edit
+went again or was still in the outbox: not its outcome, not a page that names it, not an interval or the
+90 days of an edit put aside, and not the choice of the user to give it up. `taken` is one number for the
+copy, and no edit needs a mark that says whether the copy had covered it. An edit that the
+user makes meanwhile shows at once. It names the version on the screen as its base, and it waits behind
+the edit of that version when that one still waits. When the server refuses it, the screen shows the
+value below it again. The device refuses an edit on a text of a note that the server refused, as
+[the outbox](API.md#the-outbox) says. Such an edit does not show and is in `kept` at once. The function `shown` applies the rule for the lists, the record, the annotations
+and a copy to another library, and the few statements that read `write` themselves, such as the one of
+the question `life`, compare `seq` with `taken` too.
+
+The mark that a value waits for the server stays on a value that the copy took in, for as long as its
+edit waits. The outcome can name another version than the last outcome of the same edit did, because another
+user had set the same value first, before the restore or after it. Each cell on the screen that still names the
+version of the last outcome then gets the new one, so that an edit on it names what the server holds. Without an
+earlier outcome it is the cell that names the edit itself. A cell that a later edit or a command of another user
+has written names neither version, and keeps its own. An edit that the user makes before the outcome comes names
+the version that the screen has then. A purge that the copy
+only took in frees no bytes of a file, because the server can still refuse it: `findUnneeded` reads only
+a cell `purged` that has a number.
+
+When a third epoch begins before the second copy is shown, the same copy on the screen takes in the
+edits that the user has made since, and `taken` rises. A new copy has `taken` 0, so in the step that
+shows the second copy each edit that waits, or that the copy lacks, stands over it again. What the first
+copy took in goes with that copy. A build before `held` may have begun the second copy already, because
+it learned an epoch without sending its applied edits again. The copy on the screen then has `taken_for` 0
+after the update, so it takes in what it shows at the first list, before any applied edit goes out, and also when
+none does.
+
+The screen can therefore show a text that the restored server has refused, and a value that the restore
+lost, until the second copy is shown. An edit on such a value names the version on the screen, and the
+restored server decides it as any edit on a copy that is behind. An edit that the restored server refuses
+is in `kept` at once, with the text of its row, except a `conflict` of a file, which waits for the check
+of [files after a restore](#files). [Changes to decide](#changes-to-decide) says what the user sees and
+may do while the second copy loads.
+
+Nothing of the second copy is on the screen before it is shown. No list, count, cell or target of a
+rename reads it. An edit of the user that only the second copy names, because a later edit took its place
+or because it is older than 90 days, is not on the screen either. The screen has what the user saw last.
+An edit made meanwhile that a page of the second copy proves keeps the values that it had while it waited, a
+rename both of them. The transaction that shows the second copy drops the rows of `write` that the copy
+covers in one step (`prune`), takes back what they put in `member` and projects their records again. So
+nothing has to be taken back when a page of the second copy replaces a value that the device wrote, or
+when a third epoch begins another copy.
+
+#### The screen once the second copy is shown
+
+An edit that still waits for its new answer shows its values over the second copy as any waiting edit
+does, also when it goes aside, because the server had applied it. For a purge these are the cells
+`purged` of its record and of each record in `below`, as [the log of edits](#the-log-of-edits) says.
+Otherwise a creation that goes again and is answered while the purge of its record waits aside behind it
+would bring the record back on the screen. A record that the copy on the screen holds as purged stays
+purged, also while its creation goes again or is answered.
+
+A waiting edit of a cell does not show over a later edit of the same cell of the device that is
+applied, by the `seq` of the two, whatever version the outcome names. An edit whose place a later one
+took counts as such a later edit, because it stays `applied` in the log also when the restored
+server refuses the edit that stood for it, and the earlier one can still wait then. A rename or a
+move of a colour writes two cells, and either one counts: the column `second` of `edit` keeps the
+name of its second cell from the save, because a proof drops its writes. The indexes `edit_cell`
+and `edit_second` find these edits. A creation and a purge have no cell in their row, so their rows
+in `write` count instead: an applied purge hides each earlier edit of the device on the cell `purged`
+of every record that it deleted, the records of `below` too. So a creation that went again and waits
+for its own answer does not bring its record back once its purge is applied. The device drops these
+rows only once the copy on the screen holds the cells. A new edit of the cell does not wait behind such a
+hidden edit either.
+
+A draft of a note and a final text on the revision of another user both go again, and the final one does
+not take the place of the draft. When the draft fails alone and goes aside, the screen shows the final
+text, before the second copy is shown and after, and the draft goes on to the server. This holds also
+when another user made the same correction first, so that the final text was applied with the version of
+that user. When a correction of the final text took its place before the restore, the correction goes
+again on the revision, and the restored server, which holds the final text, refuses it. The screen shows
+the correction until the second copy is shown, and then the final text, also while the text of a large
+note has not come. It never shows the draft, and an edit on the screen is not refused on the device
+because of it.
 
 ### Copies and lists
 
 A copy of a library is the cells that the server sent, in `cell`, and three tables that
-derive from them and from the edits of the device. `entry` has one row for each record
+derive from them and from the edits of the device. After a restore `cell` of the copy on the screen also
+has [what the edits of the device showed](#the-screen-while-the-second-copy-loads). `entry` has one row for each record
 that a list can show, `member` the tags, collections and links, and `search` the
 [words of each record](#the-words-of-a-record). `member` keeps a link that was taken away, so
 that both items know its version. `core/view.ts` writes the three in the
-transaction of each change, so a list never merges anything when it is read.
+transaction of each change, so a list never merges anything when it is read. One step in
+`core/log.ts` deletes the writes of an edit, whether the user gave the edit up, a later unsent edit
+replaced it, a page proved a rename, or the copy covers its cells. It first deletes the rows of
+`member` that the writes name in each copy of the library, and the change projects the records of the
+writes again from the cells and the writes that remain. So a tag that the user gives up after its
+resend was put aside leaves the count, the filtered list and a rename of the tag.
 
 SQLite reads a page of changes through its JSON functions, with one statement for each
 table. A page goes in with its cursor or not at all. A page of another epoch, or one
@@ -1432,7 +1659,7 @@ there into `cut` of the copy, and the page that reaches its `head` clears it.
 The device numbers the epochs in the order in which it met them. An applied value of
 the user shows on a copy while its epoch and number are above those of the cell in the
 copy. A waiting edit shows above every applied value. When the copy has the record as
-purged, neither shows.
+purged, neither shows. Nor does an edit whose `seq` is not above `taken` of the copy.
 
 A second copy loads beside the one on the screen after a restore, and when an update
 of the client can read cells that the older build could not. It is shown when its
@@ -1443,18 +1670,24 @@ copy has reached the `head` and not its goal, the client asks for the changes af
 A `head` below that number means that the server went back, and it stops the library. The older
 copy is deleted in slices, so an edit waits for one slice at most.
 
-After a restore the second copy also has to reach the number of each edit that the server of the
-new epoch applied for this device. Otherwise it could lack the record of such an edit while the
-older copy shows it. A record that the backup lacks leaves the screen with the older copy. It
-comes back with the page that follows when the device that made it sends the creation again. An
-edit of such a record waits in the outbox during that time, and the server answers it like any other.
+After a restore the second copy also has to reach the number of each edit that the server of the new
+epoch applied for this device. Otherwise it could lack the record of such an edit while the older
+copy shows it. The check of a [file after a restore](#files) takes the copy as it is on the screen
+and waits for no later number. A copy that names no file or other bytes ends the upload, which the
+server then does not need. A record that the backup lacks stays on the screen when this device
+created it and holds the creation, because the creation [waits again](#after-a-restore). A record
+that another device created leaves the screen with the older copy. It comes back with the page
+that follows when the device that made it sends the creation again. An edit of such a record waits
+in the outbox during that time, and the server answers it like any other.
 
 A load that begins while the device shows no library leaves out `member` and the order by
 title until its end, and commits several pages at once. The transaction that shows the
 copy fills in both. Every other load writes the lists with each page.
 
 The text of a large note comes from an edit of the user that wrote the version or was
-applied for an equal value, or from the older copy. Otherwise the client asks for it.
+applied for an equal value, or from the older copy. Otherwise the client asks for it. An edit
+whose place a later edit took at a restore holds no text by then, so the page of a restored
+server that names its version makes the client ask.
 
 `core/copy.ts` lists the kinds and cells that the client reads. A new cell of the
 server does not compile without a line there. Raise `READS` beside the list when you add
@@ -1696,8 +1929,7 @@ one stores. A file that the user adds on the device is stored [at once](#files).
 
 An answer from before a restore can arrive late. If the device knows the new epoch by then, the
 answer changes nothing and the same edits go out again. If it does not, the edits count as applied
-in the old epoch. The server acknowledged them after the backup, so they are lost with it, as
-[ADR 1002](adr/1002-commands-and-change-feed.md#consequences) says.
+in the old epoch, and they [go again](#after-a-restore) when the device learns the new epoch.
 
 The time of the server comes from `Date` of the three routes of a library.
 The device stores it again only when it is more than a second away from the stored
@@ -1722,6 +1954,7 @@ upload is long over. The row stays for this reason, without its names and its di
 | `waiting` | The client has no form for the bytes | The server signs a form, or has the bytes already |
 | `posting` | The server knows the upload | `finish` answers `200` |
 | `commanded` | An edit `attachment.set_file` carries the file | The edit is decided |
+| `checking` | The server applied an edit that went again after a restore, or answered it with `conflict`, and the client has not seen it serve the file | The second copy names other bytes, the server serves the file, or the client uploads it again |
 | `text` | The file is attached, and its text is not yet on the server. Only a PDF gets here | The server took the text, or it cannot take it |
 | `stopped` | The server will not take the file. The bytes stay for the user | The user dismisses it |
 | `over` | Nothing is left to do | Never |
@@ -1739,11 +1972,12 @@ otherwise `409` leads to a new form.
 | Any other `4xx`, also from the bucket | It begins again with a new form, at once and then after 1, 2, 4 and up to 60 minutes. From the third time on, `kept` names the file with the status |
 | `5xx`, also from the bucket, no answer, or a post without progress for 5 minutes | The next file has its turn, after the wait of the lane. After a `5xx` from the bucket, the file needs a new form. None of these counts as a failure of the file |
 | `file_missing` for the edit | It uploads the bytes again and makes a new edit with the same base, as long as the first edit of this file would still be decided. That is 90 days. Then it stops the upload |
-| `conflict`, `gone` or `denied` for the edit | The file is in `kept` with this reason |
+| `conflict`, `gone` or `denied` for the edit | The file is in `kept` with this reason. A `conflict` for an edit that went again after a restore first goes to `checking`, as [files after a restore](#files) says |
 
-A second choice for the same attachment ends the first one while no edit carries it. After
-that the two are edits of one cell like any others. An edit of the file goes through the same
-outbox as the rest, but `kept` and `state` count it as a file and not as an edit.
+A second choice for the same attachment ends the first one while no edit carries it, except a file
+that went again after a restore, as [files after a restore](#files) says. After that the two are
+edits of one cell like any others. An edit of the file goes through the same outbox as the rest, but
+`kept` and `state` count it as a file and not as an edit.
 
 A page of changes or a later edit can prove that a file is attached, as for every edit. The
 bytes stay until one of these proofs is there. After it a file that the device keeps counts as
@@ -1861,8 +2095,10 @@ transaction or the end of the holds, the copy is one write of `host/room.ts`.
    settled, one that waits, is put aside, expired, or was refused and is not dismissed yet, or an
    upload of it that has not been sent, in any state but `over` and `text`, that
    [Changes to decide](#changes-to-decide) lists. It answers `uploading` for an upload that has not
-   been sent and is not listed there, because it has no cause yet. A restore of the server can drop
-   an entry whose creation the server had applied while its file still waits on this device. For
+   been sent and is not listed there, because it has no cause yet. A restore of the server drops
+   an entry whose creation the server had applied while its file still waits on this device when
+   the device no longer holds that creation, as after the user gave it up while the first list after
+   the restore left the library out. Otherwise the device [sends it again](#after-a-restore). For
    an `undecided` or `uploading` record the transaction saves nothing and the owner answers the
    same with that record. A second creation of the record would wait behind the first while `choose`
    ended the first one's upload, and the next cleanup would delete its bytes. Otherwise the
@@ -1932,13 +2168,62 @@ itself may be the cause. The user is not told about a text that is missing on th
 **Files after a restore.** A file that no edit has attached yet goes on. The restored server
 does not know its upload and answers `404` or `file_missing`, and the device uploads the file
 again. An attachment that the backup lacks makes the edit `gone`, and the file is in `kept`.
-If the server attached the file after the backup and the device knows it, the file is lost with
-the backup like [any other edit](#the-lanes-of-the-sync). The device does not send it again.
+If the server attached the file after the backup and the device knows it, `attachment.set_file`
+[goes again](#after-a-restore) like any other applied edit. If the device still keeps the bytes,
+the transaction that makes the edit wait again gives them a row in `upload` again, so no deletion
+of bytes takes them before the answer. The upload is one of the library of the edit by the account
+of the device, which a command of that library may use also where only the files and the uploads of
+its own library count.
 
-The backup can also hold the file and lack its text, because the text comes after the edit. The
-device does not send this text again, because its row in `upload` no longer names the file. The
-PDF opens, but the search does not find its words until a user attaches the same file again. The
-user is not told.
+When the backup lacks the edit, the restored server lacks the upload. It answers `file_missing`
+unless a file that the command may take has the same bytes, such as the same PDF on another
+attachment of the library, and the bucket kept them. The queue then uploads the bytes and makes a
+new edit with the same base and value, as for any `file_missing`. When such a file is there, the
+server applies the edit anew, and the row waits in `checking` as for a kept answer.
+
+When the backup kept the edit, the server answers with the outcome that it kept, and a page can
+prove the edit too. Neither says that the bucket kept the bytes, so the row waits in `checking`
+until the second copy is on the screen. Then the queue reads
+the cell `file` of the attachment in the copy and compares its SHA-256 and size with those of the
+row, and not its name or content type, because another user can have renamed the file without an
+upload. When the cell names other bytes, or no file, the row is `over`. Either a later edit
+replaced the file, or the copy was shown before the server applied the edit anew with the bytes of
+another attachment. When it names the same bytes, the queue asks for the [address of the
+file](API.md#download). `200` ends the row as after any answer. `404
+file_missing` makes the queue upload the bytes in the library of the edit and make a new edit with
+the version, the name and the content type of the cell in the copy, which the server decides like
+the edit of a new file. So the file opens again under the name that the other user gave it, and the
+new edit changes nothing that the other user stored. The answer `applied` to the new edit, or a page
+that proves it, ends the row without a second check, because the server
+took the bytes from this upload. A second restore can come before the device hears that answer, with
+a database that kept the new edit and a bucket that lost the bytes. The device then sends the new
+edit again, and because the learn of that epoch set `again` on the row, its kept answer leads to
+`checking` and the same check. Without an answer the queue asks again after the wait of its lane. A
+new edit that is refused, or an upload that the server will not take, puts the row in `stopped`, so
+the bytes stay for the user. A device that deleted the bytes before it learned the new epoch, as an
+opened file can be to make room, has nothing to upload, and the change to decide says that the
+server lost the file.
+
+The server answers `conflict` for an edit that went again when the cell holds another version and
+another value, and also when it holds the same value without its bytes, which it never applies as
+equal. The second happens when the edit took the place of earlier ones and goes again on the first
+base: the device set F, the backup holds F, the device replaced F with G and set F again, and the
+bucket lost F. So the row goes to `checking` for this answer too, and the refusal waits there before
+it is in `kept`. The check goes as above, except that a cell with other bytes puts the row in
+`stopped`, because the server refused the file of the user. When the new edit is applied and the
+copy holds the value of the refused edit, the refusal ends without a change to decide. In every
+other case it goes to `kept` when the check, or the new edit after it, has ended.
+
+A second choice for the attachment does not end such a row while it is in `checking` or uploads
+again after `file_missing` or the check, and the retry after `file_missing` does not end it while a
+second file waits. The row of the first file goes to `stopped` with the cause `replaced` instead, so
+`kept` shows the file, and the bytes stay until the edit of the second file is applied. Then the row
+of the first one is `over`. When the second file stops instead, or the user gives it up, the first
+one is still in `kept`, and the user can choose it again or give it up too. This holds in both
+orders: when the second choice comes while the edit of the first file waits, so that its
+`file_missing` comes after the choice, and when it comes after that answer. Otherwise the retry of
+the first file would end it while the second one waits, and the only bytes of a file that the server
+had acknowledged and lost would go before the second file has succeeded.
 
 ### One owner among the tabs
 
@@ -3064,8 +3349,10 @@ makes the id, and the question `life` says whether the
 target holds a record of that id, live, in the trash, waiting to be deleted for good or deleted for
 good, or whether this device holds a creation or an upload of it that waits for the user's
 decision (`undecided`), or an upload of it that waits to be sent (`uploading`), as
-[Files](#files) says. The copy asks about all 16 numbers of an entry. When any of them is live, the
-entry is there already, and the copy leaves it out. Otherwise any `undecided` number, and then any
+[Files](#files) says. A purge that [went again](#after-a-restore) after a restore waits to be
+deleted for good also while it is put aside, because the screen hides its record then too. The
+copy asks about all 16 numbers of an entry. When any of them is live, the entry is there already,
+and the copy leaves it out. Otherwise any `undecided` number, and then any
 `uploading` number, stays taken: the copy leaves that entry out, and the message counts it apart,
 "1 entry copied there before has not reached the server and waits under “Changes to decide”." or
 "1 entry copied there before has a file that still waits to upload.", so that a copy that the
@@ -3846,19 +4133,51 @@ also a change of its own, beside the text that was written after it.
 
 `frame/decide.tsx` lists every edit and every file of `kept`, for all libraries of the account. The
 sidebar and each cell with a kept edit lead there. `frame/kept.ts` makes the line of an edit: the
-record and the field, the value of the user, the present value, the reason and the time.
+record and the field, the value of the user, the present value, the reason and the time. The present
+value is what the server has as far as the device knows: the copy on the screen and the applied
+edits of the device, and no edit that waits or is put aside, also not one that went again after a
+restore. Whether the server has the record at all is read the same way, so a purge that waits
+behind the edit does not hide the present value. Beside it the line shows an edit of the device that waits on the cell, other than the kept
+one, as "your change that waits", for every kind of change as for a tag. For a note that is a third
+text below the two, open, with its own button to copy it. Using one's version builds on the value on
+the screen, which is that waiting edit, so the new edit takes its place: an unsent one leaves the
+outbox, and a sent one is written over. So while such an edit waits, "Use my version" asks first,
+with the sentence that the change that waits goes, and makes the edit only at the second click. The
+question closes when the edit that waits changes, and keeping the version of the server leaves that
+edit alone. While that edit is put aside, the device refuses an edit on it, so the line does not offer
+to use one's version and says that it will once the server has answered the change that waits.
+Keeping the version of the server stays offered. While a purge of the record waits, the device
+refuses every edit of the record, so the line keeps the comparison with the present value and does
+not offer to use one's version (`purging`). When an
+edit that [went again](#after-a-restore) after a restore is refused by the restored server, its
+reason begins with a sentence that the server had lost the change in a restore. An edit that went
+again and was put aside, or that expired, has the reason of any such edit.
+
+While the second copy of a library loads after a restore, the copy on the screen is of the older
+epoch. It can hold a value that the restore lost, also the text of the user that the server refused
+again. So the line shows the present value of every kept edit of that library as not known
+(`nowUnknown`), and the two choices that need it, using one's version and keeping the version of the
+server, wait until the second copy is shown. They wait also in a library whose sync stopped before
+that. A library that the user reaches again after a restore
+has no copy on the screen until its first copy is loaded, and its lines wait in the same way. A
+confirmation of giving up that was open when the present value became unknown closes, and its
+click gives nothing up. Once the value is known again, the line asks for a first click anew. The present value of a large note is not known either
+while the copy holds the note without its text, so the line of that edit waits until the text has
+come, and the others of the library do not. Copying the text is offered at once. A note that the
+shown copy does not hold at all has no text to come, so its line says that the device does not have
+the present version and offers to give the change up.
 
 | The user | What happens | Offered |
 | --- | --- | --- |
-| Uses their version | A new edit with the same value on the base of the present value. The kept edit goes in the same transaction | After `conflict`, after a refusal by the device and after 90 days, in a library that the user may write |
-| Keeps the version of the server, or gives the change up | The kept edit is dismissed, after a second click | Always |
+| Uses their version | A new edit with the same value on the base of the value on the screen. The kept edit goes in the same transaction. When an edit of the device waits on the cell, the new edit takes its place, after a second click | After `conflict`, after a refusal by the device and after 90 days, in a library that the user may write, once the present value is known, and not while the edit that waits on the cell is put aside or a purge of the record waits |
+| Keeps the version of the server, or gives the change up | The kept edit is dismissed, after a second click | Once the present value is known. Giving up a change of a library that the user no longer reaches is always offered |
 | Copies their text | The value goes to the clipboard, for a note as text and as cleaned HTML | Always |
 | Saves a file to the disk | The bytes that were not attached are downloaded | For each kept file |
 
 A change of a note also has each text that the user saw as saved before the server refused it. It
 stands below the latest one and can be copied. It is open when it has something that the latest
-text lacks, and closed otherwise. One decision ends the change with all its texts. The reason and
-what is offered are those of the first refusal.
+text lacks, and closed otherwise. One decision ends the change with all its texts. The reason,
+the sentence of a restore and what is offered are those of the first refusal.
 
 A rename of a tag on an item is one change that names both tags, with the present value of both cells. A
 move of a colour names both tags with the colour of each on the server. Taking one's version is a new

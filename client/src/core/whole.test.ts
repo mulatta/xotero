@@ -291,6 +291,30 @@ describe("after a restore", () => {
     expect(titleOf(it.record(paper))).toMatchObject({ value: "A paper", from: "server" });
   });
 
+  test("an edit that took the place of two before it is refused when the backup holds the first", () => {
+    const { server, device } = world();
+    const [it, other] = [device(alice), device(bob)];
+    const paper = made();
+    other.one(item(paper, "X"));
+    other.sync();
+    it.sync();
+    const set = (value: string) => {
+      it.one(title(paper, value, titleOf(it.record(paper)).base));
+      it.sync();
+      it.sync();
+    };
+    set("A");
+    const restore = server.save();
+    set("B");
+    set("C");
+    expect(titleOf(it.record(paper))).toMatchObject({ value: "C", from: "server" });
+    restore();
+    it.sync();
+    it.sync();
+    expect(it.whys()).toEqual(["item.set conflict"]);
+    expect(titleOf(it.record(paper))).toMatchObject({ value: "A", from: "server" });
+  });
+
   test("a record that the backup lacks is away until the device that made it sends it again", () => {
     const { it, other, paper, restore } = restoredWorld();
     it.one(date(paper, "2026"));
@@ -1046,7 +1070,7 @@ describe("a permanent deletion of a record with records below it", () => {
 });
 
 describe("a creation whose answer was lost", () => {
-  test("is proved by a later edit of its record, also when it is too old to be decided", () => {
+  test("is proved by the page that names it, also when it is too old to be decided", () => {
     const { server, device } = world();
     const it = device(alice);
     const paper = made();
@@ -1057,11 +1081,13 @@ describe("a creation whose answer was lost", () => {
     it.save([date(paper, "2026")], [conflict.id]);
     server.clock += 35 * DAY;
     it.turn("commands");
+    expect(it.whys()).toContain("item.create expired");
+    it.turn("changes");
     expect(titleOf(it.record(paper)).value).toBe("My paper");
     expect(it.whys()).toEqual([]);
   });
 
-  test("is proved by a later edit that puts an item into the collection", () => {
+  test("is proved by the page that names it after a later edit put an item into the collection", () => {
     const { server, device } = world();
     const it = device(alice);
     const [paper, rivers] = [made(), made()];
@@ -1078,7 +1104,10 @@ describe("a creation whose answer was lost", () => {
     it.one({ type: "item.collect", item: paper, collection: rivers, present: true, base: none });
     server.clock += 35 * DAY;
     it.turn("commands");
+    expect(it.whys()).toContain("collection.create expired");
+    it.turn("changes");
     expect(it.ask({ ask: "collections", library: groupId })).toMatchObject([{ name: "Rivers" }]);
+    expect(here(itemOf(it.record(paper)).collections.get(rivers)).value).toBe(true);
     expect(it.whys()).toEqual([]);
   });
 
@@ -1092,15 +1121,82 @@ describe("a creation whose answer was lost", () => {
     it.sync();
     const secret = made();
     it.one(note(secret, "secret"));
+    it.sync();
+    const restore = server.save();
+    const record = known(it.record(secret) ?? undefined);
+    it.one({
+      type: "record.trash",
+      record: secret,
+      trashed: true,
+      base: here(record.trashed).base,
+    });
     const { seen } = known(it.record(secret) ?? undefined);
     it.one({ type: "record.purge", record: secret, seen });
-    it.lose();
-    server.save()();
+    it.one(item(made(), "Three"));
+    restore();
     it.turn("libraries");
+    const call = known(it.asks("commands") ?? undefined);
+    const reply = it.serve(call);
     server.pageEntries = 3;
     it.turn("changes");
+    const trash = () =>
+      it
+        .ask({
+          ask: "list",
+          library: groupId,
+          scope: "trash",
+          tags: [],
+          match: "",
+          sort: "title",
+          down: false,
+          from: 0,
+          to: 9,
+        })
+        .rows.map(({ title }) => title);
+    const life = () => it.ask({ ask: "life", library: groupId, records: [secret] });
+    expect([trash(), it.record(secret), life()]).toEqual([[], null, ["purged"]]);
+    expect(it.ask({ ask: "state" }).waiting).toBe(3);
+    it.hears(call, reply);
+    expect([trash(), it.record(secret), life()]).toEqual([[], null, ["purged"]]);
     expect(it.ask({ ask: "state" }).waiting).toBe(0);
-    expect(it.record(secret)).toBeNull();
+  });
+
+  test("does not come back after the purge of the record above it", () => {
+    const { server, device } = world();
+    const [it, other] = [device(alice), device(bob)];
+    for (const text of ["One", "Two"]) {
+      other.one(item(made(), text));
+    }
+    other.sync();
+    it.sync();
+    const [paper, memo] = [made(), made()];
+    it.save([
+      item(paper, "A paper"),
+      { type: "note.create", note: memo, parent: paper, values: { text: "A memo" } },
+    ]);
+    it.sync();
+    const restore = server.save();
+    const rows = it.ask({ ask: "family", library: groupId, records: [paper] });
+    const top = known(rows.at(-1));
+    const below = rows.slice(0, -1).map(({ record, seen }) => [record, seen] as const);
+    it.one({ type: "record.purge", record: paper, seen: top.seen, below });
+    it.one(item(made(), "Three"));
+    restore();
+    it.turn("libraries");
+    const call = known(it.asks("commands") ?? undefined);
+    const reply = it.serve(call);
+    server.pageEntries = 4;
+    it.turn("changes");
+    const shown = () => [
+      it.record(paper),
+      it.record(memo),
+      it.ask({ ask: "life", library: groupId, records: [paper, memo] }),
+    ];
+    expect(shown()).toEqual([null, null, ["purged", "purged"]]);
+    expect(it.ask({ ask: "state" }).waiting).toBe(3);
+    it.hears(call, reply);
+    expect(shown()).toEqual([null, null, ["purged", "purged"]]);
+    expect(it.ask({ ask: "state" }).waiting).toBe(0);
   });
 
   test("proves nothing about a second creation of the same record", () => {

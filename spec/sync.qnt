@@ -34,19 +34,27 @@
 // The log of a client holds every command with its text and a state. A command
 // waits as new or sent, or as aside or held once the client has put it aside,
 // alone or behind the one that it builds on. It is sent again once no command that
-// it builds on waits, aside or in the outbox. It ends as applied, refused,
-// expired, replaced by a later edit, or local when the device itself refused it.
+// it builds on waits, aside or in the outbox. What it builds on is what the client
+// stored when it saved the command, and not what the command names: the digest of a
+// purge is a hash and does not show the versions. The client stores these versions
+// apart from what the command sends, those of the records below included. It ends as
+// applied, refused, expired, replaced by a later edit, local when the device itself
+// refused it, covered after a restore, or dismissed when its user gave it up beside the
+// value of the server. An applied one waits again after a restore.
 // An expired command becomes applied when the feed delivers its id as the version
 // of a cell that it writes, when a later command that names it as its base has
 // written on that base, or when the answer comes after all. An applied rename shows
 // nothing about its bases, because it writes a cell that holds its value under any
 // version.
 //
-// A client shows its copy with its waiting edits over it. An answer that names a
-// number is a page of one entry for the cells of the command, and its values stay
-// until the copy holds each cell with that number or a higher one. A page or a
-// later command names no number for the other cells of a command, and leaves them
-// to the copy. So a client can show a cell older than a rename of its own that was
+// A client shows its copy with its waiting edits over it, but not over a later command
+// of its own on the cell that the server applied, whatever version its answer names, nor
+// over one that it covered after a restore: the user made that one later. A covered command
+// holds no text, so this reads only the log. An answer that names a
+// number is a page of one entry for the cells of the command, and its values stay until
+// the copy holds each cell with that number or a higher one. A page or a later command
+// names no number for the other cells of a command, and leaves them to the copy on the
+// screen. So a client can show a cell older than a rename of its own that was
 // applied: the other cell of a rename that a page or a later command proved, and
 // both cells of a rename that expired. An edit on such a value names an older
 // version, and the server refuses it or finds the value there already.
@@ -58,7 +66,8 @@
 //
 // A purge deletes the first record and the child that is in it, as one command
 // with one number. Its digest names the cells of both. The server deletes both or
-// neither.
+// neither. The client writes the purge of both, so it shows both as purged while the
+// purge waits, and its answer and a page that names it prove it for both.
 //
 // With USES.renames the two FIELDS are two names of a tag on one item, each "on" or
 // "off". The name "ice" starts with USES.start and the other one is not there. A
@@ -70,10 +79,46 @@
 // value already.
 //
 // A restore takes the server back in time and starts a new epoch. A client that
-// meets it keeps its log unchanged, reads the feed from the start into a second
-// copy, and shows the first copy until a page of the second ends at the head that
-// the page names. The side that receives a request, a page or an answer of another
-// epoch ignores it.
+// meets it reads the feed from the start into a second copy, and shows the first
+// copy until a page of the second ends at the head that the page names. Until then
+// the second copy gives nothing to the screen, and neither does what the new epoch
+// answers to a command that the client made before it met that epoch. For this the
+// first copy takes in what the screen shows when the client meets the epoch, also of
+// the commands that wait, and only commands with a later id stand over it. So the user
+// goes on seeing what the screen last showed, and an edit made after that shows at once.
+// A page of the second copy that names a later command of the client proves it, and the
+// command keeps its values, of each cell that it writes, until the second copy is shown.
+// The side that receives a request, a page or an answer of another epoch ignores it.
+//
+// The restore loses the commands that the server applied after the backup. A client that
+// meets the new epoch sends again each command that it holds as applied, under its id
+// and in its place among its other commands, as a sent command. A server that kept the
+// outcome answers with it, and one that lost it decides the command anew. A command
+// whose place a later one took is covered: the later one sets the same cell, names it as
+// its base and wrote there. The client holds no text of a covered command, and the later
+// one goes again on the base of the first, as a replacement does. Each other command of
+// the log stays as it was. A command that goes again keeps the epoch in which the server
+// had applied it, which marks it until its new answer. Once the second copy is shown,
+// its values show over that copy like those of the outbox, also while it is put aside,
+// but not over a record that the copy holds as purged, nor over a later command of the
+// client on the cell that is applied or covered, as above. What the client holds for
+// this is a record of its own: the id, the values and the versions that the command
+// named, those of a purge too. Neither the copy nor the end of a value on the screen
+// ends it. A command that names one that goes again waits for it, by the versions that
+// the client stored, as at a save, and one in the outbox that names one put aside waits
+// aside behind it, also one that did not go again, so the wait goes down the whole
+// chain. spec/held_file.qnt has the bytes of a file that goes again.
+//
+// The list of the libraries that names the new epoch can leave the library out, when
+// the restored database lacks the membership. The client then loses the library and
+// keeps what it held: those commands wait with the others of the library, which it
+// does not send, until a later list names the library again.
+//
+// A user can give up a refused text and keep the value of the server, but only beside
+// the value of the server. While the second copy loads, the value is not known,
+// because the copy on the screen can hold a value that the restore lost, and neither
+// is the text of a large note that has not arrived. The choice waits for each refused
+// text on its own.
 //
 // Invariants:
 // - exactlyOnce: no command is decided twice in one history of the server.
@@ -85,8 +130,8 @@
 // - noLostUpdate: an applied write with a base replaces exactly the value that
 //   its user was looking at.
 // - nothingDropped: every edit is in the log with its text. One that the client
-//   holds as applied or refused was decided so by the server, and one that was
-//   replaced was never applied.
+//   holds as applied or refused was decided so by the server, with that text, and
+//   one that was replaced was never applied.
 // - inOrder: the server decides no command while a command that it builds on
 //   still waits at its client and can still be decided.
 // - knowsApplied: a client does not hold a command as waiting or expired when
@@ -97,14 +142,24 @@
 // - feedComplete: a copy equals the server for every cell that last changed at
 //   or before the cursor, and is never ahead of it.
 // - ownWritesStay: the client never shows a value older than a write of its own
-//   whose answer named its number, unless a restore or a purge undid that write.
+//   whose answer named its number, unless a restore or a purge undid that write, and
+//   never one in place of a write of its own that waits to go again after a restore.
 //   Where it shows a cell older than a rename that was applied, as above,
 //   noLostUpdate, nameStays and nothingDropped hold instead: an edit on that value
-//   is refused or finds the value there, and neither loses a name or a text.
+//   is refused or finds the value there, and neither loses a name or a text. Nor does
+//   it show a waiting command of its own over a later command of its own on the cell
+//   that its copy, an answer or its log shows applied, also when the answer names
+//   the version of another client. A purge on the screen hides a waiting command, and
+//   purgeIsFinal holds there. While a second copy loads, a cell with no later command
+//   over it can be older than such a write, and screenStays holds instead.
+// - screenStays: while a second copy loads, each cell shows what it showed when the
+//   client met the new epoch, unless the user has written it since. An answer, a page, a
+//   command that is put aside and a choice beside the value of the server do not change it.
 // - ownTextStays: a copy holds the text of a large note whose version is a
-//   command of its own client.
-// - purgeIsFinal: a client that knows of a purge shows no other cell of the
-//   record, and no waiting edit of one.
+//   command of its own client that holds its text.
+// - purgeIsFinal: a client that knows of a purge shows the record as purged, no
+//   other cell of it, and no waiting edit of one, also not a creation of it that
+//   goes again after a restore.
 // - noOrphan: no live child is in a record that is not live.
 // - wholeFamily: the child is purged only with the record that it was in. No
 //   command of the model purges the child alone, so a purged child beside a live
@@ -115,6 +170,14 @@
 // - renameStamps: a rename that is applied leaves both cells with its id, its
 //   values and one number. The decision is judged, so a later command that writes
 //   over one of the cells hides nothing.
+// - noSilentLoss: for each command of a client that the server applied and whose
+//   history the server lost, a client that knows the epoch of the server holds the
+//   command, with the text that the server had applied, as waiting, refused or
+//   expired. A command that it covered has a successor in the decisions of the
+//   server: a later applied command of the client that set the same cell, named it
+//   as its base and wrote there. The decisions are those of the server, so the
+//   property does not depend on what the client keeps. A user who gave a command
+//   up saw beside it a value that the history of the server has, with its text.
 //
 // Temporal property converges: once edits stop, every command has an end and
 // every copy equals the server. It assumes that a request which is sent again and
@@ -130,20 +193,30 @@
 // renameWritesEqual.
 //
 // TLC needs the model as one module, and Apalache, which translates it,
-// refuses more than 20 MB. A module is the model with one instance, so the
-// number of instances does not count, and a part of the model in a file of its
-// own would still need all of the rest. The size comes from the types: every
-// expression is stored with its type written out. So the state of a client is
-// three small variables and not one record, and an id is a number. The check
-// takes one instance at a time, without the witnesses.
+// refuses a module whose JSON has more than 20,000,000 characters. A module is the
+// model with one instance, so the number of instances does not count, and a part of
+// the model in a file of its own would still need all of the rest. The size comes
+// from the types: every expression is stored with its type written out, and every
+// reference to a definition with that definition. So the state of a client is
+// small variables and not one record, and an id is a number. The check takes one
+// instance at a time, without the witnesses. A module with its state after a restore
+// written out takes up to 19.98 MB. A reference to a large record, such as a command
+// or the work of decide, costs a few kilobytes each time: decide, decideNow and
+// verdict read the fields they use once. A variable costs about 160 kB, because each
+// action names it, so the actions keep what they leave alone in small groups.
 //
 // Not covered: permissions, limits, a command on several cells except a
-// creation, a purge and a rename, a rename beside a purge or a restore, the colour
-// of a tag, more than two records, a purge of the child alone, a
-// family that does not fit one request, the trash,
+// creation, a purge and a rename, a rename beside a purge, a rename beside a restore
+// outside the trace of syncResendRename, the colour of a tag, more than two records,
+// a purge of the child alone, a family that does not fit one request, the trash,
 // an id that is used for two commands, files, a client that drops the text of an
-// applied command, and time together with the convergence. uploads.qnt covers the
-// command that attaches a file.
+// applied command for another reason than a covering, the end after 90 days of what a
+// client holds to send again, which ends only that and not a value on the screen, a
+// library lost without a new epoch, the version that the client gives a value on the screen
+// when an equal value of another client answers it while the second copy loads, and time
+// together with the convergence.
+// uploads.qnt covers the command that attaches a file, and held_file.qnt the file of
+// one that goes again after a restore.
 //
 // Update this model, and run the checks quint-sync-*, before changing how
 // clients send, how the server decides, or how the feed is read.
@@ -206,6 +279,17 @@ module rules {
     textFitsEpoch: bool,
     editNeedsText: bool,
     keepsOwnText: bool,
+    resend: bool,
+    resendInPlace: bool,
+    resendSent: bool,
+    resendNeeds: bool,
+    resendShown: bool,
+    coverOnlyResent: bool,
+    lostKeepsHeld: bool,
+    compareInEpoch: bool,
+    storesBelow: bool,
+    laterHidesWaiting: bool,
+    firstCopyStands: bool,
   }
   // What an instance lets happen. Each use multiplies the states.
   type Uses = {
@@ -223,6 +307,8 @@ module rules {
     alone: bool,
     aside: bool,
     restores: int,
+    omits: bool,
+    decides: bool,
     ticks: int,
     backs: int,
     skew: Set[int],
@@ -285,6 +371,17 @@ module rules {
     textFitsEpoch: true,
     editNeedsText: true,
     keepsOwnText: true,
+    resend: true,
+    resendInPlace: true,
+    resendSent: true,
+    resendNeeds: true,
+    resendShown: true,
+    coverOnlyResent: true,
+    lostKeepsHeld: true,
+    compareInEpoch: true,
+    storesBelow: true,
+    laterHidesWaiting: true,
+    firstCopyStands: true,
   }
   pure val PLAIN: Uses = {
     texts: Set(""),
@@ -301,6 +398,8 @@ module rules {
     alone: false,
     aside: false,
     restores: 0,
+    omits: false,
+    decides: false,
     ticks: 0,
     backs: 0,
     skew: Set(0),
@@ -327,7 +426,6 @@ module sync {
     text: str,
     base: int,
     toBase: int,
-    baseAt: int,
     saw: Set[Seen],
     sawText: str,
     after: Set[int],
@@ -335,7 +433,7 @@ module sync {
     epoch: int,
     version: int,
   }
-  type Outcome = { id: int, cell: str, result: str, at: int, version: int, time: int }
+  type Outcome = { id: int, result: str, at: int, version: int, time: int }
   type Server = { epoch: int, head: int, time: int, cells: str -> Known, outcomes: Set[Outcome], decided: Set[int], applied: Set[int] }
   type Written = { id: int, cell: str, text: str, at: int, version: int }
   type Copy = {
@@ -343,6 +441,7 @@ module sync {
     cursor: int,
     shadow: str -> Known,
     frozen: str -> Known,
+    taken: int,
     rebuildTo: int,
     written: Set[Written],
     highest: str -> Mark,
@@ -351,7 +450,7 @@ module sync {
   type Reply = { to: str, epoch: int, outcomes: Set[Outcome], old: bool }
   type Page = { to: str, epoch: int, after: int, through: int, head: int, changes: Set[Shown], old: bool }
   type Text = { to: str, epoch: int, cell: str, version: int, text: str }
-  type Decision = { id: int, epoch: int, applied: bool }
+  type Decision = { id: int, epoch: int, applied: bool, kind: str, cell: str, text: str, base: int, wrote: bool }
   type Ghost = {
     restores: int,
     backs: int,
@@ -365,6 +464,7 @@ module sync {
     unstamped: bool,
     rewrote: bool,
     renamedAt: int,
+    misled: bool,
     decisions: Set[Decision],
   }
 
@@ -378,6 +478,7 @@ module sync {
   pure val PLACE: str = "place"
   pure val ICE: str = "ice"
   pure val MISSING: str = "..."
+  pure val UNKNOWN: Known = { version: -1, text: MISSING, at: -1 }
   pure val NOTHING: Known = { version: 0, text: "", at: 0 }
   pure val UNMARKED: Mark = { id: 0, at: 0 }
   pure val CELLS: Set[str] = if (USES.kid == "") FIELDS else FIELDS.union(Set(KID, PLACE))
@@ -393,6 +494,8 @@ module sync {
   var texts: Set[Text]
   var backup: Set[Server]
   var ghost: Ghost
+  // The versions of the digest of each purge that its client stored, by the id of the purge.
+  var stored: int -> Set[int]
 
   pure def larger(x: int, y: int): int = if (x > y) x else y
 
@@ -450,11 +553,21 @@ module sync {
 
   pure def ids(l: List[Command]): Set[int] = l.foldl(Set(), (s, x) => s.union(Set(x.id)))
 
-  pure def needs(log: List[Command], x: Command): List[Command] = log.select(y => and {
+  // The versions of the digest of a purge that the client stores when it saves the purge,
+  // apart from the digest that it sends, which is a hash.
+  pure def digestOf(x: Command): Set[int] = x.saw.filter(d => RULES.storesBelow or home(d.cell) == LIFE).map(d => d.version)
+
+  // What the client stored of the versions that a command names: those of the digest of a
+  // purge, and the base and toBase of every other command, which it sends.
+  pure def storedOf(x: Command, digests: int -> Set[int]): Set[int] = if (x.kind == "purge") digests.get(x.id) else names(x)
+
+  pure def needs(log: List[Command], x: Command): List[Command] = on(log, x, names(x))
+
+  pure def on(log: List[Command], x: Command, versions: Set[int]): List[Command] = log.select(y => and {
     open(y),
     y.id != x.id,
     or {
-      names(x).contains(y.id),
+      versions.contains(y.id),
       y.kind == "create" and y.cell == home(x.cell),
       y.kind == "create" and y.cell == LIFE and (x.cell == PLACE or x.cell == KID) and x.text == "in",
     },
@@ -464,6 +577,7 @@ module sync {
     x.cell == f,
     x.kind == "create" and x.cell == KID and f == PLACE,
     x.kind == "rename" and f == other(x.cell),
+    x.kind == "purge" and f == KID and x.saw.exists(d => d.cell == KID),
   }
 
   pure def shows(x: Command, f: str): str =
@@ -474,20 +588,49 @@ module sync {
 
   pure def rebuilding(c: Copy): bool = c.cursor < c.rebuildTo
 
-  pure def pendingOn(log: List[Command], f: str): List[Command] = outbox(log).select(x => writes(x, f))
+  // A client that lost the library has no cursor in it.
+  pure def lost(c: Copy): bool = c.cursor < 0
+
+  // The last command that does not stand over the copy on the screen. While the second copy loads,
+  // these are the commands that the client made before it met the new epoch, and the first copy
+  // took in what they showed.
+  pure def since(c: Copy): int = if (RULES.firstCopyStands and rebuilding(c)) c.taken else 0
+
+  // A later command of the client on the cell that the server applied, whatever version its
+  // answer names, or one that it covered after a restore, whose place a later one took. The user
+  // made it after the command id.
+  pure def overtaken(log: List[Command], id: int, f: str): bool =
+    log.select(y => and { y.id > id, writes(y, f), y.state == "applied" or y.state == "covered" }).length() > 0
+
+  // The commands later than the command after whose values a client shows over its copy: those
+  // of the outbox, and one that went again after a restore while it is put aside, because the
+  // server had applied it. Neither shows over a later command of its own that the server applied.
+  pure def shownOn(log: List[Command], f: str, after: int): List[Command] = log.select(x => and {
+    x.id > after,
+    writes(x, f),
+    or {
+      x.state == "new",
+      x.state == "sent",
+      RULES.resendShown and (x.state == "aside" or x.state == "held") and x.epoch >= 0,
+    },
+    not(RULES.laterHidesWaiting and overtaken(log, x.id, f)),
+  })
+
+  pure def onScreen(c: Copy): str -> Known = if (RULES.secondCopy and rebuilding(c)) c.frozen else c.shadow
 
   pure def saved(c: Copy, f: str): Known = {
     val copy = if (RULES.secondCopy and rebuilding(c)) { ...c.frozen.get(f), at: -1 } else c.shadow.get(f)
-    val best = c.written.filter(w => w.cell == f).fold(copy, (best, w) =>
+    val after = since(c)
+    val best = c.written.filter(w => w.cell == f and w.id > after).fold(copy, (best, w) =>
       if (w.at > best.at) { version: w.version, text: w.text, at: w.at } else best
     )
     if (best.at == -1) c.frozen.get(f) else best
   }
 
   pure def view(c: Copy, log: List[Command], f: str): Known = {
-    val pending = pendingOn(log, f)
-    val copy = if (RULES.secondCopy and rebuilding(c)) c.frozen else c.shadow
-    if (RULES.purgeHidesWaiting and f != home(f) and purged(copy, home(f))) NOTHING
+    val pending = shownOn(log, f, since(c))
+    val copy = onScreen(c)
+    if (RULES.purgeHidesWaiting and purged(copy, home(f))) (if (f == home(f)) copy.get(f) else NOTHING)
     else if (pending.length() > 0) {
       val last = pending.nth(pending.length() - 1)
       { version: last.id, text: shows(last, f), at: 0 }
@@ -528,21 +671,25 @@ module sync {
   }
 
   pure def verdict(s: Server, c: Command): Verdict = {
-    val cell = s.cells.get(c.cell)
-    val orphan = (c.cell == PLACE or c.cell == KID) and c.text == "in" and RULES.parentMustLive and not(live(s.cells, LIFE))
-    if (c.kind == "create")
+    val name = c.cell
+    val kind = c.kind
+    val text = c.text
+    val base = c.base
+    val cell = s.cells.get(name)
+    val orphan = (name == PLACE or name == KID) and text == "in" and RULES.parentMustLive and not(live(s.cells, LIFE))
+    if (kind == "create")
       if (cell.version == 0 and not(orphan)) WRITES else REFUSED
-    else if (c.kind == "purge")
+    else if (kind == "purge")
       if (taken(s, c).contains(LIFE)) WRITES else REFUSED
-    else if (c.kind == "rename")
+    else if (kind == "rename")
       if (rewritten(s, c) != Set()) WRITES
       else if (fitting(s, c) == FIELDS) { applied: true, writes: false, at: cell.at, version: cell.version }
       else REFUSED
     else {
-      val fits = if (RULES.baseIsId) cell.version == c.base else cell.at <= c.baseAt
-      if (not(live(s.cells, home(c.cell))) or orphan) REFUSED
+      val fits = if (RULES.baseIsId) cell.version == base else cell.at <= base
+      if (not(live(s.cells, home(name))) or orphan) REFUSED
       else if (fits or not(RULES.baseCheck)) WRITES
-      else if (c.text != "" and c.text == cell.text)
+      else if (text != "" and text == cell.text)
         if (RULES.keepEqual) { applied: true, writes: false, at: cell.at, version: cell.version } else WRITES
       else REFUSED
     }
@@ -550,7 +697,7 @@ module sync {
 
   type Work = { server: Server, ghost: Ghost, results: Set[Outcome], early: Set[int], unborn: Set[str] }
 
-  pure def said(c: Command, result: str): Outcome = { id: c.id, cell: c.cell, result: result, at: 0, version: 0, time: 0 }
+  pure def said(c: Command, result: str): Outcome = { id: c.id, result: result, at: 0, version: 0, time: 0 }
 
   pure def leans(c: Command, w: Work): bool = or {
     names(c).exists(v => w.early.contains(v)),
@@ -560,46 +707,60 @@ module sync {
 
   pure def decideNow(w: Work, c: Command, at: int, now: int, log: List[Command]): Work = {
     val s = w.server
-    val cell = s.cells.get(c.cell)
+    val g = w.ghost
+    val id = c.id
+    val kind = c.kind
+    val text = c.text
+    val name = c.cell
+    val saw = c.saw
+    val cell = s.cells.get(name)
     val v = verdict(s, c)
     val gone = taken(s, c)
     val both = rewritten(s, c)
     val outcome = {
-      id: c.id,
-      cell: c.cell,
+      id: id,
       result: if (v.applied) "applied" else "refused",
       at: if (v.writes) at else v.at,
-      version: if (v.writes) c.id else v.version,
+      version: if (v.writes) id else v.version,
       time: now,
     }
     val cells =
-      if (c.kind == "purge")
+      if (kind == "purge")
         CELLS.mapBy(f =>
           if (not(gone.contains(home(f)))) s.cells.get(f)
           else if (f != home(f)) NOTHING
-          else if (RULES.tombstone) { version: c.id, text: "purged", at: at }
+          else if (RULES.tombstone) { version: id, text: "purged", at: at }
           else { ...NOTHING, at: at }
         )
-      else if (c.kind == "create" and c.cell == KID)
-        s.cells.set(KID, { version: c.id, text: "live", at: at }).set(PLACE, { version: c.id, text: c.text, at: at })
-      else if (c.kind == "rename")
-        CELLS.mapBy(f => if (both.contains(f)) { version: c.id, text: shows(c, f), at: at } else s.cells.get(f))
-      else s.cells.set(c.cell, { version: c.id, text: if (c.kind == "create") "live" else c.text, at: at })
+      else if (kind == "create" and name == KID)
+        s.cells.set(KID, { version: id, text: "live", at: at }).set(PLACE, { version: id, text: text, at: at })
+      else if (kind == "rename")
+        CELLS.mapBy(f => if (both.contains(f)) { version: id, text: shows(c, f), at: at } else s.cells.get(f))
+      else s.cells.set(name, { version: id, text: if (kind == "create") "live" else text, at: at })
     val ghostly = {
-      ...w.ghost,
-      twice: w.ghost.twice or s.decided.contains(c.id),
-      decisions: w.ghost.decisions.union(Set({ id: c.id, epoch: s.epoch, applied: v.applied })),
-      order: w.ghost.order or needs(log, c).select(y => and {
+      ...g,
+      twice: g.twice or s.decided.contains(id),
+      decisions: g.decisions.union(Set({
+        id: id,
+        epoch: s.epoch,
+        applied: v.applied,
+        kind: kind,
+        cell: name,
+        text: text,
+        base: c.base,
+        wrote: v.writes,
+      })),
+      order: g.order or needs(log, c).select(y => and {
         not(s.decided.contains(y.id)),
         y.stamp + W > now or not(RULES.expires),
       }).length() > 0,
-      unstamped: w.ghost.unstamped or and {
-        c.kind == "rename",
+      unstamped: g.unstamped or and {
+        kind == "rename",
         v.applied,
-        FIELDS.exists(f => cells.get(f) != { version: c.id, text: shows(c, f), at: at }),
+        FIELDS.exists(f => cells.get(f) != { version: id, text: shows(c, f), at: at }),
       },
-      rewrote: w.ghost.rewrote or and {
-        c.kind == "rename",
+      rewrote: g.rewrote or and {
+        kind == "rename",
         both.exists(f => and {
           s.cells.get(f).text == shows(c, f),
           not(bases(c).contains({ cell: f, version: s.cells.get(f).version })),
@@ -608,9 +769,9 @@ module sync {
     }
     val noted = {
       ...s,
-      outcomes: s.outcomes.filter(o => o.id != c.id).union(Set(outcome)),
-      decided: s.decided.union(Set(c.id)),
-      applied: if (v.applied) s.applied.union(Set(c.id)) else s.applied,
+      outcomes: s.outcomes.filter(o => o.id != id).union(Set(outcome)),
+      decided: s.decided.union(Set(id)),
+      applied: if (v.applied) s.applied.union(Set(id)) else s.applied,
     }
     val bared = and {
       USES.renames,
@@ -618,9 +779,9 @@ module sync {
       FIELDS.forall(f => cells.get(f).text != "on"),
     }
     val takenOff = and {
-      c.kind == "set",
-      c.saw.contains({ cell: c.cell, version: cell.version }),
-      cell.at >= w.ghost.renamedAt,
+      kind == "set",
+      saw.contains({ cell: name, version: cell.version }),
+      cell.at >= g.renamedAt,
     }
     if (not(v.writes) and gone == Set()) { ...w, server: noted, ghost: ghostly, results: w.results.union(Set(outcome)) }
     else {
@@ -628,50 +789,53 @@ module sync {
       server: { ...noted, head: larger(s.head, at), cells: cells },
       ghost: {
         ...ghostly,
-        lost: w.ghost.lost or (
-          if (c.kind == "create") false
-          else if (c.kind == "purge") gone.exists(r => not(versions(s.cells, r).subseteq(c.saw)))
-          else if (c.kind == "rename") both.exists(f => and {
+        lost: g.lost or (
+          if (kind == "create") false
+          else if (kind == "purge") gone.exists(r => not(versions(s.cells, r).subseteq(saw)))
+          else if (kind == "rename") both.exists(f => and {
             s.cells.get(f).text != shows(c, f),
-            not(c.saw.contains({ cell: f, version: s.cells.get(f).version })),
+            not(saw.contains({ cell: f, version: s.cells.get(f).version })),
           })
           else and {
-            c.text == "" or c.text != cell.text,
-            not(c.saw.contains({ cell: c.cell, version: cell.version })) or c.sawText != cell.text,
+            text == "" or text != cell.text,
+            not(saw.contains({ cell: name, version: cell.version })) or c.sawText != cell.text,
           }
         ),
-        nameless: w.ghost.nameless or (bared and not(takenOff)),
-        renamedAt: if (c.kind == "rename") at else w.ghost.renamedAt,
+        nameless: g.nameless or (bared and not(takenOff)),
+        renamedAt: if (kind == "rename") at else g.renamedAt,
       },
       results: w.results.union(Set(outcome)),
     }
   }
 
   pure def decide(w: Work, c: Command, at: int, now: int, log: List[Command]): Work = {
+    val g = w.ghost
+    val results = w.results
+    val stamp = c.stamp
     val known = w.server.outcomes.filter(o => o.id == c.id)
     val remembered = RULES.remember and known != Set()
     val narrow = if (RULES.fullWindow) 0 else S
-    val valid = c.stamp <= now + S and c.stamp + W > now
-    val late = RULES.expires and c.stamp + W <= now + narrow
-    val ahead = RULES.early and c.stamp > now + S - narrow
+    val valid = stamp <= now + S and stamp + W > now
+    val late = RULES.expires and stamp + W <= now + narrow
+    val ahead = RULES.early and stamp > now + S - narrow
     val chained = RULES.earlyTakesChain and leans(c, w)
     if (late and not(RULES.memoryFirst)) {
       ...w,
-      results: w.results.union(Set(said(c, "expired"))),
-      ghost: { ...w.ghost, lied: w.ghost.lied or remembered, shut: w.ghost.shut or (valid and not(remembered)) },
+      results: results.union(Set(said(c, "expired"))),
+      ghost: { ...g, lied: g.lied or remembered, shut: g.shut or (valid and not(remembered)) },
     }
-    else if (remembered) { ...w, results: w.results.union(known) }
+    else if (remembered) { ...w, results: results.union(known) }
     else if (ahead or chained) {
       ...w,
-      results: w.results.union(Set(said(c, "early"))),
+      results: results.union(Set(said(c, "early"))),
       early: w.early.union(Set(c.id)),
       unborn: if (c.kind == "create") w.unborn.union(Set(c.cell)) else w.unborn,
-      ghost: { ...w.ghost, shut: w.ghost.shut or (valid and not(chained)) },
+      ghost: { ...g, shut: g.shut or (valid and not(chained)) },
     }
     else if (late) {
       ...w,
-      results: w.results.union(Set(said(c, "expired"))),
-      ghost: { ...w.ghost, shut: w.ghost.shut or valid },
+      results: results.union(Set(said(c, "expired"))),
+      ghost: { ...g, shut: g.shut or valid },
     }
     else decideNow(w, c, at, now, log)
   }
@@ -683,7 +847,7 @@ module sync {
 
   pure def told(x: Command, o: Outcome, epoch: int): Command =
     if (o.result == "applied") { ...x, state: "applied", epoch: epoch, version: if (RULES.outcomeVersion) o.version else x.id }
-    else if (o.result == "refused") { ...x, state: if (RULES.keepsRefused) "refused" else "dropped", epoch: epoch }
+    else if (o.result == "refused") { ...x, state: "refused", epoch: epoch, text: if (RULES.keepsRefused) x.text else "" }
     else if (o.result == "expired") { ...x, state: "expired" }
     else if (RULES.earlyStays) x
     else { ...x, state: "refused", epoch: epoch }
@@ -758,28 +922,38 @@ module sync {
     }
   }
 
+  // A command whose place a later one took holds no text, so the client asks for it.
+  pure def holdsText(x: Command): bool = x.state != "covered"
+
   pure def ownText(log: List[Command], k: Known, f: str): Known =
     if (k.text != MISSING or not(RULES.keepsOwnText)) k
-    else { ...k, text: log.select(x => x.id == k.version and writes(x, f)).foldl(MISSING, (_, x) => shows(x, f)) }
+    else { ...k, text: log.select(x => x.id == k.version and writes(x, f) and holdsText(x)).foldl(MISSING, (_, x) => shows(x, f)) }
 
+  // While the second copy loads, a command that the page proves keeps its values, and those of a
+  // command that the first copy did not take in stand over it.
   pure def pullCopy(c: Copy, log: List[Command], p: Page): Copy = {
     val read = CELLS.mapBy(f => p.changes.filter(x => x.cell == f).fold(c.shadow.get(f), (_, x) => ownText(log, x.known, f)))
-    val moved = {
+    val shadow = CELLS.mapBy(f => if (f != home(f) and purged(read, home(f))) NOTHING else read.get(f))
+    val goal = if (RULES.goalMoves and rebuilding(c)) p.head else c.rebuildTo
+    val loads = p.through < goal
+    val proofs = p.changes.map(ch => log.select(x => x.id == ch.known.version).foldl(Set(), (_, x) =>
+      CELLS.filter(f => writes(x, f)).map(f => { id: ch.known.version, cell: f, text: shows(x, f), at: ch.known.at, version: ch.known.version })
+    )).flatten()
+    {
       ...c,
       cursor: p.through,
-      rebuildTo: if (RULES.goalMoves and rebuilding(c)) p.head else c.rebuildTo,
-      shadow: CELLS.mapBy(f => if (f != home(f) and purged(read, home(f))) NOTHING else read.get(f)),
-      highest: CELLS.mapBy(f => if (f != home(f) and purged(read, home(f))) UNMARKED else c.highest.get(f)),
+      rebuildTo: goal,
+      shadow: shadow,
+      // Nothing reads these two once the second copy is shown, and old ones would multiply the states.
+      frozen: if (loads) c.frozen else Map(),
+      taken: if (loads) c.taken else 0,
+      highest: CELLS.mapBy(f => if (not(loads) and f != home(f) and purged(read, home(f))) UNMARKED else c.highest.get(f)),
       written:
-        if (RULES.purgeEndsWrites) c.written.filter(w => w.cell == home(w.cell) or not(purged(read, home(w.cell))))
-        else c.written,
-    }
-    if (rebuilding(moved)) moved
-    else {
-      ...moved,
-      written: moved.written.filter(w =>
-        if (RULES.keepUntilDelivered) w.at > moved.shadow.get(w.cell).at else w.at > p.through
-      ),
+        if (loads) c.written.union(proofs)
+        else c.written.filter(w => and {
+          if (RULES.keepUntilDelivered) w.at > shadow.get(w.cell).at else w.at > p.through,
+          w.cell == home(w.cell) or not(RULES.purgeEndsWrites and purged(shadow, home(w.cell))),
+        }),
     }
   }
 
@@ -794,12 +968,64 @@ module sync {
     proved(proved(first, p.epoch), p.epoch)
   }
 
-  pure def restart(c: Copy, s: Server): Copy = {
+  // A later command took the place of an applied one: it sets the same cell, names
+  // the earlier one as its base and wrote there. Both are of one cell.
+  pure def tookPlace(y: Command, x: Command): bool = and {
+    x.kind == "set",
+    y.kind == "set",
+    y.cell == x.cell,
+    y.id > x.id,
+    y.base == x.id,
+    x.state == "applied",
+    if (RULES.coverOnlyResent) y.state == "applied" and wroteOnBase(y)
+    else y.state == "applied" or y.state == "refused",
+  }
+
+  // The log of a client that meets a new epoch. Each command that it holds as applied
+  // goes again, unless a later one took its place. That one goes on the base of the
+  // first, and keeps what its user saw then. One in the outbox that builds on one put aside,
+  // by the versions that the client stored, is held behind it, in the order of the log, so the
+  // wait goes down the chain to the commands that the client made after it.
+  pure def goAgain(log: List[Command], epoch: int, digests: int -> Set[int]): List[Command] = {
+    val covered = ids(log.select(x => log.select(y => tookPlace(y, x)).length() > 0))
+    val again = ids(log.select(x => x.state == "applied" and not(covered.contains(x.id))))
+    val turned = log.foldl([], (l, x) => {
+      val taken = ids(log.select(w => tookPlace(x, w)))
+      val first = l.select(w => taken.contains(w.id))
+      val heir =
+        if (first.length() == 0) x
+        else { ...x, base: first.head().base, saw: first.head().saw, sawText: first.head().sawText }
+      l.append(
+        if (covered.contains(x.id)) { ...heir, state: "covered", epoch: epoch }
+        else if (again.contains(x.id)) { ...heir, state: if (RULES.resendSent) "sent" else "new", version: 0 }
+        else x
+      )
+    })
+    val placed =
+      if (RULES.resendInPlace) turned
+      else turned.select(x => not(again.contains(x.id))).concat(turned.select(x => again.contains(x.id)))
+    if (not(RULES.resendNeeds)) placed
+    else placed.foldl([], (l, x) => l.append(
+      if (not(open(x))) x
+      else {
+        val away = and {
+          RULES.asideTakesChain,
+          x.state == "new" or x.state == "sent",
+          on(l, x, storedOf(x, digests)).select(y => y.state == "aside" or y.state == "held").length() > 0,
+        }
+        { ...x, after: x.after.union(ids(on(placed, x, storedOf(x, digests)))), state: if (away) "held" else x.state }
+      }
+    ))
+  }
+
+  // The first copy takes in what the screen shows, also of the commands that wait.
+  pure def restart(c: Copy, log: List[Command], s: Server, cursor: int): Copy = {
     ...c,
     epoch: s.epoch,
-    cursor: 0,
+    cursor: cursor,
     shadow: FIRST,
-    frozen: CELLS.mapBy(f => saved(c, f)),
+    frozen: sight(c, log),
+    taken: log.foldl(0, (_, x) => x.id),
     rebuildTo: larger(s.head, 1),
     written: Set(),
     highest: CELLS.mapBy(f => if (s.applied.contains(c.highest.get(f).id)) c.highest.get(f) else UNMARKED),
@@ -825,12 +1051,29 @@ module sync {
     copies' = copies,
     logs' = logs,
     screens' = screens,
+    stored' = stored,
   }
 
-  action become(who: str, c: Copy, log: List[Command]): bool = all {
+  action keepTime = all {
+    clock' = clock,
+    backup' = backup,
+  }
+
+  action keepFeed = all {
+    pages' = pages,
+    texts' = texts,
+  }
+
+  action keepAsks = all {
+    requests' = requests,
+    replies' = replies,
+  }
+
+  action become(who: str, c: Copy, log: List[Command], digests: int -> Set[int]): bool = all {
     copies' = copies.set(who, c),
     logs' = logs.set(who, log),
     screens' = screens.set(who, screens.get(who).union(CELLS.map(f => { cell: f, known: view(c, log, f) }))),
+    stored' = digests,
   }
 
   action init = all {
@@ -840,7 +1083,8 @@ module sync {
       epoch: 0,
       cursor: 0,
       shadow: FIRST,
-      frozen: FIRST,
+      frozen: Map(),
+      taken: 0,
       rebuildTo: 0,
       written: Set(),
       highest: CELLS.mapBy(_ => UNMARKED),
@@ -852,30 +1096,49 @@ module sync {
     pages' = Set(),
     texts' = Set(),
     backup' = Set(),
-    ghost' = { restores: 0, backs: 0, twice: false, lied: false, shut: false, lost: false, order: false, deaf: false, nameless: false, unstamped: false, rewrote: false, renamedAt: 0, decisions: Set() },
+    ghost' = { restores: 0, backs: 0, twice: false, lied: false, shut: false, lost: false, order: false, deaf: false, nameless: false, unstamped: false, rewrote: false, renamedAt: 0, misled: false, decisions: Set() },
+    stored' = Map(),
   }
 
-  pure def add(log: List[Command], x: Command): List[Command] = {
-    val pending = pendingOn(log, x.cell)
-    val unknown = log.select(y => and {
-      bases(x).exists(b => b.version == y.id),
-      y.state == "aside" or y.state == "held" or y.state == "replaced",
-    }).length() > 0
-    val behind = bases(x).exists(b => {
-      val waiting = pendingOn(log, b.cell)
-      waiting.length() > 0 and waiting.nth(waiting.length() - 1).id != b.version
+  // A new command on a record whose creation is put aside is held behind it. Before a
+  // restore no screen shows such a record. After it the first copy shows one whose
+  // creation went again and was put aside.
+  pure def add(c: Copy, log: List[Command], x: Command): List[Command] = {
+    val added = logged(c, log, x)
+    val last = added.nth(added.length() - 1)
+    val away = needs(added, last).select(y => and {
+      y.kind == "create",
+      y.state == "aside" or y.state == "held",
     })
-    if (RULES.baseIsKnown and unknown) log.append({ ...x, state: "local" })
-    else if (USES.replace and x.kind == "rename" and RULES.replaceOwnBase and behind) log.append({ ...x, state: "local" })
+    if (RULES.asideTakesChain and last.state == "new" and away.length() > 0)
+      added.slice(0, added.length() - 1).append({ ...last, state: "held" })
+    else added
+  }
+
+  pure def logged(c: Copy, log: List[Command], x: Command): List[Command] = {
+    val out = outbox(log)
+    // A refused base counts for the text of a note alone.
+    val unknown = log.select(y => and {
+      names(x).contains(y.id),
+      Set("aside", "held", "replaced", if (USES.large.contains(x.cell)) "refused" else "replaced").contains(y.state),
+    }).length() > 0
+    // The screen shows a waiting command on one of the cells, and the new one names another version.
+    val behind = and {
+      x.kind == "set" or x.kind == "rename",
+      bases(x).exists(b => {
+        val seen = view(c, log, b.cell).version
+        seen != b.version and ids(out).contains(seen)
+      }),
+    }
+    val pending = out.select(y => writes(y, x.cell) and (y.id == x.base or not(RULES.replaceOwnBase)))
+    if ((RULES.baseIsKnown and unknown) or (USES.replace and RULES.replaceOwnBase and behind)) log.append({ ...x, state: "local" })
     else if (not(USES.replace) or x.kind != "set" or pending.length() == 0) log.append(x)
     else {
       val last = pending.nth(pending.length() - 1)
-      val own = last.id == x.base
-      if (not(own) and RULES.replaceOwnBase) log.append({ ...x, state: "local" })
-      else if (last.kind != "set" or (last.state == "sent" and RULES.replaceUnsent)) log.append(x)
+      if (last.kind != "set" or (last.state == "sent" and RULES.replaceUnsent)) log.append(x)
       else {
-        val heir = { ...x, base: last.base, baseAt: last.baseAt, saw: last.saw, sawText: last.sawText }
-        log.foldl([], (l, y) => l.append(if (y.id == last.id) { ...y, state: if (own) "replaced" else "displaced" } else y))
+        val heir = { ...x, base: last.base, saw: last.saw, sawText: last.sawText }
+        log.foldl([], (l, y) => l.append(if (y.id == last.id) { ...y, state: if (last.id == x.base) "replaced" else "displaced" } else y))
           .append({ ...heir, after: if (RULES.replaceOwnNeeds) ids(needs(log, heir)) else last.after })
       }
     }
@@ -888,9 +1151,8 @@ module sync {
       kind: kind,
       cell: cell,
       text: text,
-      base: base.version,
+      base: if (RULES.baseIsId) base.version else base.at,
       toBase: toBase,
-      baseAt: base.at,
       saw: saw,
       sawText: sawText,
       after: Set(),
@@ -902,8 +1164,9 @@ module sync {
   }
 
   action issue(who: str, x: Command): bool = all {
+    not(lost(copies.get(who))),
     logs.get(who).length() < EDITS.get(who),
-    become(who, copies.get(who), add(logs.get(who), x)),
+    become(who, copies.get(who), add(copies.get(who), logs.get(who), x), if (x.kind == "purge") stored.put(x.id, digestOf(x)) else stored),
     keepServer,
     keepNetwork,
   }
@@ -986,6 +1249,7 @@ module sync {
     val sent = ids(part)
     all {
       part.length() > 0,
+      not(lost(copies.get(who))),
       requests.contains(request) or requests.filter(q => q.from == who).size() < IN_FLIGHT,
       requests' = requests.union(Set(request)),
       logs' = logs.set(who, logs.get(who).foldl([], (l, x) =>
@@ -993,9 +1257,9 @@ module sync {
       )),
       copies' = copies,
       screens' = screens,
+      stored' = stored,
       replies' = replies,
-      pages' = pages,
-      texts' = texts,
+      keepFeed,
       keepServer,
     }
   }
@@ -1018,15 +1282,15 @@ module sync {
     all {
       n < ready.length(),
       n == 0 or not(RULES.asideInOrder),
-      not(RULES.asideAfterOutbox) or outbox(needs(log, ready.nth(n))).length() == 0,
+      not(RULES.asideAfterOutbox) or outbox(log).select(y => ready.nth(n).after.contains(y.id)).length() == 0,
       post(who, ready.slice(n, n + 1)),
     }
   }
 
-  pure def buildsOn(x: Command, on: Set[int]): bool = or {
-    names(x).exists(v => on.contains(v)),
-    RULES.recordChain and x.after.exists(d => on.contains(d)),
-  }
+  // The client follows what it stored, the rows of need, and not what a command names: the
+  // digest of a purge does not show its versions.
+  pure def buildsOn(x: Command, on: Set[int]): bool =
+    if (RULES.recordChain) x.after.exists(d => on.contains(d)) else names(x).exists(v => on.contains(v))
 
   action putAside(who: str): bool = {
     val c = copies.get(who)
@@ -1034,6 +1298,7 @@ module sync {
     val out = outbox(log)
     all {
       USES.aside,
+      not(lost(c)),
       out.length() > 0,
       out.head().state == "sent",
       val first = out.head().id
@@ -1044,7 +1309,7 @@ module sync {
         if (not(away.contains(x.id))) x
         else if (not(RULES.asideIsOpen)) { ...x, state: "refused", epoch: c.epoch }
         else { ...x, state: if (x.id == first) "aside" else "held" }
-      ))),
+      )), stored),
       keepServer,
       keepNetwork,
     }
@@ -1073,10 +1338,8 @@ module sync {
       }
     },
     keepClients,
-    pages' = pages,
-    texts' = texts,
-    backup' = backup,
-    clock' = clock,
+    keepFeed,
+    keepTime,
   }
 
   action takeNumber(q: Request): bool = all {
@@ -1088,11 +1351,9 @@ module sync {
     requests' = requests.exclude(Set(q)).union(Set({ ...q, number: server.head + 1 })),
     server' = { ...server, head: server.head + 1 },
     replies' = replies,
-    pages' = pages,
-    texts' = texts,
+    keepFeed,
     keepClients,
-    backup' = backup,
-    clock' = clock,
+    keepTime,
     ghost' = ghost,
   }
 
@@ -1104,11 +1365,9 @@ module sync {
       ghost' = done.ghost,
       replies' = replies.union(Set({ to: q.from, epoch: server.epoch, outcomes: done.results, old: false })),
       requests' = requests.exclude(Set(q)),
-      pages' = pages,
-      texts' = texts,
+      keepFeed,
       keepClients,
-      backup' = backup,
-      clock' = clock,
+      keepTime,
     }
   }
 
@@ -1116,8 +1375,7 @@ module sync {
     USES.ticks > 0,
     now >= o.time + KEEP,
     server' = { ...server, time: now, outcomes: server.outcomes.exclude(Set(o)) },
-    clock' = clock,
-    backup' = backup,
+    keepTime,
     ghost' = ghost,
     keepClients,
     keepNetwork,
@@ -1151,7 +1409,7 @@ module sync {
     val learnt = if (fits) learnLog(log, r, c.epoch) else log
     all {
       replies' = if (again) replies else replies.exclude(Set(r)),
-      become(r.to, if (fits) learnCopy(c, log, r) else c, learnt),
+      become(r.to, if (fits) learnCopy(c, log, r) else c, learnt, stored),
       ghost' = {
         ...ghost,
         deaf: ghost.deaf or (fits and r.outcomes.exists(o =>
@@ -1159,11 +1417,60 @@ module sync {
         )),
       },
       server' = server,
-      clock' = clock,
-      backup' = backup,
+      keepTime,
       requests' = requests,
-      pages' = pages,
-      texts' = texts,
+      keepFeed,
+    }
+  }
+
+  // What the client shows of the server beside a refused text of its own. While the
+  // second copy loads, the copy on the screen is of an older epoch, and the value is not
+  // known. Nor is the text of a large note that has not arrived. The choice that needs it
+  // waits.
+  pure def compared(c: Copy, f: str): Known = {
+    val k = saved(c, f)
+    if (RULES.compareInEpoch and (rebuilding(c) or k.text == MISSING)) UNKNOWN else k
+  }
+
+  def canKeepTheirs(who: str, id: int): bool = {
+    val c = copies.get(who)
+    val refused = logs.get(who).select(x => x.id == id and x.state == "refused")
+    and {
+      USES.decides,
+      not(lost(c)),
+      refused.length() > 0,
+      refused.foldl(false, (_, x) => compared(c, x.cell) != UNKNOWN),
+    }
+  }
+
+  // The user keeps the version of the server beside a refused text of their own, which ends
+  // the text. The ghost notes a value beside it that the history of the server lacks.
+  action keepTheirs(who: str): bool = {
+    val c = copies.get(who)
+    val log = logs.get(who)
+    all {
+      USES.decides,
+      log.select(x => x.state == "refused").length() > 0,
+      nondet id = ids(log.select(x => x.state == "refused")).oneOf()
+      val f = log.select(x => x.id == id).head().cell
+      val shown = compared(c, f)
+      all {
+        canKeepTheirs(who, id),
+        become(who, c, log.foldl([], (l, x) => l.append(if (x.id == id) { ...x, state: "dismissed" } else x)), stored),
+        ghost' = {
+          ...ghost,
+          misled: ghost.misled or and {
+            c.epoch == server.epoch,
+            or {
+              shown.text == MISSING,
+              not(server.applied.contains(shown.version)) and shown.version != FIRST.get(f).version,
+            },
+          },
+        },
+        server' = server,
+        keepTime,
+        keepNetwork,
+      },
     }
   }
 
@@ -1172,12 +1479,12 @@ module sync {
     val page = pageFor(server, who, copies.get(who))
     all {
       copies.get(who).epoch == server.epoch,
+      not(lost(copies.get(who))),
       pages' =
         if (mine.contains(page)) pages
         else if (USES.overtake and mine.size() < IN_FLIGHT) pages.exclude(mine).union(mine.map(p => { ...p, old: true })).union(Set(page))
         else pages.exclude(mine).union(Set(page)),
-      requests' = requests,
-      replies' = replies,
+      keepAsks,
       texts' = texts,
       keepClients,
       keepServer,
@@ -1188,8 +1495,7 @@ module sync {
     not(RULES.oneSnapshot),
     p.epoch == server.epoch,
     pages' = pages.exclude(Set(p)).union(Set({ ...p, through: server.head })),
-    requests' = requests,
-    replies' = replies,
+    keepAsks,
     texts' = texts,
     keepClients,
     keepServer,
@@ -1199,11 +1505,11 @@ module sync {
     val c = copies.get(p.to)
     val log = logs.get(p.to)
     val fits = (p.epoch == c.epoch or not(RULES.pageEpoch)) and (p.after == c.cursor or not(RULES.pageFits))
+    val learnt = if (fits) pullLog(log, p) else log
     all {
       pages' = if (again) pages else pages.exclude(Set(p)),
-      become(p.to, if (fits) pullCopy(c, log, p) else c, if (fits) pullLog(log, p) else log),
-      requests' = requests,
-      replies' = replies,
+      become(p.to, if (fits) pullCopy(c, learnt, p) else c, learnt, stored),
+      keepAsks,
       texts' = texts,
       keepServer,
     }
@@ -1215,11 +1521,11 @@ module sync {
     all {
       USES.large.contains(f),
       c.epoch == server.epoch,
+      not(lost(c)),
       c.shadow.get(f).text == MISSING,
       cell.version != 0,
       texts' = texts.filter(t => t.to != who or t.cell != f).union(Set({ to: who, epoch: server.epoch, cell: f, version: cell.version, text: cell.text })),
-      requests' = requests,
-      replies' = replies,
+      keepAsks,
       pages' = pages,
       keepClients,
       keepServer,
@@ -1237,10 +1543,10 @@ module sync {
       become(
         t.to,
         if (fits) { ...c, shadow: c.shadow.set(t.cell, { ...c.shadow.get(t.cell), text: t.text }) } else c,
-        logs.get(t.to)
+        logs.get(t.to),
+        stored
       ),
-      requests' = requests,
-      replies' = replies,
+      keepAsks,
       pages' = pages,
       keepServer,
     }
@@ -1270,8 +1576,29 @@ module sync {
   }
 
   action reset(who: str): bool = all {
+    copies.get(who).epoch != server.epoch or lost(copies.get(who)),
+    become(who, restart(copies.get(who), logs.get(who), server, 0), if (RULES.resend) goAgain(logs.get(who), server.epoch, stored) else logs.get(who), stored),
+    keepServer,
+    keepNetwork,
+  }
+
+  // The commands that the client held as applied, when it gives up their text.
+  pure def ended(log: List[Command]): List[Command] =
+    log.foldl([], (l, x) => l.append(if (x.state == "applied") { ...x, state: "ended" } else x))
+
+  // The list of the libraries names a new epoch and leaves the library out, because the
+  // restored database lacks the membership. The client loses the library, and the commands
+  // that it held as applied wait with the others of the library, which it does not send.
+  // A later list can name the library again, and reset then begins its copy.
+  action omit(who: str): bool = all {
+    USES.omits,
     copies.get(who).epoch != server.epoch,
-    become(who, restart(copies.get(who), server), logs.get(who)),
+    become(
+      who,
+      restart(copies.get(who), logs.get(who), server, -1),
+      if (RULES.resend and RULES.lostKeepsHeld) goAgain(logs.get(who), server.epoch, stored) else ended(logs.get(who)),
+      stored
+    ),
     keepServer,
     keepNetwork,
   }
@@ -1310,6 +1637,8 @@ module sync {
       askAside(who, 1),
       readFeed(who),
       reset(who),
+      omit(who),
+      keepTheirs(who),
       nondet d = USES.skew.oneOf()
       any {
         create(who, d),
@@ -1364,12 +1693,11 @@ module sync {
   val noLostUpdate = not(ghost.lost)
   val inOrder = not(ghost.order)
   val nothingDropped = CLIENTS.forall(who => logs.get(who).select(x => or {
-    x.state == "dropped",
     x.state == "displaced",
     x.state == "replaced" and server.applied.contains(x.id),
-    x.state == "applied" and not(ghost.decisions.exists(d => d.id == x.id and d.applied)),
+    x.state == "applied" and not(ghost.decisions.exists(d => d.id == x.id and d.applied and d.text == x.text)),
     x.state == "applied" and x.epoch == server.epoch and not(server.applied.contains(x.id)),
-    x.state == "refused" and not(ghost.decisions.exists(d => d.id == x.id and not(d.applied))),
+    x.state == "refused" and not(ghost.decisions.exists(d => d.id == x.id and not(d.applied) and d.text == x.text)),
     x.state == "refused" and server.applied.contains(x.id),
   }).length() == 0)
   val knowsApplied = not(ghost.deaf) and CLIENTS.forall(who => {
@@ -1405,17 +1733,45 @@ module sync {
       }),
     }
   })
+  // A command of its own of the cell, later than the command id, that the client knows the
+  // server applied: by the copy, by an answer, whatever version the answer names, or by its log.
+  pure def newerOwn(who: str, c: Copy, log: List[Command], f: str, id: int): bool = or {
+    owner(c.shadow.get(f).version) == who and c.shadow.get(f).version > id,
+    c.written.exists(w => w.cell == f and owner(w.id) == who and w.id > id),
+    overtaken(log, id, f),
+  }
+
   val ownWritesStay = CLIENTS.forall(who => {
     val c = copies.get(who)
-    CELLS.forall(f => pendingOn(logs.get(who), f).length() > 0 or saved(c, f).at >= c.highest.get(f).at)
+    val log = logs.get(who)
+    CELLS.forall(f => {
+      val seen = view(c, log, f)
+      if (seen.at == 0 and log.select(x => x.id == seen.version and open(x)).length() > 0) not(newerOwn(who, c, log, f, seen.version))
+      else rebuilding(c) or and {
+        seen.at >= c.highest.get(f).at,
+        purged(c.shadow, home(f)) or log.foldl(-1, (e, x) => if (not(writes(x, f))) e else if (open(x)) x.epoch else -1) < 0,
+      }
+    })
+  })
+  val screenStays = CLIENTS.forall(who => {
+    val c = copies.get(who)
+    val log = logs.get(who)
+    rebuilding(c) implies CELLS.forall(f => or {
+      view(c, log, f).version == c.frozen.get(f).version,
+      purged(c.frozen, home(f)),
+      log.select(x => x.id > c.taken and writes(x, f)).length() > 0,
+    })
   })
   val purgeIsFinal = CLIENTS.forall(who => {
     val c = copies.get(who)
-    val copy = if (RULES.secondCopy and rebuilding(c)) c.frozen else c.shadow
-    CELLS.forall(f => f == home(f) or and {
-      purged(c.shadow, home(f)) implies (c.shadow.get(f) == NOTHING and not(c.written.exists(w => w.cell == f))),
-      purged(copy, home(f)) implies view(c, logs.get(who), f) == NOTHING,
-    })
+    val copy = onScreen(c)
+    CELLS.forall(f =>
+      if (f == home(f)) purged(copy, f) implies purged(sight(c, logs.get(who)), f)
+      else and {
+        purged(c.shadow, home(f)) implies c.shadow.get(f) == NOTHING,
+        purged(copy, home(f)) implies (view(c, logs.get(who), f) == NOTHING and not(c.written.exists(w => w.cell == f and w.id > since(c)))),
+      }
+    )
   })
   val noOrphan = if (inside(server.cells)) live(server.cells, LIFE) else true
   val wholeFamily = if (USES.kid == "") true else purged(server.cells, KID) implies not(live(server.cells, LIFE))
@@ -1423,8 +1779,37 @@ module sync {
   val renameStamps = not(ghost.unstamped)
   val ownTextStays = CLIENTS.forall(who => USES.large.forall(f => {
     val k = copies.get(who).shadow.get(f)
-    owner(k.version) == who implies k.text != MISSING
+    logs.get(who).select(x => x.id == k.version and holdsText(x)).length() > 0 implies k.text != MISSING
   }))
+  // A later applied command of the same client took the place of an applied one: the
+  // server's decisions say so, whatever the client holds.
+  pure def successor(decisions: Set[Decision], d: Decision): bool = decisions.exists(e => and {
+    e.applied,
+    e.wrote,
+    e.kind == "set",
+    d.kind == "set",
+    e.cell == d.cell,
+    e.base == d.id,
+    e.id > d.id,
+    owner(e.id) == owner(d.id),
+  })
+
+  val noSilentLoss = not(ghost.misled) and CLIENTS.forall(who => {
+    val log = logs.get(who)
+    copies.get(who).epoch == server.epoch implies ghost.decisions.forall(d => or {
+      not(d.applied),
+      owner(d.id) != who,
+      server.applied.contains(d.id),
+      log.select(x => and {
+        x.id == d.id,
+        or {
+          x.text == d.text and (open(x) or x.state == "refused" or x.state == "expired"),
+          x.state == "dismissed",
+          x.state == "covered" and successor(ghost.decisions, d),
+        },
+      }).length() > 0,
+    })
+  })
 
   val settled = CLIENTS.forall(who => {
     val c = copies.get(who)
@@ -1440,13 +1825,13 @@ module sync {
 
   temporal converges = and {
     CLIENTS.forall(who => and {
-      weakFair(send(who), (server, clock, copies, logs, screens, requests, replies, pages, texts, backup, ghost)),
-      weakFair(askAside(who, 0), (server, clock, copies, logs, screens, requests, replies, pages, texts, backup, ghost)),
-      strongFair(receiveAny(who, false, true), (server, clock, copies, logs, screens, requests, replies, pages, texts, backup, ghost)),
-      weakFair(hearAny(who, false), (server, clock, copies, logs, screens, requests, replies, pages, texts, backup, ghost)),
-      weakFair(readFeed(who), (server, clock, copies, logs, screens, requests, replies, pages, texts, backup, ghost)),
-      weakFair(takeAnyPage(who, false), (server, clock, copies, logs, screens, requests, replies, pages, texts, backup, ghost)),
-      weakFair(reset(who), (server, clock, copies, logs, screens, requests, replies, pages, texts, backup, ghost)),
+      weakFair(send(who), (server, clock, copies, logs, screens, requests, replies, pages, texts, backup, ghost, stored)),
+      weakFair(askAside(who, 0), (server, clock, copies, logs, screens, requests, replies, pages, texts, backup, ghost, stored)),
+      strongFair(receiveAny(who, false, true), (server, clock, copies, logs, screens, requests, replies, pages, texts, backup, ghost, stored)),
+      weakFair(hearAny(who, false), (server, clock, copies, logs, screens, requests, replies, pages, texts, backup, ghost, stored)),
+      weakFair(readFeed(who), (server, clock, copies, logs, screens, requests, replies, pages, texts, backup, ghost, stored)),
+      weakFair(takeAnyPage(who, false), (server, clock, copies, logs, screens, requests, replies, pages, texts, backup, ghost, stored)),
+      weakFair(reset(who), (server, clock, copies, logs, screens, requests, replies, pages, texts, backup, ghost, stored)),
     }),
   }.implies(eventually(always(settled)))
 
@@ -1528,4 +1913,21 @@ module sync {
     val k = copies.get(who).shadow.get(f)
     k.version != 0 and owner(k.version) != who and k.text != MISSING
   }))
+  val wentAgain = CLIENTS.exists(who => logs.get(who).select(x => open(x) and x.epoch >= 0).length() > 0)
+  val againFromMemory = server.epoch > 0 and CLIENTS.exists(who => logs.get(who).select(x => and {
+    x.state == "applied",
+    x.epoch == server.epoch,
+    ghost.decisions.exists(d => d.id == x.id),
+    not(ghost.decisions.exists(d => d.id == x.id and d.epoch == server.epoch)),
+  }).length() > 0)
+  val againDecided = ghost.decisions.exists(d => d.applied and ghost.decisions.exists(e => e.id == d.id and e.epoch > d.epoch))
+  val againRefused = CLIENTS.exists(who => logs.get(who).select(x => and {
+    x.state == "refused",
+    ghost.decisions.exists(d => d.id == x.id and d.applied and d.epoch < x.epoch),
+  }).length() > 0)
+  val ownCovered = CLIENTS.exists(who => logs.get(who).select(x => x.state == "covered").length() > 0)
+  val purgeAgain = CLIENTS.exists(who => logs.get(who).select(x => and {
+    x.kind == "purge",
+    ghost.decisions.exists(d => d.id == x.id and d.applied and ghost.decisions.exists(e => e.id == x.id and e.epoch > d.epoch and e.applied)),
+  }).length() > 0)
 }

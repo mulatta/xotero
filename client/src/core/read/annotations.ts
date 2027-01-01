@@ -1,12 +1,5 @@
 import { fields, type LibraryId, type RecordId, type UserId } from "../../api/generated.ts";
-import {
-  type Cell,
-  cellsFrom,
-  type FieldCells,
-  type RawCell,
-  type RawWrite,
-  writeColumns,
-} from "../cells.ts";
+import { type Cell, cellsFrom, type FieldCells, ownWrites, type RawCell } from "../cells.ts";
 import type { Seen } from "../command.ts";
 import type { Look } from "../db.ts";
 import { bytes, type LocalRecord, uuid } from "../ids.ts";
@@ -51,7 +44,8 @@ function annotations(look: Look, at: ShownCopy, attachment: RecordId): Annotatio
     at.library,
     bytes(attachment),
   );
-  const chosen = JSON.stringify(rows.map(({ local }) => local));
+  const locals = rows.map(({ local }) => local);
+  const chosen = JSON.stringify(locals);
   const cells = Map.groupBy(
     look.all<RawCell & { record: LocalRecord }>(
       `select c.record, c.name, c.value, c.version, c.number
@@ -61,18 +55,10 @@ function annotations(look: Look, at: ShownCopy, attachment: RecordId): Annotatio
     ),
     ({ record }) => record,
   );
-  const writes = Map.groupBy(
-    look.all<RawWrite & { record: LocalRecord }>(
-      `select w.record, ${writeColumns}
-       from json_each(?) i cross join write w on w.record = i.value cross join edit d on d.seq = w.edit
-       where d.state not in ('replaced', 'dismissed') order by w.edit`,
-      chosen,
-    ),
-    ({ record }) => record,
-  );
+  const writes = ownWrites(look, locals);
   return rows.map(({ local, uid, account, mine }) => {
     const own = writes.get(local) ?? [];
-    const { cell, seen } = cellsFrom(at.rank, cells.get(local) ?? [], own);
+    const { cell, seen } = cellsFrom(at, cells.get(local) ?? [], own);
     return {
       record: uuid<RecordId>(uid),
       cells: Object.fromEntries(

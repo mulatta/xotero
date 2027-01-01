@@ -1,10 +1,17 @@
-import type { Command, CommandId, Kind, LibraryId, RecordId } from "../../api/generated.ts";
+import {
+  type Command,
+  type CommandId,
+  type Kind,
+  type LibraryId,
+  limits,
+  type RecordId,
+} from "../../api/generated.ts";
 import { type Cell, cellsOf } from "../cells.ts";
 import type { Look } from "../db.ts";
-import { type LocalRecord, type LocalUpload, uuid } from "../ids.ts";
-import { type Cause, continued } from "../log.ts";
+import { type LocalRecord, type LocalUpload, type Seq, uuid } from "../ids.ts";
+import { type Cause, continued, purging } from "../log.ts";
 import { type Id, type Query, shownCopy } from "../question.ts";
-import type { ServerMs } from "../time.ts";
+import type { DeviceMs, ServerMs } from "../time.ts";
 import { ofFile, open, undecided } from "../undecided.ts";
 import { everyUpload, keptUpload } from "../upload.ts";
 
@@ -24,6 +31,9 @@ export interface KeptEdit {
   } | null;
   readonly made: ServerMs;
   readonly before: readonly { readonly id: CommandId; readonly text: string }[];
+  readonly wentAgain: boolean;
+  readonly nowUnknown: boolean;
+  readonly purging: boolean;
 }
 
 export interface KeptFile {
@@ -39,8 +49,9 @@ interface KeptAnswer {
   readonly files: readonly KeptFile[];
 }
 
-function kept(look: Look): KeptAnswer {
+function kept(look: Look, now: DeviceMs): KeptAnswer {
   const edits = look.all<{
+    seq: Seq;
     id: Id;
     library: Id;
     record: Id;
@@ -51,16 +62,25 @@ function kept(look: Look): KeptAnswer {
     why: KeptEdit["why"];
     made: ServerMs;
     base: Id | null;
-    here: number;
+    isLibrary: number;
     continued: number;
+    again: number;
+    loading: number;
+    purging: number;
   }>(
-    `select d.id, d.base, ${continued} as continued, l.uid as library, r.uid as record, r.id as local, d.cell, d.command, d.time as made,
+    `select d.seq, d.id, d.base, ${continued} as continued, l.uid as library, r.uid as record, r.id as local, d.cell, d.command, d.time as made,
+       d.state = 'refused' and d.again = 1 as again,
+       l.state = 'open' and l.shown is null or exists(select 1 from copy c cross join copy s on s.id = l.shown
+         where c.library = l.id and c.epoch > s.epoch and l.state <> 'hidden') as loading,
        (select w.cell from write w where w.edit = d.seq and w.cell is not d.cell) as second,
        case when l.state = 'lost' and d.state in ('waiting', 'aside') then 'lost'
+         when d.state = 'aside' and d.time <= ?1 + l.skew - ?2 then 'expired'
          else coalesce(d.cause, d.state) end as why,
-       r.uid = l.uid or exists(select 1 from entry e where e.copy = l.shown and e.record = r.id) as here
+       r.uid = l.uid as isLibrary, ${purging("d.record")} as purging
      from ${open} cross join record r on r.id = d.record
      where ${undecided} and not ${ofFile} order by d.seq`,
+    now,
+    limits.validMillis,
   );
   const files = look.all<
     Omit<KeptFile, "library" | "attachment"> & { library: Id; attachment: Id }
@@ -83,29 +103,36 @@ function kept(look: Look): KeptAnswer {
   };
   const latest = edits.filter(({ continued }) => continued === 0);
   return {
-    edits: latest.map(({ local, cell, second, here, ...edit }) => {
+    edits: latest.map(({ seq, local, cell, second, isLibrary, loading, purging, ...edit }) => {
       const before = under(edit.base);
+      const first = before.at(-1) ?? edit;
       const library = uuid<LibraryId>(edit.library);
-      const copy = here === 1 ? shownCopy(look, library) : undefined;
-      const serverOf = (name: string | null, isWaitingShown = true) =>
-        copy === undefined || name === null
+      const copy = loading === 0 ? shownCopy(look, library) : undefined;
+      const life = copy && cellsOf(look, copy, local, false).cell<boolean>("purged");
+      const isHere = isLibrary === 1 || (life?.text === "here" && life.value === false);
+      const serverOf = (name: string | null, isPendingShown = true) =>
+        copy === undefined || !isHere || name === null
           ? null
-          : cellsOf(look, copy, local, isWaitingShown).cell(name);
+          : cellsOf(look, copy, local, isPendingShown, seq).cell(name);
       const entry = look.one<{ kind: Kind; title: string; parent: Id | null }>(
         `select e.kind, coalesce(e.title, '') as title, p.uid as parent
          from entry e left join record p on p.id = e.parent where e.copy = ? and e.record = ?`,
         copy?.copy ?? null,
         local,
       );
+      const known = [
+        serverOf(cell, false),
+        cell === null ? null : serverOf(second, false),
+      ] as const;
       return {
         id: uuid(edit.id),
         library,
         record: uuid(edit.record),
         command: JSON.parse(edit.command),
-        why: before.at(-1)?.why ?? edit.why,
+        why: first.why,
         server: serverOf(cell),
         second: cell === null ? null : serverOf(second),
-        known: [serverOf(cell, false), cell === null ? null : serverOf(second, false)],
+        known,
         entry:
           entry === undefined ? null : { ...entry, parent: entry.parent && uuid(entry.parent) },
         made: edit.made,
@@ -113,6 +140,9 @@ function kept(look: Look): KeptAnswer {
           id: uuid(id),
           text: JSON.parse(command).text,
         })),
+        wentAgain: first.again === 1,
+        nowUnknown: loading === 1 || known.some((side) => side?.text === "on its way"),
+        purging: purging === 1,
       };
     }),
     files: files.map((file) => ({
@@ -124,6 +154,6 @@ function kept(look: Look): KeptAnswer {
 }
 
 export const query: Query<{ readonly ask: "kept" }, KeptAnswer> = {
-  answer: kept,
+  answer: (look, _, __, { now }) => kept(look, now),
   concerns: (_, { changes, state }) => state || changes.size > 0,
 };

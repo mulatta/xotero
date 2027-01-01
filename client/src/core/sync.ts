@@ -19,6 +19,7 @@ import {
   batch,
   hear,
   meetServer,
+  outlive,
   prune,
   putAside,
   readyAside,
@@ -31,6 +32,7 @@ import {
   type ServerMs,
   type Skew,
   type SteadyMs,
+  dateOf,
   serverTime,
   skewFrom,
 } from "./time.ts";
@@ -278,22 +280,27 @@ export function learn(db: Db, exchange: Exchange, before: Memory, now: Moment): 
       return { memory, signal: null };
     }
     keepTime(tx, library, exchange, exchange.reply.date);
+    const dated = exchange.reply.date === null ? null : dateOf(exchange.reply.date);
+    let learnt: Learnt;
     switch (exchange.to) {
-      case "commands": {
-        const learnt = decided(tx, library, exchange.call, exchange.reply.answer, memory);
+      case "commands":
+        learnt = decided(tx, library, exchange.call, exchange.reply.answer, memory);
         settle(tx, serverNow(tx, library, now));
-        return learnt;
-      }
-      case "changes": {
-        const learnt = read(tx, library, exchange.reply.answer, memory);
+        break;
+      case "changes":
+        learnt = read(tx, library, exchange.reply.answer, memory);
         settle(tx, serverNow(tx, library, now));
-        return learnt;
-      }
+        break;
       case "noteText":
-        return takeText(tx, library, exchange.call.request.params.note, exchange.reply.answer)
+        learnt = takeText(tx, library, exchange.call.request.params.note, exchange.reply.answer)
           ? done()
           : missed(memory, now, { signal: "ask libraries" });
+        break;
     }
+    if (dated !== null) {
+      outlive(tx, library, dated);
+    }
+    return learnt;
   });
 }
 

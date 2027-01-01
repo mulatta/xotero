@@ -12,6 +12,7 @@ import { clean, plainOf } from "../note/tree.ts";
 import type { Copy } from "./copy.ts";
 import type { Project, Tx } from "./db.ts";
 import { type CopyId, type EpochRank, type LocalRecord, type Seq, uuid } from "./ids.ts";
+import { overtaken } from "./log.ts";
 
 export interface CellRow {
   readonly name: string;
@@ -35,6 +36,16 @@ export type WriteRow = {
     }
 );
 
+export interface Over {
+  readonly state: string;
+  readonly again: number;
+  readonly overtaken: number;
+}
+
+export const isOver = ({ state, again, overtaken }: Over): boolean =>
+  state === "applied" ||
+  (overtaken === 0 && (state === "waiting" || (state === "aside" && again === 1)));
+
 export interface ShownCell {
   readonly value: string | null;
   readonly version: CommandId;
@@ -50,7 +61,7 @@ function above(a: Place, b: Place): boolean {
 export function shown(
   cells: readonly CellRow[],
   writes: readonly WriteRow[],
-  rank: EpochRank,
+  { rank, taken }: Pick<Copy, "rank" | "taken">,
 ): ReadonlyMap<string, ShownCell> {
   const found = new Map<string, ShownCell>();
   const places = new Map<string, Place>();
@@ -63,6 +74,13 @@ export function shown(
     return new Map([["purged", purged]]);
   }
   for (const write of writes) {
+    if (write.edit <= taken) {
+      const held = found.get(write.cell);
+      if (write.state === "waiting" && held?.version === write.id) {
+        found.set(write.cell, { ...held, from: "own" });
+      }
+      continue;
+    }
     const place: Place =
       write.state === "waiting"
         ? [Number.POSITIVE_INFINITY, write.edit, 0]
@@ -266,7 +284,8 @@ select c.record, c.name, c.value, c.version, c.number, c.time, c.account
 from json_each(?2) i cross join cell c on c.copy = ?1 and c.record = i.value`;
 
 const WRITES = `
-select w.record, w.edit, w.cell, w.value, e.id, e.state, e.epoch as rank, e.number, e.version
+select w.record, w.edit, w.cell, w.value, e.id, e.state, e.epoch as rank, e.number, e.version, e.again,
+  ${overtaken("e", "w")} as overtaken
 from json_each(?) i cross join write w on w.record = i.value cross join edit e on e.seq = w.edit`;
 
 const ENTRIES = `
@@ -316,11 +335,21 @@ interface RawWrite extends Pick<WriteRow, "edit" | "cell" | "value"> {
   readonly rank: EpochRank | null;
   readonly number: ChangeNumber | null;
   readonly version: Uint8Array | null;
+  readonly again: number;
+  readonly overtaken: number;
 }
 
 type Membership = readonly [record: LocalRecord, name: string, held: boolean];
 
-function withEdits(tx: Tx, copy: Projected, ids: string): [ShownRecord, Membership[]][] {
+interface Edited {
+  readonly record: LocalRecord;
+  readonly kind: string;
+  readonly theirs: readonly RawCell[];
+  readonly mine: readonly RawWrite[];
+  readonly seen: ReadonlyMap<string, ShownCell>;
+}
+
+function editedOn(tx: Tx, copy: Projected, ids: string): Edited[] {
   const records = tx.all<{ record: LocalRecord; kind: string }>(WITH_EDITS, copy.id, ids);
   const chosen = JSON.stringify(records.map(({ record }) => record));
   const cells = Map.groupBy(tx.all<RawCell>(CELLS, copy.id, chosen), ({ record }) => record);
@@ -328,15 +357,22 @@ function withEdits(tx: Tx, copy: Projected, ids: string): [ShownRecord, Membersh
   return records.map(({ record, kind }) => {
     const theirs = cells.get(record) ?? [];
     const mine = writes.get(record) ?? [];
-    const open = mine.filter(({ state }) => state === "waiting" || state === "applied");
+    const open = mine.filter(isOver);
     const seen = shown(
       theirs.map((cell) => ({ ...cell, version: uuid(cell.version) })),
       open.map((write) => {
         const version = write.version && uuid<CommandId>(write.version);
-        return { ...write, id: uuid<CommandId>(write.id), version } as WriteRow;
+        const state = write.state === "aside" ? "waiting" : write.state;
+        return { ...write, state, id: uuid<CommandId>(write.id), version } as WriteRow;
       }),
-      copy.rank,
+      copy,
     );
+    return { record, kind, theirs, mine, seen };
+  });
+}
+
+function withEdits(tx: Tx, copy: Projected, ids: string): [ShownRecord, Membership[]][] {
+  return editedOn(tx, copy, ids).map(({ record, kind, theirs, mine, seen }) => {
     const lives = seen.get("purged")?.value === "false";
     const names = new Set([...theirs.map(({ name }) => name), ...mine.map(({ cell }) => cell)]);
     const members = [...names]
@@ -358,7 +394,7 @@ function withEdits(tx: Tx, copy: Projected, ids: string): [ShownRecord, Membersh
   });
 }
 
-type Projected = Pick<Copy, "id" | "rank" | "bulk">;
+type Projected = Pick<Copy, "id" | "rank" | "bulk" | "taken">;
 
 export function projectOn(tx: Tx, copy: Projected, records: Iterable<LocalRecord>): void {
   const ids = JSON.stringify([...records]);
@@ -399,7 +435,7 @@ export function projectOn(tx: Tx, copy: Projected, records: Iterable<LocalRecord
 }
 
 const COPIES = `
-select c.id, c.epoch as rank, c.bulk
+select c.id, c.epoch as rank, c.bulk, c.taken
 from library l cross join copy c indexed by copy_library on c.library = l.id
 where l.state <> 'lost'
   and l.id in (select r.library from json_each(?) i cross join record r on r.id = i.value)
@@ -414,15 +450,62 @@ export const project: Project = (tx, records) => {
 
 const EDITED = `
 select distinct w.record from edit e indexed by edit_state cross join write w on w.edit = e.seq
-where e.library = (select library from copy where id = ?) and e.state in ('waiting', 'applied')`;
+where e.library = (select library from copy where id = ?)
+  and (e.state in ('waiting', 'applied') or (e.state = 'aside' and e.again = 1))`;
+
+const editedIn = (tx: Tx, copy: CopyId): LocalRecord[] =>
+  tx.all<{ record: LocalRecord }>(EDITED, copy).map(({ record }) => record);
 
 export function projectEdited(tx: Tx, copy: Projected): void {
-  const edited = tx.all<{ record: LocalRecord }>(EDITED, copy.id);
-  projectOn(
-    tx,
-    copy,
-    edited.map(({ record }) => record),
-  );
+  projectOn(tx, copy, editedIn(tx, copy.id));
+}
+
+const OLDER = `
+select s.id, s.epoch as rank, s.bulk, s.taken
+from library cross join copy s on s.id = library.shown
+where s.epoch < ?1 and s.taken_for < ?1`;
+
+const TAKE = `
+insert or replace into cell
+select ?1, t.value ->> 0, t.value ->> 1, t.value ->> 2, unhex(t.value ->> 3, '-'), 0,
+  coalesce(c.account, (select a.id from meta m cross join account a on a.uid = m.value where m.key = 'account')),
+  c.time
+from json_each(?2) t
+  left join cell c on c.copy = ?1 and c.record = t.value ->> 0 and c.name = t.value ->> 1`;
+
+export function takeEdits(tx: Tx, rank: EpochRank): void {
+  for (const copy of tx.all<Projected>(OLDER, rank)) {
+    const edited = editedIn(tx, copy.id);
+    const purged: LocalRecord[] = [];
+    const cells = editedOn(tx, copy, JSON.stringify(edited)).flatMap(({ record, seen }) => {
+      const own = [...seen].filter(([, { from }]) => from === "own");
+      const purge = own.find(([name, { value }]) => name === "purged" && value === "true");
+      if (purge !== undefined) {
+        purged.push(record);
+      }
+      return (purge === undefined ? own : [purge]).map(([name, { value, version }]) => [
+        record,
+        name,
+        value,
+        version,
+      ]);
+    });
+    leaveLists(tx, copy.id, purged);
+    tx.run(
+      "delete from cell where copy = ? and name <> 'purged' and record in (select value from json_each(?))",
+      copy.id,
+      JSON.stringify(purged),
+    );
+    tx.run(TAKE, copy.id, JSON.stringify(cells));
+    tx.run(
+      "update copy set taken = (select coalesce(max(seq), 0) from edit), taken_for = ? where id = ?",
+      rank,
+      copy.id,
+    );
+    for (const record of edited) {
+      tx.touch(record);
+    }
+  }
 }
 
 const MEMBERS = `

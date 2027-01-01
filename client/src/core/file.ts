@@ -83,7 +83,7 @@ export function findUnneeded(tx: Tx): Sha256[] {
     `delete from file_use where exists(
        select 1 from library l cross join cell c on c.copy = l.shown
        where l.id = file_use.library and c.record = file_use.attachment
-         and c.name = 'purged' and c.value = 'true')`,
+         and c.name = 'purged' and c.value = 'true' and c.number > 0)`,
   );
   return digests(
     tx.all<Digest>(

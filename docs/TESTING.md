@@ -134,7 +134,8 @@ To change the schema after a release:
 4. Keep the stored databases of the earlier schemas. A device can still hold any of them.
 5. Write the new number into the tests that name it: `schema()` in `client/src/host/whole.test.ts`,
    `schema` in `client/trial/check.test.ts`, and `killAndOpen` in `client/trial/restore.ts`. In
-   `client/trial/update.ts`, `updated` also names the list of the steps.
+   `client/trial/update.ts`, `updated` also names the list of the steps, and `update.test.ts`
+   fails when it no longer finds it.
 6. Run `npm test`. If `next.ts` no longer fits the tables, change it with them.
 
 `store.ts` writes the table `search` of FTS5 as the shell of SQLite does: its row of the schema
@@ -143,10 +144,31 @@ with `writable_schema`, and its index as the rows of its shadow tables.
 No schema has been released. Until the alpha, change the first step in place and write `1.sql` again
 with the same command. A copy that an earlier build made keeps its number after such a change.
 `migrate` [loads again](DESIGN.md#a-change-of-the-local-schema) a copy with the table `search` of the
-builds before the index of FTS5, and a copy whose table `copy` has no column `cut`.
-`test/migrations/earlier.ts` makes the tables of those builds by hand. `migrations.test.ts` opens
-the stored database with each of them, asks for a list and a search, checks that an edit written
-into its tables counts as waiting, and kills the change at each statement. `whole.test.ts` in
+builds before the index of FTS5, and a copy whose table `copy` has no column `cut`, and changes the
+tables of the edits of a copy without `held` in place. `test/migrations/before-held.sql` is the
+stored database of the builds before `held`, as `store.ts` wrote it then, and
+`test/migrations/earlier.ts` makes the tables of the two older builds on it by hand.
+`migrations.test.ts` opens each of the three, expects the present schema with every row kept, lists
+the libraries through `learn` and expects the waiting edits in the next request, asks for a list and
+a search, checks that an edit written into its tables counts as waiting, and kills the change at
+each statement. The two older ones answer the list and the search with no rows until they are
+loaded, and the one before `held` answers them from the copies that it keeps, which the kill leaves
+whole too. On the database before `held` the applied edits that still have their text go again
+too, because that build had learnt the second epoch without sending them: of two or three edits of
+one title that each took the place of the one before, only the last goes, on the base of the first,
+and the [model server](#the-client-without-a-browser) that holds the first refuses it; a purge goes
+aside behind the trash of its record. One more test gives that database a library whose second copy
+after a restore is half loaded, and names old edits of the device that the copy on the screen no longer
+holds. Right after the update the tags of each item, the count, the filtered list and the targets of a
+rename are those of the copy on the screen. The rename goes to a model server that holds the
+backup, which refuses it for the item whose tag the backup holds in another version. Another test gives
+that database the rows of a waiting edit of a tag under a rename that a page proved, as that build wrote
+them. After the update the rows of `entry` and `member` and the index of the search have to be those that
+the lists get when they are made from nothing, and a rename of the tag at the model server leaves the
+item of the first rename alone. In three more the earlier build began the second copy. The title
+that the user saw last stays on the screen after the restored server refuses it, until that copy is
+shown, when it went again and also when it waited at the update and nothing goes again. A tag that another
+user had added first gets the version of the second answer. `whole.test.ts` in
 `client/src/host` opens such a copy in a tab with an edit that was not sent, waits for the library
 and saves. A copy that an earlier build made before another
 such change is not carried over, and its user signs out and in again or deletes the data of the
@@ -155,7 +177,27 @@ site.
 **The rules.** The modules of `client/src/core` have their tests beside them. The table of the
 [rules of the sync model](#the-sync-model-against-the-server) names a test there for each
 rule of the client. `log.test.ts` kills the owner at each statement of a save and expects
-the state from before. `copy.test.ts` plays twelve random orders of pages, edits, answers
+the state from before. `held.test.ts` holds [what a device holds for a restore](DESIGN.md#what-a-device-holds-for-a-restore):
+the edits that go again under their ids and in their order, the 90 days by the `Date` of an answer of
+the library and not by a correction that the device learned before or by another library, a later edit
+that takes the place of one and of two in a row, the rows of `need` and the waits aside behind a resend, a purge put aside behind one that a copy
+passes over as its screen does, the lost library
+and the library that comes back, the screen [while the second copy loads](DESIGN.md#the-screen-while-the-second-copy-loads)
+and after, a rename against both of its tags, a page of the second
+copy that names an edit of the device, in the record and in the annotations of the reader, a resend
+put aside past the 90 days, one that the restored server answers `expired` and a page then proves, the
+copy of a book whose record id another device made too and whose creation only a page or an answer that
+names it proves, a tag that the user gave up after its resend was put aside, in the count, the
+filtered list and the rename of the tag, a tag that two users added, whose version on the screen follows the last
+outcome, an edit of a refused text of a note, which the device refuses, a tag of the restored server whose old edit the device drops,
+a resend that took the place of an edit and proves by its answer the colour move under that one, before
+the page, and the line of a refused resend: the present value of the restored server, a later
+text of the note that waits beside it, and the reason of the first refusal. Its choices are in
+`frame/decide.test.tsx`, which also opens the screen in the DOM of `client/test/dom.ts`, confirms a
+dismissal after the present value became unknown and asks for a new first click once it is known, and
+asks before one's version takes the place of a text that waits. Two of its tests click on the screen
+of a real log of edits: the saved text that waits stays in the outbox after a cancel and after keeping
+the version of the server, and one's version is not offered on a resend put aside until its answer. `copy.test.ts` plays twelve random orders of pages, edits, answers
 and reloads, and compares the lists after each step with lists that it computes from
 nothing. It and `read.test.ts` read the query plans and fail on a scan that they do not expect.
 `view.test.ts` holds what the search reads of each kind of record, and `read.test.ts` which rows a
@@ -274,16 +316,22 @@ and the digest of the newer file. After the member is back, or after the server'
 the creation goes again, the target holds Rivers with the newer file, and the device has no other
 upload of it.
 
-Two tests repeat a copy after a restore. The server is saved with the book Rivers and its PDF A,
-which this device uploaded, and another member replaces the file with B. The device copies Rivers
-into the personal library. The server applies the creations, and B's upload waits: in one test the
-bucket refuses each post of B until B waits under "Changes to decide", in the other the uploads
-route of the personal library does not answer, so B waits without a cause. The server is then
-restored, and the device loads both libraries again: the group shows A and the personal library has
-no Rivers. The book's number is free, so the repeat reaches its confirmation, and only the upload of
-the PDF under it stops the transaction. It saves nothing, its message says that the earlier copy of
-Rivers waits under "Changes to decide" or that its file still waits to upload, B keeps its upload id
-and digest, and after the next cleanup B can still be read on the device.
+Four tests repeat a copy after a restore, two for each way in which the upload of the PDF waits: in
+one the bucket refuses each post until the file waits under "Changes to decide", in the other the
+uploads route of the target does not answer, so the file waits without a cause. In the first two the
+server is saved with the book Rivers and its PDF A in the group, which this device uploaded, and
+another member replaces the file with B. The device copies Rivers into the personal library, the
+server applies the creations, and B's upload waits. The server is then restored, and the device
+sends the creations of the book and its PDF again, so the personal library has Rivers again while
+the group shows A. The repeat counts Rivers as there already and saves nothing, B keeps its upload
+id and digest, and after the next cleanup B can still be read on the device. In the other two the
+device copies Rivers from the personal library into the group after the server was saved, and the
+restored server no longer lists the member in the group. The device holds both creations with the
+lost group, and the user gives them up under "Changes to decide" and keeps the file. Once the group
+lets the member back in, the book's number is free, so the repeat reaches its confirmation, and only
+the upload of the PDF under it stops the transaction. It saves nothing, its message says that the
+earlier copy of Rivers waits under "Changes to decide" or that its file still waits to upload, and
+the upload keeps its id and digest.
 
 A standalone PDF copied into a group offline, whose creation the user gives up under "Changes to
 decide" after the group removed the member, keeps its upload. The group lets the member back in
@@ -326,23 +374,85 @@ permanently through the client against this server, with a change of another dev
 the deletion. `core/whole.test.ts` also stores quotations into a note, and stores none when another
 device moved the file or trashed or moved the note, or when the text of the note is not on the
 device yet. `host/whole.test.ts` sends a quotation again after one that stored nothing.
+After a restore `core/whole.test.ts` purges a note and a family whose creations go again, and reads
+the screen between the first page of the second copy and the answer of the commands. It also refuses
+an edit that took the place of two when the backup holds the first, and expires the lost creation of
+a collection before the page that names it proves it.
+`held.test.ts` reads the screen between the pages of the second copy. What the user saw last stays there
+when the server applies a draft and refuses the text that had taken its place, when it refuses an edit
+that the device had not yet sent before the restore, when an edit goes aside, passes its 90 days or is
+given up, and when a third epoch refuses what the user wrote between the two restores. An edit that the user
+makes meanwhile shows at once. An edit that only the second copy names,
+because a later edit took its place or because it is older than 90 days, shows in no reader and no list
+until the copy is shown, and a rename made meanwhile that a page proves keeps both of its tags until
+then. Two tests
+join readers that take their parts from different places. A paper goes to another library with the text
+and the trash of its note from one copy, and the life of a record is the one that the list shows while
+the copy of a third epoch names a purge that the second epoch refused. `host/copying.test.ts` copies a
+note to a group while the second copy loads. The server has applied an older text of the note again and
+refused the later one, from which the user had taken out a name, and the group gets the later one. In a second
+test the device attached a file before the restore, and that edit does not go again. The user writes a name into
+the note and takes it out again while the lists go on, the server refuses both texts, and the group gets the text
+from before them.
 `client/test/schedule.ts` purges single records only. It runs two
 devices of two accounts against the model server, in a random order that a seed fixes. It loses, repeats and reorders messages, kills a device at any
-statement, cuts pages short, moves the clocks and restores the server. It also brings a device
+statement, cuts pages short, moves the clocks and restores the server. The restored server may
+answer `400`, `413` or `500` to an edit that the backup lacks, so an edit that goes again is also
+put aside. It also brings a device
 to the schema of `next.ts`, with kills inside the migration. After each step it
 checks these points:
 
 - No saved edit is gone, and the list of kept edits is complete.
 - The server decided no edit before one that it builds on.
 - The copy holds what the server has up to its cursor.
-- The screens and the lists show what they should.
+- The screens and the lists show what they should, and the rows of `member` of the copy on the screen
+  are the tags, collections and links that its records show.
 - The device knows the time of the server after each answer.
 - Each file that the user chose is attached, is on the disk, or gave way to a later choice.
 
 The model has a bucket too. It loses posts and objects, refuses some, and forgets uploads.
 
-In the end all devices have to equal the server. `npm test` plays 24 schedules, and then
-more until every fate of an edit was reached. `VITE_SEEDS` sets the number and `VITE_SEED`
+After a restore the screens follow [what a device holds](DESIGN.md#after-a-restore). When a device learns
+a newer epoch, the judge keeps the cells that it expected on the screen after the step before. Until the
+second copy is shown it expects these and, over them, only edits that the device has saved since. Later
+an edit that went again shows also while it is put aside, and a waiting edit does not show over a later
+edit of the same cell that is applied. The judge takes the cells of that later edit from what it does, so a
+purge counts for the cell `purged` and a creation for each of its cells. It never expects a value of a
+copy that still loads. When no second copy loads, no cell may show less than a number that the device knew
+of it, unless its record is purged.
+The screen also has to name the version of the last outcome of each edit that it had taken in: the judge keeps the
+versions that the outcomes named before the restore, and finds the edit of a cell by them and not by the version on the screen
+alone.
+Random steps seldom reach a second copy that holds another value than the screen, so each schedule ends
+with three orders that are made for it. In the first a device writes a title and a tag, the server is saved,
+the device writes both again, and the server is restored. The restored server refuses the later two, which
+took the place of the first, and the device reads the second copy one entry at a time. In the second the
+backup holds a title of one device, and the other device writes a title on it. Then the server is restored,
+the first device writes the title again, and the same backup is restored once more. An edit that goes again on a wrong base then
+replaces a title that its user had not seen. In the third the backup holds a tag and a file of the first
+device. The other device writes the title and takes the tag off, both put the tag on again, and the server is
+restored. The first device then gets the version of the backup for its tag, writes a title that the server
+refuses, with a list in between, and takes the tag off. The test fails when no schedule reaches a second copy that holds an edit
+of the device which the screen does not show, an edit that went again and is applied without showing,
+one that is refused and stays on the screen, or one whose new outcome names another version than the last.
+
+The judge of a write that went again takes what its user saw from the first edit whose place
+it took. It finds those edits in the decisions of the server and not in the request: the edit that
+went out took the place of the one that its user saw when the server had applied it under its own id
+before the restore, and the earlier one is applied on the device. Only an edit of the same device that sets
+one cell can have taken a place, so an edit of another device on the same base does not excuse a write. When the earlier one is 90 days old, an answer
+may have ended its row of `held` first, and the judge takes either sight. It does so too when yet another
+edit had taken the place of the earlier one: that row ended then, and a restored server can have refused
+the other edit since. The same history gives the
+base on which a later edit of one cell went out, and where it allows two, the one of the request. An
+open or expired edit fails the judge when such an edit, applied in the newest epoch under its own id,
+went out on it.
+
+In the end all devices have to equal the server, except for the cells of an edit that went again, is
+still put aside and is older than 90 days, because no answer of the library has dated it yet. The
+other cells of its record have to equal the server too. `npm test` plays 24
+schedules, and then more until every fate of an edit was reached, also each state of an edit that
+went again. `VITE_SEEDS` sets the number and `VITE_SEED`
 the first one:
 
 ```sh
@@ -562,6 +672,7 @@ file. For the other checks:
 | a unit test of the client | `client` |
 | the source of the client | `client`, `client-trial`, every trial, `demo` and `nixos-client` |
 | `tickets.qnt`, `uploads.qnt` or `uploads_test.qnt` | [the check of the model](#upload-and-write-checks) and `integration` |
+| `held_file.qnt` | `quint-held-file` |
 | `sync.qnt` | the six checks `quint-sync-*` and `integration` |
 | `sync_test.qnt` | `quint-sync-tests` and `integration` |
 | `sync_variants.qnt` | `quint-sync-variants` |
@@ -923,7 +1034,7 @@ the model can switch one rule off. `rules.rs` holds a table with every field.
 A rule of the server names the integration tests that are there to fail when
 the server drops the rule. A rule of the client names tests of
 `client/src/core` in the same way, by their file, their group and their title. The
-table has 25 rules of the server and 31 of the client.
+table has 25 rules of the server and 42 of the client.
 
 Two things hold `numberUnderLock` in the server: the lock on the row of the
 library, and the turn that a request takes before it opens a transaction.
@@ -1624,7 +1735,9 @@ another course of events, which [`restore.ts`](../client/trial/restore.ts) holds
 because `xotero restored` reads the bucket. The editors work all the time, and the proxy goes on with
 its faults.
 
-1. `pg_dump` makes a backup while the server runs. The edits go on.
+1. `pg_dump` makes a backup while the server runs. The edits go on. The program has added an item
+   before it, and one device sets the title of that item right after it, on the version of the
+   creation, and has the answer `applied` before anything else happens. No editor touches the item.
 2. One device goes offline and its outbox fills. A second proxy keeps back answers of the
    server to the other two: to edits, to a request for changes, and with the text of a note above
    64 KiB. The program then adds an item itself, so the device has a change to ask for.
@@ -1647,9 +1760,19 @@ device whose `state` says that the client is too old, or after the device has as
 With each third seed the step also drops the copies.
 
 `check.ts` gets the log of the old history from the server. It decides for each saved edit as in the trial above, or finds that the
-server acknowledged it after the backup. Such an edit has to be `applied` in the old epoch on its device
-and has to be in the lost part of the log. At the end the copies equal the server. The program prints how many
-edits were applied, were lost with the backup and were sent in both epochs.
+server acknowledged it after the backup. Such an edit has to be in the lost part of the log, and its device
+has to have sent it again and have the decision of the restored server, so a change that the backup lacks is
+on the server again after the devices log in. Only two such edits may stay `applied` in the old epoch: one
+whose place a later edit of the device took, which names it as its base, writes the same cell and went
+again for both, and an `attachment.set_file`, whose file goes again with the
+[repair of files after a restore](DESIGN.md#files) and not yet. The decision of the restored server may
+be a refusal, because another device can have changed the cell. The title of step 1 cannot meet one, so
+its value has to be on the server at the end: its answer `applied` came on the wire in the old epoch, its
+outcome is in the lost part of the log, its device holds it as an edit that went again, and the cell of
+the server that the lost part of the log names for it has its version and the same value. At the end the
+copies equal the server. The
+program prints how many edits were applied, were lost with the backup, were sent in both epochs, were
+decided again and were applied again.
 
 The editors attach files too, and `check.ts` decides for each file in the same way. A file is
 lost with the backup only if the lost part of the log has the write of this file to this
@@ -3099,12 +3222,14 @@ only a failing exit status. The [upload model](../spec/uploads.qnt) keeps
 21 such faulty variants, one for each rule of the design, and the check
 requires the named violation from each.
 
-[`quint.nix`](../nix/checks/quint.nix) has one check for the upload model, one for the ticket model, and six for the sync model:
+[`quint.nix`](../nix/checks/quint.nix) has one check for the upload model, one for the ticket model, one for the
+file of an edit that goes again after a restore, and six for the sync model:
 
 | Check | Reads | Does |
 | --- | --- | --- |
 | `quint-uploads` | `uploads.qnt`, `uploads_test.qnt` | the traces, the instances and the variants of the upload model |
 | `quint-tickets` | `tickets.qnt` | the instances and the variants of the ticket model |
+| `quint-held-file` | `held_file.qnt` | the traces, the instance and the variants of the held file |
 | `quint-sync-tests` | `sync.qnt`, `sync_test.qnt` | the traces of the sync model |
 | `quint-sync-edits` | `sync.qnt`, its modules of `sync_instances.qnt` | the instances with edits alone |
 | `quint-sync-restores` | the same | the instances with a restore or a ticket, and the one with every use |
@@ -3126,8 +3251,8 @@ A group has three lists, and a module can be in more than one.
   after a restore, and not at `init`. The trace `reachesRestoredTest` of that module shows that the model
   reaches this state. `--init=forgotten` and `reachesForgottenTest` do the same for `syncRenameForgotten`.
 
-[ADR 1002](adr/1002-commands-and-change-feed.md#verification) names the 26 instances that are searched and
-the ten that are only sampled. `syncRename`, the instance with the rename of a tag, is searched too, in a
+[ADR 1002](adr/1002-commands-and-change-feed.md#verification) names the 38 instances that are searched and
+the twelve that are only sampled. `syncRename`, the instance with the rename of a tag, is searched too, in a
 check of its own, so that its search adds to no other check. It has one edit for each client.
 `syncRenameExpires` has two for each and lets a command expire, and the same check samples it with 5,000
 runs. A search of two edits for the second client alone did not end. No sampled run reaches a rename that
@@ -3146,6 +3271,135 @@ variant and holds two orders whose last state shows no fault: an edit that write
 rename wrote, and a rename that is applied and writes nothing. The witness `renameWroteEqual` is noted at
 the decision too.
 
+The commands that [go again after a restore](API.md#commands-that-go-again) have twelve instances in the
+group of the restores, and `noSilentLoss` is in the list of every instance. It reads the decisions of the
+server and not the log of the client: for each command that the server applied and whose history it lost,
+a client that knows the epoch of the server holds the command with the text that the server had applied,
+as waiting, refused or expired, or gave it up beside a value that the server of that epoch has, with its
+text. A command whose place a later one took needs that later one in the decisions of the server: the same
+client, the same cell, the first one as its base, and a write. So a client that drops the row of a held
+command, clears the text of a refused one, covers a command with an unrelated one, or offers to give a text
+up beside a large note whose text has not come breaks it. A cleared text is empty, and the variant that clears the text of a
+refused resend has the texts x and y, so that a cleared text differs from both.
+
+`syncResendAfterRestore` is searched from the state right after a restore that lost an applied write of
+client a, with one edit for client b, and `reachesRestoredTest` shows that the model reaches that state.
+`syncResendPurge` has an edit and the purge that names its version, and `syncResendCreation` a creation
+and an edit of its record that can go aside after the restore. `syncResendSplit` has an edit of a child and
+the purge of the family with requests that fail alone, and the purge names the version of the child only in
+its digest. Its traces put the edit aside after the restore and show the purge going with it, with both
+records purged on the screen while the purge waits and after its answer, put the purge
+aside before the restore and show it waiting for the edit afterwards, and put both aside before the restore
+while a page proves the purge, which then goes aside behind the edit. `syncResendRename` has a tag added,
+renamed on that edit and added again offline on the version of the rename, with a restore. Its trace
+`renameWaitsTest` puts the first edit aside before the restore while a page proves the rename, and shows
+the last edit, which was in the outbox, waiting behind the rename that goes again, all three applied in
+their order and both names on the item. In `renameStaysWholeTest` the client renames the tag while its second
+copy loads, the answer is lost and the other client puts the old name back, so the first page of the second
+copy holds one cell of the
+rename and proves it. The screen shows both cells of the rename until the second copy is shown. A search
+with the edits of one client did not end at six million states, so the instance is only tested.
+`syncResendLost` has a list
+that leaves the library out after the restore and a later one that names it again. Its trace tries to send
+while the library is left out and shows the command kept, not sent, and then applied.
+`syncResendDecide` has two edits of a large note with the backup between them, so that the second goes again
+on the first base and is refused before the first page of the second copy. The first holds no text by then.
+Its trace shows that the user can keep the version of the server only once the second copy is shown and the
+client has asked for the text. `syncResendDraft` has a draft of client a, a revision of client b, a final
+text of a on that revision and an edit of b in a second cell, all in the backup, so that the second copy comes
+in two pages. Its traces put the draft aside after the restore and show the final text on the screen once its
+answer or a page proves it, before the second copy is shown, between its pages and after. In
+`draftBetweenPagesTest` the kept answer of the draft comes first, and the first page proves the final text.
+`syncResendEqual` has the same draft and revision, and both clients fix the same typo in the revision. The fix
+of b comes first, so the final text of a is applied with the version of b. Its trace shows that version on
+the screen and not the draft, before and after the second copy is shown. `syncResendCovered` has the draft,
+the revision and the final text of a large note in the backup, and a correction of a on the final text after
+it, so the correction takes the place of the final text and goes again on the revision. Two of its traces
+put the draft aside, let the restored server refuse the correction before and after the page that names
+the final text, and show the correction until the second copy is shown, then the final text, without its
+text until
+the client asked for it, and not the draft. An edit on the final text is not refused on the device, and the
+draft goes again and is applied. In `coveredAnsweredFirstTest` the batch fits and its answer comes before
+any page. The server has the draft as applied and refuses the correction, and the screen shows the
+correction until the second copy is shown. In `noteOnRefusedTest` the user then edits that correction. The
+device refuses the edit, because its base is a refused text of a note, and sends nothing. The correction stays
+on the screen. `nothingDropped` compares the text
+of an applied command too, so `keptAndSentAgainTest` breaks it when the kept answer clears the text of the
+log. `syncResendBehind` has an edit of each of two cells in the backup and a later edit that took the place
+of the first one, so the second copy comes in two pages and the first page names a command that holds no
+text. One of its traces shows the first copy between the pages and that command once the second copy is shown. In
+`editOnRefusedTest` the user edits the refused value on the screen, which is no text of a note. The edit shows
+at once, and when the server refuses it, the refused value shows again.
+`screenStays`, which is in the list of every instance, holds the client to that. While the second copy
+loads, each cell shows the version that it showed when the client learned the epoch, unless a later command
+of the client writes it.
+These ten are searched. `syncResendConflict` has one edit for each client and a restore. Its search was
+stopped after 6.6 million states, so it is sampled with 5,000 runs, and its three traces show a write that
+goes again and is applied, one whose outcome the backup kept, and one that the other client wrote over
+first. `purgedChildStaysTest` in `syncEverything` has a child that one client
+created and the other purged with its parent, and shows the child purged on the first client while its
+creation goes again. `decideWaitsForTextTest` there takes the order of `sentAgainRefusedTest` with a large
+note of the other client, and shows that the user can keep the version of the server only once its text
+has come.
+
+Thirteen variants drop one rule each in an instance of the resend. `syncNoResend` sends nothing again and
+breaks `noSilentLoss`. `syncResendLast` sends the held commands after the others, and `syncResendAlone` and
+`syncResendPurgeAlone` add no `need` for them, and the three break `inOrder`: the second one with a
+creation, the third one with a purge that goes on while the edit of the child whose version it names is
+aside. `syncStoresRecordOnly` stores the versions of the record that a purge names and not those of the
+child, and breaks `inOrder` in the same way. The client of the model rebuilds the rows of `need` from the
+versions that it stored, the variable `stored`, as the client does, and not from the versions that a command
+names, so these two break only through their rules, and a client that clears the version of the child from
+`stored` after the answer of the purge fails `splitAgainTest`. The server reads the digest, `saw`, which
+`needs` also reads for `inOrder`. `syncResendUnsent` lets a new edit replace a held command and breaks `nothingDropped`.
+`syncResendHidden` hides the values of a held command that went aside, and `syncDraftShows` shows a draft
+over the final text that the server applied, and both break `ownWritesStay`. It reads the answers and the
+log, so that a final text applied with the version of another client counts too, and it fails when the last
+command of the client on a cell waits to go again and the second copy, once shown, hides it. `syncCoverRefused` lets a
+refused command take the place of an applied one, `syncLostEndsHeld` ends the held commands of a library that
+the list leaves out, `syncDecideBlind` lets the user keep the version of the server beside the copy of the
+older epoch or a note without its text, and `syncResendDropsRefused` keeps a refused resend as refused and
+clears its text. These four break `noSilentLoss`, the last one only through the comparison of the text.
+`syncResendShows` lets the commands that go again, and those that a page of the copy behind the screen
+names, stand over the first copy, and breaks `screenStays`.
+
+[`held_file.qnt`](../spec/held_file.qnt) has the bytes of an `attachment.set_file` that goes again: the upload
+that names them, a start of the client, the loss of the library, the kept answer and the page as the first
+proof, the check of the attachment, the new edit, a second restore and the file that the server serves. The
+cell holds a file with a digest, a size, a name and a content type, so another user can rename the same bytes.
+It is a model of its own, because the sync model has no room left under the limit of Apalache. Every module of
+a file adds its own table to the JSON that Apalache takes, so `quint-held-file` cuts each module out with
+`heldFile` alone. It runs the thirteen traces and searches `heldFileAll`, which starts from each of five
+backups with or without the bytes, and from the backup that lacks the edit with or without the same file on
+another attachment of the library, for `fileKept` and `noOverwrite`. `renamedTest` has a backup in which
+another user gave the file of the device another name and content type, and the bucket lost the bytes. It
+shows the file readable again under the other name and type. `foldedTest` has an edit that took the place of
+two earlier ones and goes again with the value that the backup holds without its bytes, and shows the
+`conflict` leading to the check and the file readable again. `lackedAgainTest` follows `lackedTest` through a
+second restore that keeps the new edit and loses the bytes, and the kept answer leads to the check and a third
+edit. `keptBytesTest` restores with all the bytes, and the check ends the upload. In `lackedTest` and
+`elsewhereTest` the second copy is shown before the edit goes again, and in `elsewhereTest` the check ends the
+upload on that copy, because the server took the bytes from another attachment. `lostLibraryTest` restores a
+group to before the user joined and attached the file, and the upload waits with the library. `givenUpTest`
+gives the refused file up. `refusedNamedTest` has another user set the same bytes under another name after the
+restore. The edit is refused, and the server serves the bytes. The refused name goes to the user, which a test
+of the client has to show, because the model has no list of changes to decide. Seven variants each drop one
+rule: `heldFileNoReopen` names the bytes by no upload, `heldFileProofEndsUpload` ends the upload at the first
+proof, as for any edit, `heldFileWholeValue` compares the whole value of the cell, so a new name ends the
+upload, `heldFileDropsRefused` ends it when the new edit or the upload is refused, and `heldFileCrossedEnds`
+leads only the edit that went again at the first restore to the check, and the five break `fileKept`.
+`heldFileAnyCell` asks only the server and sets the file of the device over the lost file of another user, and
+`heldFileOwnName` sends the name and the type of the device in the new edit, and both break `noOverwrite`,
+which also counts a name or a type of another user. The base of the new edit has no variant: on the first base
+it is refused, which the user sees, and the traces `keptAnswerTest` and `pageFirstTest` fail. Nor has the check
+after a `conflict`: without it the user decides a file that the server could take again, no property breaks,
+and `foldedTest` fails. The base that a command takes over from the first one whose place it took has no
+variant: with its own base the command is refused, which the user sees, and no property breaks.
+
+`syncOneCopy` empties the copy on the screen at a new epoch in place of loading a second one, and breaks
+`screenStays`. `rebuild_test` shows a second copy too early and reads the copy and not the screen, because
+the write that this copy lacks goes again and shows over it.
+
 The client of the model follows [the rule for a lost answer](API.md#a-lost-answer), and the traces of
 `rename_test` and `rename_outbox_test` hold it. A page proves a waiting or an expired rename by either cell,
 and it gives the number of the cell that it carries. A later command that sets one cell, names the rename as
@@ -3158,9 +3412,10 @@ refused. A client that sent the version of that page breaks `noLostUpdate` in th
 `renameFromOldDialogOldNameTest` does the same for the old name, which another client took off and put back,
 and a client that sent the version of the page for the old name breaks `noLostUpdate` there.
 `renameRefusalLostTest` holds that a stored refusal ends the wait of a rename whose answer was lost.
-`ownWritesStay` holds the client to a value whose answer named its number. On a cell older than an applied
-rename, `noLostUpdate`, `nameStays` and `nothingDropped` hold instead, and the traces that show such a cell
-end with an edit of it in a conflict or in an equal value. No edit takes the place of an unsent rename. A
+`ownWritesStay` holds the client to a value whose answer named its number, and holds that a waiting command
+of the client never shows over a later version of its own that an answer or the copy of its epoch holds.
+On a cell older than an applied rename, `noLostUpdate`, `nameStays` and `nothingDropped` hold instead, and
+the traces that show such a cell end with an edit of it in a conflict or in an equal value. No edit takes the place of an unsent rename. A
 rename goes aside with a command that it names for either cell, and the device refuses a rename that names,
 for either cell, a command which was put aside or another version than an unsent edit of that cell.
 
@@ -3240,6 +3495,7 @@ The flake registers these checks on x86_64-linux:
 - `checks.x86_64-linux.nixos-install-config`
 - `checks.x86_64-linux.nixos-operations`
 - `checks.x86_64-linux.nixos-translation`
+- `checks.x86_64-linux.quint-held-file`
 - `checks.x86_64-linux.quint-sync-edits`
 - `checks.x86_64-linux.quint-sync-families`
 - `checks.x86_64-linux.quint-sync-renames`

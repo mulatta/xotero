@@ -46,6 +46,7 @@ import {
 } from "./view.ts";
 
 const rank = (n: number) => n as EpochRank;
+const over = (epoch: number, taken = 0) => ({ rank: rank(epoch), taken: taken as Seq });
 const cell = (name: string, value: string | null, n: number): CellRow => ({
   name,
   value,
@@ -78,7 +79,7 @@ const applied = (
 
 describe("a cell shows", () => {
   const title = (cells: CellRow[], writes: WriteRow[], at = 1) =>
-    shown(cells, writes, rank(at)).get("title");
+    shown(cells, writes, over(at)).get("title");
 
   test("the value of the copy, with its version as the base", () => {
     expect(title([cell("title", '"theirs"', 5)], [])).toEqual({
@@ -158,7 +159,7 @@ describe("a cell shows", () => {
   test("nothing beside the purge of its record", () => {
     const cells = [cell("purged", "true", 9), cell("title", '"theirs"', 5)];
     const writes = [waiting("title", '"mine"', 1), applied("date", '"2026"', 2, 99)];
-    expect([...shown(cells, writes, rank(1))]).toEqual([
+    expect([...shown(cells, writes, over(1))]).toEqual([
       ["purged", { value: "true", version: commandId(9), from: "server" }],
     ]);
   });
@@ -941,7 +942,7 @@ describe("the end of a first load", () => {
       if (bulk === 1) {
         expect(entries(db, on).map((row) => row["listed"])).toEqual([0, 0, 0]);
         expect(members(db, on)).toEqual([]);
-        db.change((tx) => finish(tx, { id: on, rank: rank(1), bulk: true }));
+        db.change((tx) => finish(tx, { id: on, ...over(1), bulk: true }));
       }
       expect(db.look((look) => look.one("select bulk from copy"))).toEqual({ bulk: 0 });
       return [entries(db, on), found(db, on), members(db, on)];

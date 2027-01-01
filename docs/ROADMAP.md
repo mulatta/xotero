@@ -23,9 +23,10 @@ The owner accepted the series on 2026-12-18, after the [gate](#gate-prototype), 
 - An edit that the client reported as saved is never lost silently. It is applied, or
   the user sees why not and still has the text. Three exceptions are stated: a
   [restore](adr/1008-restore-across-database-bucket-and-clients.md#consequences) loses
-  what came after the backup, a browser can delete its storage, against which the client
-  asks for protection and warns, and a user can have the copy on a lost device
-  [deleted](adr/1005-accounts-and-devices.md#decision) with what it had not sent.
+  what came after the backup and no device holds any more, a browser can delete its
+  storage, against which the client asks for protection and warns, and a user can have the
+  copy on a lost device [deleted](adr/1005-accounts-and-devices.md#decision) with what it
+  had not sent.
 - Nobody's change is overwritten by someone who had not seen it.
 - On a remembered device the client lists, searches and edits without a connection.
 - The server's work stays within a total of memory that the operator sets.
@@ -390,6 +391,9 @@ accepted.
   1.0.
 - P2. The Quint check of all models takes about 25 minutes. A change of one model checks
   that model alone.
+- P2. After a restore, a PDF whose text the backup lacks can stay out of the full-text search
+  until later work. Its files and edits are not lost. The search is a lookup, and words that it
+  misses lose no stored data, so this can wait.
 
 ## Decision log
 
@@ -592,3 +596,17 @@ Decisions below that are not listed as replaced stay in force.
   deployment of 2026-12-23. [ADR 1010](adr/1010-a-library-gets-files-only-from-itself.md)
   proposes the design.
 - A duplicate of an item and a copy of items into another library come before alpha.
+- After a restore, a device sends again each edit that the server had applied for it and that
+  it still holds, under its id and in its place among its edits. A device holds its own
+  edits for 90 days, and an edit whose place a later edit of the same cell took goes with
+  that one. The restored server decides them like any other command.
+  [ADR 1008](adr/1008-restore-across-database-bucket-and-clients.md#commands-that-go-again)
+  has the rule.
+
+#### Decided on 2026-12-31
+
+- The words of a PDF after a restore are later work. The edits and the files that go again come
+  first.
+- The API gets no route or key that says whether the server keeps the text of a PDF.
+- Every restore sends the held edits again. An operator who wants the edits of one device gone
+  clears that device first.

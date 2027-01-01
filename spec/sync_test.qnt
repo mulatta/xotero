@@ -116,6 +116,8 @@ module sync_test {
       .then(deliver("a"))
       .expect(server.cells.get("f").version == 11 and stateOf("a", 11) == "applied" and nothingDropped)
 
+  // The restore gives the number of the first write of b to its second write, which goes
+  // again in the place of the first. An edit of a on the first one is refused.
   run sameNumberAfterRestoreTest =
     init
       .then(save)
@@ -123,9 +125,11 @@ module sync_test {
       .then(deliver("b"))
       .then(pullAll("a"))
       .then(write("a", { version: 21, text: "", at: 1 }))
+      .then(write("b", { version: 21, text: "", at: 1 }))
+      .then(deliver("b"))
       .then(restore(false))
       .then(reset("b"))
-      .then(write("b", NOTHING))
+      .expect(stateOf("b", 21) == "covered" and logs.get("b").nth(1).base == 0)
       .then(deliver("b"))
       .then(reset("a"))
       .then(deliver("a"))
@@ -133,6 +137,7 @@ module sync_test {
         server.cells.get("f") == { version: 22, text: "", at: 1 },
         stateOf("a", 11) == "refused",
         noLostUpdate,
+        noSilentLoss,
       })
 
   run firstCopyStaysWhileRebuildingTest =
@@ -148,7 +153,8 @@ module sync_test {
       .then(deliver("b"))
       .expect(server.cells.get("f").version == 21 and ownWritesStay)
 
-  // Two restores with an edit between them: the second one takes that edit away.
+  // Two restores with an edit between them: the second one takes that edit away, and
+  // the client sends it again.
   run editBetweenRestoresTest =
     init
       .then(save)
@@ -161,9 +167,10 @@ module sync_test {
       .expect(editBetweenRestores and server.epoch == 2 and server.head == 0)
       .then(reset("a"))
       .then(reset("b"))
+      .then(deliver("a"))
       .then(pullAll("a"))
       .then(pullAll("b"))
-      .expect(settled and stateOf("a", 11) == "applied" and nothingDropped)
+      .expect(settled and stateOf("a", 11) == "applied" and server.cells.get("f").version == 11 and nothingDropped and noSilentLoss)
 }
 
 // An equal value is applied and writes nothing. The answer names the version of the
@@ -250,11 +257,11 @@ module rebuild_test {
       .expect(and {
         copies.get("a").cursor == 2,
         copies.get("a").shadow.get("f") == NOTHING,
-        view(copies.get("a"), logs.get("a"), "f").version == 11,
+        saved(copies.get("a"), "f").version == 11,
         ownWritesStay,
       })
       .then(pullAll("a"))
-      .expect(not(rebuilding(copies.get("a"))) and view(copies.get("a"), logs.get("a"), "f").version == 22 and ownWritesStay)
+      .expect(not(rebuilding(copies.get("a"))) and saved(copies.get("a"), "f").version == 22 and ownWritesStay)
 }
 
 module rebuildTestMoves {

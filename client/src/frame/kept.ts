@@ -13,7 +13,20 @@ export interface Line {
   readonly what: string;
   readonly mine: string;
   readonly now: string | null;
-  readonly note: { readonly mine: string; readonly now: string | null } | null;
+  readonly note: {
+    readonly mine: string;
+    readonly now: string | null;
+    readonly waits: string | null;
+  } | null;
+}
+
+const isWaitingOn = (shown: Cell<unknown> | null, present: Cell<unknown> | null) =>
+  shown?.text === "here" && present?.text === "here" && shown.base.version !== present.base.version;
+
+export function waitingOn({ server, second, known }: KeptEdit): string | null {
+  const later = [isWaitingOn(server, known[0]) && server, isWaitingOn(second, known[1]) && second];
+  const versions = later.map((cell) => (cell && cell.text === "here" ? cell.base.version : null));
+  return versions.some((version) => version !== null) ? versions.map(String).join(" ") : null;
 }
 
 const TITLE = 80;
@@ -81,7 +94,7 @@ export function lineOf({ command, server, second, known, entry }: KeptEdit, name
       : entry === null && command.type.startsWith("annotation.")
         ? decide.unknownAnnotation
         : titled(entry?.title);
-  const present = server?.text === "here" ? server.value : undefined;
+  const present = known[0]?.text === "here" ? known[0].value : undefined;
   const sideOf = (
     shownCell: Cell<unknown> | null,
     knownCell: Cell<unknown> | null,
@@ -101,8 +114,8 @@ export function lineOf({ command, server, second, known, entry }: KeptEdit, name
       ? null
       : values.each(spaced(tag), first, spaced(to), then);
   };
-  const flag = (isSet: unknown, yes: string, no: string) =>
-    present === undefined ? null : isSet === true ? yes : no;
+  const nowOf = (shown: (value: unknown) => string) => sideOf(server, known[0], shown);
+  const flag = (yes: string, no: string) => nowOf((isSet) => (isSet === true ? yes : no));
   const flagOf = (isSet: unknown) => (isSet === true ? values.there : values.notThere);
   const label = (field: string) =>
     (fields as Record<string, string>)[field] ??
@@ -118,7 +131,7 @@ export function lineOf({ command, server, second, known, entry }: KeptEdit, name
     plainLine(
       what.field(label(name), named),
       shownOf(name, value),
-      present === undefined ? null : shownOf(name, present),
+      nowOf((shown) => shownOf(name, shown)),
     );
   const colour = (value: unknown, known: Readonly<Record<string, string>>, none: string) =>
     typeof value === "string" ? (known[value.toLowerCase()] ?? value) : none;
@@ -135,18 +148,24 @@ export function lineOf({ command, server, second, known, entry }: KeptEdit, name
         return plainLine(about, values.place, present === undefined ? null : values.placeNow);
       }
       return command.field === "color"
-        ? plainLine(about, ofMark(command.value), present === undefined ? null : ofMark(present))
+        ? plainLine(about, ofMark(command.value), nowOf(ofMark))
         : field(command.field, command.value);
     }
     case "note.set_text": {
-      const now = typeof present === "string" ? present : present === null ? "" : null;
-      return { what: what.text(named), mine: command.text, now, note: { mine: command.text, now } };
+      const text = typeof present === "string" ? present : present === null ? "" : null;
+      const later = isWaitingOn(server, known[0]) && server?.text === "here" ? server.value : null;
+      return {
+        what: what.text(named),
+        mine: command.text,
+        now: text,
+        note: { mine: command.text, now: text, waits: typeof later === "string" ? later : null },
+      };
     }
     case "item.tag":
       return plainLine(
         what.tag(plain(command.tag, TITLE), named),
         command.present ? values.added : values.removed,
-        sideOf(server, known[0], flagOf),
+        nowOf(flagOf),
       );
     case "item.retag": {
       const [tag, to] = [spaced(command.tag), spaced(command.to)];
@@ -160,7 +179,7 @@ export function lineOf({ command, server, second, known, entry }: KeptEdit, name
       return plainLine(
         what.collect(named, other(command.collection)),
         command.present ? values.added : values.removed,
-        flag(present, values.there, values.notThere),
+        flag(values.there, values.notThere),
       );
     case "item.link": {
       const [low, high] =
@@ -170,32 +189,24 @@ export function lineOf({ command, server, second, known, entry }: KeptEdit, name
       return plainLine(
         what.link(entry === null ? other(low) : named, other(high)),
         command.present ? values.added : values.removed,
-        flag(present, values.there, values.notThere),
+        flag(values.there, values.notThere),
       );
     }
     case "record.trash":
       return plainLine(
         what.trash(named),
         command.trashed ? values.trashed : values.notTrashed,
-        flag(present, values.trashed, values.notTrashed),
+        flag(values.trashed, values.notTrashed),
       );
     case "record.move": {
       const below = (parent: unknown) =>
         typeof parent === "string" ? values.below(other(parent as RecordId)) : values.top;
-      return plainLine(
-        what.move(named),
-        below(command.parent),
-        present === undefined ? null : below(present),
-      );
+      return plainLine(what.move(named), below(command.parent), nowOf(below));
     }
     case "record.purge":
       return plainLine(what.purge(named), values.deleted, null);
     case "tag.color":
-      return plainLine(
-        what.color(plain(command.tag, TITLE)),
-        ofTag(command.color),
-        sideOf(server, known[0], ofTag),
-      );
+      return plainLine(what.color(plain(command.tag, TITLE)), ofTag(command.color), nowOf(ofTag));
     case "tag.recolor": {
       const [tag, to] = [spaced(command.tag), spaced(command.to)];
       return plainLine(
@@ -252,8 +263,23 @@ export function whyOf(why: KeptEdit["why"]): string {
 
 const AGAIN: readonly KeptEdit["why"][] = ["conflict", "device", "expired"];
 
-export function again({ command, server, second, why }: KeptEdit, mayWrite: boolean): Draft | null {
-  if (!mayWrite || !AGAIN.includes(why) || server?.text !== "here" || !("base" in command)) {
+const isAside = (cell: Cell<unknown> | null) =>
+  cell?.text === "here" &&
+  cell.from === "own" &&
+  cell.base.version !== null &&
+  cell.kept.includes(cell.base.version);
+
+function draftOf(
+  { command, server, second, why, purging }: KeptEdit,
+  mayWrite: boolean,
+): Draft | null {
+  if (
+    !mayWrite ||
+    purging ||
+    !AGAIN.includes(why) ||
+    server?.text !== "here" ||
+    !("base" in command)
+  ) {
     return null;
   }
   const isWhole = command.type === "record.purge" || command.type.endsWith(".create");
@@ -268,6 +294,14 @@ export function again({ command, server, second, why }: KeptEdit, mayWrite: bool
   }
   return { ...rest, base: server.base } as Draft;
 }
+
+const isOnAside = ({ server, second }: KeptEdit) => isAside(server) || isAside(second);
+
+export const again = (edit: KeptEdit, mayWrite: boolean): Draft | null =>
+  isOnAside(edit) ? null : draftOf(edit, mayWrite);
+
+export const waitsOnAside = (edit: KeptEdit, mayWrite: boolean): boolean =>
+  isOnAside(edit) && draftOf(edit, mayWrite) !== null;
 
 export async function retaken(
   draft: Draft,

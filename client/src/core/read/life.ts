@@ -18,6 +18,8 @@ export type RecordLife =
   | "purging"
   | "purged";
 
+const waits = "(d.state = 'waiting' or (d.state = 'aside' and d.again = 1))";
+
 export function lives(look: Look, at: ShownCopy, records: readonly RecordId[]): RecordLife[] {
   const rows = look.all<{
     at: number;
@@ -29,14 +31,15 @@ export function lives(look: Look, at: ShownCopy, records: readonly RecordId[]): 
   }>(
     `select n.key as at,
        (select e.trashed from entry e where e.copy = ?1 and e.record = r.id) as trashed,
-       exists(select 1 from cell c where c.copy = ?1 and c.record = r.id
-           and c.name = 'purged' and c.value = 'true')
+       exists(select 1 from cell c left join edit d on d.id = c.version and ${waits}
+           where c.copy = ?1 and c.record = r.id and c.name = 'purged' and c.value = 'true'
+             and d.id is null)
          or exists(select 1 from write w cross join edit d on d.seq = w.edit
            where w.record = r.id and w.cell = 'purged' and w.value = 'true'
-             and d.state = 'applied') as purged,
+             and d.state = 'applied' and d.seq > ?4) as purged,
        exists(select 1 from write w cross join edit d on d.seq = w.edit
            where w.record = r.id and w.cell = 'purged' and w.value = 'true'
-             and d.state = 'waiting') as purging,
+             and ${waits}) as purging,
        exists(select 1 from write w cross join edit d on d.seq = w.edit
            where w.record = r.id and w.cell = 'purged' and w.value = 'false'
              and d.state in ('waiting', 'aside', 'expired', 'refused'))
@@ -49,6 +52,7 @@ export function lives(look: Look, at: ShownCopy, records: readonly RecordId[]): 
     at.copy,
     at.library,
     JSON.stringify(records),
+    at.taken,
   );
   const found = new Map(rows.map((row) => [row.at, row]));
   return records.map((_, index): RecordLife => {
