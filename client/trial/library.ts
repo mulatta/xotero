@@ -9297,7 +9297,12 @@ async function copiedWithoutTheBox(at: Trial): Promise<void> {
   await copy("Plain");
   await tab.getByText("1 entry copied to Group of the trial.").waitFor();
   await synced(tab);
-  at.equal(await server.sql(plain), "2", "a tab without the box copies an entry without a file");
+  await at.becomesEqual(
+    () => server.sql(plain),
+    "2",
+    "a tab without the box copies an entry without a file",
+    "sync",
+  );
 }
 
 type Dragged = readonly [kind: string, data: string];
@@ -9512,8 +9517,13 @@ async function copiedAsShown(at: Trial): Promise<void> {
     "1 entry copied to Group of the trial.",
     "the menu copies the row that the list shows",
   );
+  await at.becomesEqual(
+    titlesThere,
+    '"Gamma" "Yew"',
+    "the group gets no entry that left the list",
+    "sync",
+  );
   await synced(tab);
-  at.equal(await titlesThere(), '"Gamma" "Yew"', "the group gets no entry that left the list");
   at.equal(
     await server.sql(`select count(*) from files where library_id = '${theirs}'`),
     "0",
@@ -9701,7 +9711,12 @@ async function copiedLate(at: Trial): Promise<void> {
   await holdAsked(tab, "chosen", null);
   await at.becomesEqual(status, "1 entry copied to Group of the trial.", "the drop copies");
   await synced(tab);
-  at.equal(await there(), ['"Beta Two" "Two.pdf"', "1"], "the drop brings Beta Two and its file");
+  await at.becomesEqual(
+    there,
+    ['"Beta Two" "Two.pdf"', "1"],
+    "the drop brings Beta Two and its file",
+    "sync",
+  );
 
   await at.becomes(
     () => mayClose(tab),
