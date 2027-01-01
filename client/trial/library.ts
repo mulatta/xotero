@@ -960,6 +960,7 @@ async function narrowWindow(at: Trial): Promise<void> {
   const roomOf = () => roomBelow(firstType()).catch(() => -1);
   const shown = new Map<string, string[]>();
   const reachOf = async (about: string) => {
+    await pane.locator(".child-file a").waitFor({ state: "attached" });
     shown.set(about, await controlsOf(tab));
     at.equal(
       await outOfReach(tab),
