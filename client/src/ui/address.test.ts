@@ -131,7 +131,10 @@ describe("the place of the tab", () => {
     stubPage("/");
     tab = made();
   });
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    tab.leave();
+    vi.unstubAllGlobals();
+  });
 
   test("starts at the address of the page", () => {
     stubPage(`/?collection=${shelf}`);
